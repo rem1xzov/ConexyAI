@@ -102,6 +102,8 @@ import { SettingsModal } from './components/SettingsModal';
 import type { SettingsSection } from './components/SettingsModal';
 // WORKSPACE_DIRTY: добавлено 2026-09-24
 import { ConfirmDialog } from './components/Dialog';
+// DEVICE_APPROVAL: карточка подтверждения для команд, выполняемых на ПК (в ленте её нет).
+import { CommandConfirmCard } from './components/CommandConfirmCard';
 // WEB_DEVICE: добавлено 2026-10-18
 import { DeviceTargetBar } from './components/DeviceTargetBar';
 // VISUAL_DESKTOP: в окне `/desktop` вместо «Песочница / Мой ПК» — рабочая область на ПК.
@@ -122,7 +124,7 @@ import { getStoredTheme, setTheme, type Theme } from './theme';
 import { setLanguage } from './i18n';
 import type { ChatSummary, ConexyModel, ConexyRequest, ConexyResponse, DeviceOfflinePolicy, LimitExceededInfo, ReasoningEffort, SendOutcome, ShareToAdminRequest, SubscriptionUsage, TaskAttachment } from './types/api';
 import type { ChatMessage, ChatSession, ChatSessionKind, AgentStep, TurnBlock, AgentAction, TeamAgent } from './types/chat';
-import type { PendingActionPayload, SignalrCallbacks, WorkspaceAddResultPayload } from './types/signalr';
+import type { PendingActionPayload, SignalrCallbacks, ToolActionEvent, WorkspaceAddResultPayload } from './types/signalr';
 // ATTACHMENTS_IN_BUBBLE: добавлено 2026-09-21
 import { attachmentsFromMessage, toMessageAttachment } from './utils/attachments';
 // INTERLEAVED_STREAM: добавлено 2026-09-24
@@ -398,6 +400,28 @@ export default function App() {
   // COMMAND_CONFIRM: добавлено 2026-09-20
   // The command awaiting a decision, and the task (if any) whose commands run without asking.
   const [pendingAction, setPendingAction] = useState<PendingActionPayload | null>(null);
+  // DEVICE_APPROVAL: подтверждение команды на ПК приходит только событием OnPendingActionCreated
+  // (ToolAction не эмитится), поэтому в ленте нет карточки и подтвердить нечего. Показываем карточку
+  // поверх композера, если в текущих сообщениях для этого action id нет встроенной карточки.
+  const pendingActionInFeed = pendingAction
+    ? sessions.some((session) =>
+        session.messages.some((message) =>
+          (message.blocks ?? []).some((block) => 'actionId' in block && (block as { actionId?: string }).actionId === pendingAction.actionId),
+        ),
+      )
+    : false;
+  const devicePendingEvent: ToolActionEvent | null = pendingAction
+    ? {
+        toolName: 'bash',
+        command: pendingAction.command,
+        path: '',
+        status: 'pending_confirmation',
+        description: pendingAction.description,
+        workingDirectory: pendingAction.workingDirectory,
+        pendingActionId: pendingAction.actionId,
+        isDangerous: pendingAction.isDangerous,
+      }
+    : null;
   const [allowAllTaskId, setAllowAllTaskId] = useState<string | null>(null);
   // SUBSCRIPTION_TIERS: добавлено 2026-09-17
   const [usage, setUsage] = useState<SubscriptionUsage | null>(null);
@@ -1531,7 +1555,8 @@ export default function App() {
     },
     // DANGEROUS_CMD_CONFIRM: добавлено 2026-09-17
     onPendingActionCreated: (payload, scopeId) => {
-      if (!resolveTurn(scopeId) && !registry.byTask(payload.taskId)) return dropEvent('OnPendingActionCreated', scopeId);
+      // DEVICE_APPROVAL: даже если ход не найден в реестре (например, после перезагрузки страницы),
+      // карточку показываем: иначе подтверждение с ПК нечем нажать и задача висит до таймаута.
       setPendingAction(payload);
     },
     // WEB_DEVICE: добавлено 2026-10-18 — вопрос агента с ПК и изменённые на ПК файлы.
@@ -4288,6 +4313,11 @@ export default function App() {
 
       {/* WEB_DEVICE: добавлено 2026-10-18 — «ПК не в сети» при отправке хода на ПК.
           VISUAL_DESKTOP: в окне десктопа песочницы нет — там только «в очередь» или «отмена». */}
+      {devicePendingEvent && !pendingActionInFeed && (
+        <div className="device-confirm-layer">
+          <CommandConfirmCard events={[devicePendingEvent]} onDecision={handleCommandDecision} />
+        </div>
+      )}
       {deviceOfflinePrompt && (
         <ConfirmDialog
           title={t('device.offlineTitle')}

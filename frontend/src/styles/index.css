@@ -15029,3 +15029,24 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
   justify-content: center;
   width: 100%;
 }
+/* DEVICE_APPROVAL: карточка подтверждения команды, выполняемой на ПК. Она приходит отдельным
+   событием без tool-блока в ленте, поэтому показываем её поверх композера — нажатие всё равно
+   уходит тем же ConfirmAction. Никаких матовых подложек: только сама карточка. */
+.device-confirm-layer {
+  position: fixed;
+  left: 50%;
+  bottom: calc(104px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 45;
+  width: min(680px, calc(100vw - 28px));
+  pointer-events: none;
+}
+.device-confirm-layer > * {
+  pointer-events: auto;
+}
+@media (max-width: 640px) {
+  .device-confirm-layer {
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+    width: calc(100vw - 20px);
+  }
+}
