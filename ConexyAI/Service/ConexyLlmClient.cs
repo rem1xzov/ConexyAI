@@ -561,7 +561,7 @@ public class ConexyLlmClient : IConexyLlmClient
 
             if (taskId is { } id)
             {
-                await _hubContext.Clients.Group($"task_{id}").SendAsync("OnAgentStatus", new
+                await _hubContext.Clients.Group($"task_{id}").SendAsync(HubEvents.OnAgentStatus, new
                 {
                     stage = "waiting",
                     label = $"Превышен лимит запросов к AI провайдеру, ожидание {delay.TotalSeconds:0}с..."

@@ -102,7 +102,7 @@ public static class Doctor
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                 var hub = new HubConnectionBuilder()
-                    .WithUrl($"{url!.TrimEnd('/')}/hubs/conexy", options =>
+                    .WithUrl($"{url!.TrimEnd('/')}{HubProtocol.Path}", options =>
                     {
                         options.AccessTokenProvider = async () => await server.GetTokenAsync();
                         if (server.Proxy is { } webProxy)

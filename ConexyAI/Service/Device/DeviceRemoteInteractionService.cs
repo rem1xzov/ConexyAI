@@ -95,7 +95,7 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
 
             try
             {
-                await _hub.Clients.Client(connectionId).SendAsync("DeviceApprovalResult", requestId, approved, CancellationToken.None);
+                await _hub.Clients.Client(connectionId).SendAsync(HubEvents.DeviceApprovalResult, requestId, approved, CancellationToken.None);
             }
             catch (Exception ex)
             {
@@ -137,7 +137,7 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
 
         try
         {
-            await _hub.Clients.Group($"task_{taskId}").SendAsync("OnDeviceQuestion", new
+            await _hub.Clients.Group($"task_{taskId}").SendAsync(HubEvents.OnDeviceQuestion, new
             {
                 requestId,
                 taskId,
@@ -175,7 +175,7 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
     {
         try
         {
-            await _hub.Clients.Group($"task_{taskId}").SendAsync("OnAgentStatus", new { stage = "executing", label }, CancellationToken.None);
+            await _hub.Clients.Group($"task_{taskId}").SendAsync(HubEvents.OnAgentStatus, new { stage = "executing", label }, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -196,7 +196,7 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
     {
         try
         {
-            await _hub.Clients.Client(connectionId).SendAsync("DeviceQuestionAnswer", requestId, answer, CancellationToken.None);
+            await _hub.Clients.Client(connectionId).SendAsync(HubEvents.DeviceQuestionAnswer, requestId, answer, CancellationToken.None);
         }
         catch (Exception ex)
         {

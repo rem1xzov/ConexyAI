@@ -399,7 +399,7 @@ public class SupportService : ISupportService
     }
 
     private Task EmitAsync(Guid ticketId, SupportMessage message, CancellationToken ct) =>
-        _hubContext.Clients.Group(Group(ticketId)).SendAsync("OnSupportMessageReceived", ToMessageDto(message), ct);
+        _hubContext.Clients.Group(Group(ticketId)).SendAsync(HubEvents.OnSupportMessageReceived, ToMessageDto(message), ct);
 
     private static string Group(Guid ticketId) => $"support_{ticketId}";
 

@@ -10,6 +10,7 @@ import {
   type PhoneToolCall,
   type PhoneToolOutcome,
 } from '../utils/phoneTool';
+import { HubMethods } from '../types/hubProtocol';
 import { signalrService } from './signalrService';
 
 // PHONE_AGENT: мост «серверный агент → нативный плагин PhoneAgent». Контракт — frontend/PHONE_AGENT.md.
@@ -225,7 +226,7 @@ async function sendResult(callId: string, outcome: PhoneToolOutcome): Promise<vo
   let lastError: unknown;
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
-      await signalrService.invokeHub<boolean>('PhoneToolResult', callId, outcome.output, outcome.isError);
+      await signalrService.invokeHub<boolean>(HubMethods.PhoneToolResult, callId, outcome.output, outcome.isError);
       return;
     } catch (error) {
       lastError = error;
@@ -299,7 +300,7 @@ export function registerPhone(): Promise<void> {
           permissions,
         });
         try {
-          const ok = await signalrService.invokeIfConnected<boolean>('RegisterPhone', payload);
+          const ok = await signalrService.invokeIfConnected<boolean>(HubMethods.RegisterPhone, payload);
           patchState({ registered: ok !== false });
           await reportForeground(true);
         } catch (error) {
@@ -321,7 +322,7 @@ async function reportForeground(force = false): Promise<void> {
   if (!force && foreground === lastForeground) return;
   lastForeground = foreground;
   try {
-    await signalrService.invokeIfConnected('SetPhoneForeground', foreground);
+    await signalrService.invokeIfConnected(HubMethods.SetPhoneForeground, foreground);
   } catch {
     lastForeground = null; // не дошло — при следующем подключении отправим заново
   }

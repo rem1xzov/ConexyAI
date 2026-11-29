@@ -208,6 +208,6 @@ public class IdeFileService : IIdeFileService
             Status = "completed",
             Summary = summary
         };
-        await _hubContext.Clients.Group($"task_{sessionId}").SendAsync("ToolAction", evt, ct);
+        await _hubContext.Clients.Group($"task_{sessionId}").SendAsync(HubEvents.ToolAction, evt, ct);
     }
 }

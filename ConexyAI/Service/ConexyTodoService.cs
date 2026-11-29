@@ -49,7 +49,7 @@ public class ConexyTodoService : IConexyTodoService
         _state[sessionId] = request.Todos;
 
         await _hubContext.Clients.Group($"task_{sessionId}")
-            .SendAsync("TodoUpdate", new TodoUpdateEvent { Todos = request.Todos }, ct);
+            .SendAsync(HubEvents.TodoUpdate, new TodoUpdateEvent { Todos = request.Todos }, ct);
 
         return new TodoWriteResult { Success = true };
     }

@@ -1,6 +1,8 @@
 import * as signalR from '@microsoft/signalr';
 import { recoverFromUnauthorized } from '../api/client';
 import type { AgentCursorPayload, AgentStatusPayload, AgentTeamPayload, BuildProblemsPayload, DeviceDiffPayload, WorkspaceAddResultPayload, DeviceQuestionPayload, FileCreatedPayload, PendingActionPayload, SearchStatusPayload, SignalrCallbacks, StopGenerationResult, SupportMessagePayload, TaskCompletedPayload, TerminalOutputPayload, TodoUpdatePayload, ToolActionEvent } from '../types/signalr';
+// HUB_PROTOCOL: wire names come from protocol/hub-events.json via the generated constants.
+import { HUB_PATH, HubEvents, HubMethods, type HubMethodName } from '../types/hubProtocol';
 
 // MULTI_TERMINAL: добавлено 2026-10-05 — вывод терминала адресуется конкретному терминалу чата.
 const MAIN_TERMINAL = 'main';
@@ -172,7 +174,7 @@ class SignalrService {
     if (this.forbiddenIds.has(taskId)) throw new ForbiddenJoinError(taskId);
     console.log('[signalr] joinTask', taskId, 'connId=', this.connection?.connectionId);
     try {
-      await this.connection!.invoke('JoinTask', taskId);
+      await this.connection!.invoke(HubMethods.JoinTask, taskId);
     } catch (err) {
       if (isForbiddenHubError(err)) throw this.markForbidden(taskId);
       throw err;
@@ -197,7 +199,7 @@ class SignalrService {
   async leaveTask(taskId: string): Promise<void> {
     this.joinedTaskIds.delete(taskId);
     if (!this.connection || this.connection.state !== signalR.HubConnectionState.Connected) return;
-    await this.connection.invoke('LeaveTask', taskId);
+    await this.connection.invoke(HubMethods.LeaveTask, taskId);
   }
 
   // SESSION_ISOLATION: добавлено 2026-09-24 (H10) — выход из аккаунта. Раньше disconnect() оставлял
@@ -259,22 +261,22 @@ class SignalrService {
 
   async startTerminal(sessionId: string, terminalId: string): Promise<void> {
     await this.ensureConnected();
-    await this.connection!.invoke('StartTerminal', sessionId, terminalId);
+    await this.connection!.invoke(HubMethods.StartTerminal, sessionId, terminalId);
   }
 
   async sendTerminalInput(sessionId: string, terminalId: string, data: string): Promise<void> {
     if (!this.connection) return;
-    await this.connection.invoke('SendInput', sessionId, data, terminalId);
+    await this.connection.invoke(HubMethods.SendInput, sessionId, data, terminalId);
   }
 
   async resizeTerminal(sessionId: string, terminalId: string, cols: number, rows: number): Promise<void> {
     if (!this.connection) return;
-    await this.connection.invoke('ResizeTerminal', sessionId, cols, rows, terminalId);
+    await this.connection.invoke(HubMethods.ResizeTerminal, sessionId, cols, rows, terminalId);
   }
 
   async stopTerminal(sessionId: string, terminalId: string): Promise<void> {
     if (!this.connection) return;
-    await this.connection.invoke('StopTerminal', sessionId, terminalId);
+    await this.connection.invoke(HubMethods.StopTerminal, sessionId, terminalId);
   }
 
   // STOP_CONFIRM: изменено 2026-09-24 (M17, контракт C-5) — хаб теперь подтверждает остановку.
@@ -284,7 +286,7 @@ class SignalrService {
    */
   async stopGeneration(taskId: string): Promise<StopGenerationResult> {
     await this.ensureConnected();
-    const result = await this.connection!.invoke<string | null>('StopGeneration', taskId);
+    const result = await this.connection!.invoke<string | null>(HubMethods.StopGeneration, taskId);
     return result === 'cancelled' || result === 'not_found' ? result : 'stopping';
   }
 
@@ -295,19 +297,19 @@ class SignalrService {
    */
   async confirmAction(actionId: string, approved: boolean, approveAll = false): Promise<boolean> {
     await this.ensureConnected();
-    return await this.connection!.invoke<boolean>('ConfirmAction', actionId, approved, approveAll);
+    return await this.connection!.invoke<boolean>(HubMethods.ConfirmAction, actionId, approved, approveAll);
   }
 
   // WEB_DEVICE: добавлено 2026-10-18 — ответ на вопрос агента, работающего на ПК.
   async answerDeviceQuestion(requestId: string, answer: string): Promise<void> {
     await this.ensureConnected();
-    await this.connection!.invoke('AnswerDeviceQuestion', requestId, answer);
+    await this.connection!.invoke(HubMethods.AnswerDeviceQuestion, requestId, answer);
   }
 
   /** Turns "allow all commands for this task" on or off while the agent task is running. */
   async setTaskAutoApproval(taskId: string, enabled: boolean): Promise<void> {
     await this.ensureConnected();
-    await this.connection!.invoke('SetTaskAutoApproval', taskId, enabled);
+    await this.connection!.invoke(HubMethods.SetTaskAutoApproval, taskId, enabled);
   }
 
   // SUPPORT: добавлено 2026-09-19
@@ -315,13 +317,13 @@ class SignalrService {
     // SUPPORT_REJOIN: запоминаем тикет, чтобы rejoinGroups вернул его после переподключения.
     this.joinedSupportTicketIds.add(ticketId);
     await this.ensureConnected();
-    await this.connection!.invoke('JoinSupportTicket', ticketId);
+    await this.connection!.invoke(HubMethods.JoinSupportTicket, ticketId);
   }
 
   async leaveSupportTicket(ticketId: string): Promise<void> {
     this.joinedSupportTicketIds.delete(ticketId);
     if (!this.connection || this.connection.state !== signalR.HubConnectionState.Connected) return;
-    await this.connection.invoke('LeaveSupportTicket', ticketId);
+    await this.connection.invoke(HubMethods.LeaveSupportTicket, ticketId);
   }
 
   /** Subscribes to live support messages; returns an unsubscribe function. */
@@ -332,7 +334,7 @@ class SignalrService {
 
   private build(): signalR.HubConnection {
     const connection = new signalR.HubConnectionBuilder()
-      .withUrl('/hubs/conexy', {
+      .withUrl(HUB_PATH, {
         accessTokenFactory: () => this.token ?? '',
       })
       .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (context) => this.nextReconnectDelay(context) })
@@ -443,7 +445,7 @@ class SignalrService {
   }
 
   /** Вызов хаба без попытки поднимать соединение: false/ошибка, если хаб не подключён. */
-  async invokeIfConnected<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
+  async invokeIfConnected<T = unknown>(method: HubMethodName, ...args: unknown[]): Promise<T> {
     if (!this.connection || this.connection.state !== signalR.HubConnectionState.Connected) {
       throw new Error('Hub is not connected');
     }
@@ -458,7 +460,7 @@ class SignalrService {
     for (const taskId of [...this.joinedTaskIds]) {
       try {
         console.log('[signalr] rejoinTask', taskId, 'connId=', this.connection.connectionId);
-        await this.connection.invoke('JoinTask', taskId);
+        await this.connection.invoke(HubMethods.JoinTask, taskId);
       } catch (e) {
         // CHAT_OWNERSHIP: отказ по владельцу не лечится повтором — забываем группу (C-6).
         if (isForbiddenHubError(e)) {
@@ -471,7 +473,7 @@ class SignalrService {
     // SUPPORT_REJOIN: добавлено 2026-09-24 (M16).
     for (const ticketId of [...this.joinedSupportTicketIds]) {
       try {
-        await this.connection.invoke('JoinSupportTicket', ticketId);
+        await this.connection.invoke(HubMethods.JoinSupportTicket, ticketId);
       } catch (e) {
         if (isForbiddenHubError(e)) this.joinedSupportTicketIds.delete(ticketId);
         console.warn('[signalr] failed to rejoin support ticket', ticketId, describeError(e));
@@ -494,37 +496,37 @@ class SignalrService {
     if (!this.connection) return;
 
     // STREAM_SCOPE: добавлено 2026-09-24 (C-1) — последний аргумент каждого события группы — её id.
-    this.connection.on('OnContentToken', (delta: string, scopeId?: string) => this.callbacks.onContentToken?.(delta, scopeId));
-    this.connection.on('OnThinkingToken', (delta: string, scopeId?: string) => this.callbacks.onThinkingToken?.(delta, scopeId));
-    this.connection.on('OnLog', (message: string, scopeId?: string) => this.callbacks.onLog?.(message, scopeId));
-    this.connection.on('OnScreenshot', (base64: string, scopeId?: string) => this.callbacks.onScreenshot?.(base64, scopeId));
-    this.connection.on('OnAgentStatus', (payload: AgentStatusPayload, scopeId?: string) => this.callbacks.onAgentStatus?.(payload, scopeId));
+    this.connection.on(HubEvents.OnContentToken, (delta: string, scopeId?: string) => this.callbacks.onContentToken?.(delta, scopeId));
+    this.connection.on(HubEvents.OnThinkingToken, (delta: string, scopeId?: string) => this.callbacks.onThinkingToken?.(delta, scopeId));
+    this.connection.on(HubEvents.OnLog, (message: string, scopeId?: string) => this.callbacks.onLog?.(message, scopeId));
+    this.connection.on(HubEvents.OnScreenshot, (base64: string, scopeId?: string) => this.callbacks.onScreenshot?.(base64, scopeId));
+    this.connection.on(HubEvents.OnAgentStatus, (payload: AgentStatusPayload, scopeId?: string) => this.callbacks.onAgentStatus?.(payload, scopeId));
     // AGENT_CURSOR: где агент действует на экране — карточка агента показывает цвет и точку.
-    this.connection.on('AgentCursor', (payload: AgentCursorPayload, scopeId?: string) => this.callbacks.onAgentCursor?.(payload, scopeId));
-    this.connection.on('AgentTeam', (payload: AgentTeamPayload, scopeId?: string) => this.callbacks.onAgentTeam?.(payload, scopeId));
-    this.connection.on('OnFileCreated', (payload: FileCreatedPayload, scopeId?: string) => this.callbacks.onFileCreated?.(payload, scopeId));
-    this.connection.on('ToolAction', (event: ToolActionEvent, scopeId?: string) => this.callbacks.onToolAction?.(event, scopeId));
-    this.connection.on('TodoUpdate', (payload: TodoUpdatePayload, scopeId?: string) => this.callbacks.onTodoUpdate?.(payload, scopeId));
-    this.connection.on('OnCompleted', (payload: TaskCompletedPayload, scopeId?: string) => this.callbacks.onCompleted?.(payload, scopeId));
-    this.connection.on('OnError', (error: string, scopeId?: string) => this.callbacks.onError?.(error, scopeId));
-    this.connection.on('OnStopped', (taskId: string, scopeId?: string) => this.callbacks.onStopped?.(taskId, scopeId));
-    this.connection.on('SearchStatus', (payload: SearchStatusPayload, scopeId?: string) => this.callbacks.onSearchStatus?.(payload, scopeId));
-    this.connection.on('BuildProblems', (payload: BuildProblemsPayload, scopeId?: string) => this.callbacks.onProblems?.(payload, scopeId));
+    this.connection.on(HubEvents.AgentCursor, (payload: AgentCursorPayload, scopeId?: string) => this.callbacks.onAgentCursor?.(payload, scopeId));
+    this.connection.on(HubEvents.AgentTeam, (payload: AgentTeamPayload, scopeId?: string) => this.callbacks.onAgentTeam?.(payload, scopeId));
+    this.connection.on(HubEvents.OnFileCreated, (payload: FileCreatedPayload, scopeId?: string) => this.callbacks.onFileCreated?.(payload, scopeId));
+    this.connection.on(HubEvents.ToolAction, (event: ToolActionEvent, scopeId?: string) => this.callbacks.onToolAction?.(event, scopeId));
+    this.connection.on(HubEvents.TodoUpdate, (payload: TodoUpdatePayload, scopeId?: string) => this.callbacks.onTodoUpdate?.(payload, scopeId));
+    this.connection.on(HubEvents.OnCompleted, (payload: TaskCompletedPayload, scopeId?: string) => this.callbacks.onCompleted?.(payload, scopeId));
+    this.connection.on(HubEvents.OnError, (error: string, scopeId?: string) => this.callbacks.onError?.(error, scopeId));
+    this.connection.on(HubEvents.OnStopped, (taskId: string, scopeId?: string) => this.callbacks.onStopped?.(taskId, scopeId));
+    this.connection.on(HubEvents.SearchStatus, (payload: SearchStatusPayload, scopeId?: string) => this.callbacks.onSearchStatus?.(payload, scopeId));
+    this.connection.on(HubEvents.BuildProblems, (payload: BuildProblemsPayload, scopeId?: string) => this.callbacks.onProblems?.(payload, scopeId));
     // DANGEROUS_CMD_CONFIRM: добавлено 2026-09-17
-    this.connection.on('OnPendingActionCreated', (payload: PendingActionPayload, scopeId?: string) => this.callbacks.onPendingActionCreated?.(payload, scopeId));
+    this.connection.on(HubEvents.OnPendingActionCreated, (payload: PendingActionPayload, scopeId?: string) => this.callbacks.onPendingActionCreated?.(payload, scopeId));
     // WEB_DEVICE: добавлено 2026-10-18
-    this.connection.on('OnDeviceQuestion', (payload: DeviceQuestionPayload, scopeId?: string) => this.callbacks.onDeviceQuestion?.(payload, scopeId));
-    this.connection.on('OnDeviceDiff', (payload: DeviceDiffPayload, scopeId?: string) => this.callbacks.onDeviceDiff?.(payload, scopeId));
+    this.connection.on(HubEvents.OnDeviceQuestion, (payload: DeviceQuestionPayload, scopeId?: string) => this.callbacks.onDeviceQuestion?.(payload, scopeId));
+    this.connection.on(HubEvents.OnDeviceDiff, (payload: DeviceDiffPayload, scopeId?: string) => this.callbacks.onDeviceDiff?.(payload, scopeId));
     // VISUAL_DESKTOP: результат добавления рабочей области (успех/отмена/ошибка).
-    this.connection.on('OnWorkspaceAddResult', (payload: WorkspaceAddResultPayload) => this.callbacks.onWorkspaceAddResult?.(payload));
+    this.connection.on(HubEvents.OnWorkspaceAddResult, (payload: WorkspaceAddResultPayload) => this.callbacks.onWorkspaceAddResult?.(payload));
     // PHONE_AGENT: инструмент телефона. Разбор и ответ — в services/phoneAgent.ts.
-    this.connection.on('PhoneTool', (payload: unknown) => this.phoneToolHandlers.forEach((h) => h(payload)));
+    this.connection.on(HubEvents.PhoneTool, (payload: unknown) => this.phoneToolHandlers.forEach((h) => h(payload)));
     // SUPPORT: добавлено 2026-09-19
-    this.connection.on('OnSupportMessageReceived', (payload: SupportMessagePayload) => {
+    this.connection.on(HubEvents.OnSupportMessageReceived, (payload: SupportMessagePayload) => {
       this.callbacks.onSupportMessageReceived?.(payload);
       this.supportHandlers.forEach((h) => h(payload));
     });
-    this.connection.on('TerminalOutput', (payload: TerminalOutputPayload) => {
+    this.connection.on(HubEvents.TerminalOutput, (payload: TerminalOutputPayload) => {
       this.terminalOutputHandlers.get(terminalKey(payload.sessionId, payload.terminalId ?? 'main'))?.(payload.data);
     });
   }
@@ -658,7 +660,7 @@ class SignalrService {
   // GetTerminalMode / RunSandboxCommand / CancelSandboxCommand) вызываются из services/terminalHub.ts
   // через этот общий вызов, чтобы не расширять сервис под каждый новый метод.
   /** Invokes a hub method once the connection is up and returns its result. */
-  async invokeHub<T = unknown>(method: string, ...args: unknown[]): Promise<T> {
+  async invokeHub<T = unknown>(method: HubMethodName, ...args: unknown[]): Promise<T> {
     await this.ensureConnected();
     return await this.connection!.invoke<T>(method, ...args);
   }

@@ -529,8 +529,8 @@ internal static class SecurityTests
         var context = new ScopeTaggingHubContext(manager);
         var taskId = Guid.NewGuid();
 
-        await context.Clients.Group($"task_{taskId}").SendAsync("OnContentToken", "hello");
-        await context.Clients.Group($"support_{taskId}").SendAsync("OnSupportMessageReceived", "x");
+        await context.Clients.Group($"task_{taskId}").SendAsync(HubEvents.OnContentToken, "hello");
+        await context.Clients.Group($"support_{taskId}").SendAsync(HubEvents.OnSupportMessageReceived, "x");
 
         var tagged = manager.Sent[0];
         Assert(tagged.Group == $"task_{taskId}" && tagged.Args.Length == 2, "a task-group event gets one extra argument");

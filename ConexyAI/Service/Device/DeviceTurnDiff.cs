@@ -43,7 +43,7 @@ public static class DeviceTurnDiff
                 return string.Empty;
 
             var (files, truncated) = Parse(outcome.Output);
-            await hub.Clients.Group($"task_{job.TaskId}").SendAsync("OnDeviceDiff", new
+            await hub.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnDeviceDiff, new
             {
                 taskId = job.TaskId,
                 files = files.Select(f => new { path = f.Path, status = f.Status, diff = f.Diff }),

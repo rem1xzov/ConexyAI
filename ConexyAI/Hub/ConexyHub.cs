@@ -108,7 +108,7 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
                 {
                     try
                     {
-                        await Clients.User(failedUser.ToString()).SendAsync("OnWorkspaceAddResult", new
+                        await Clients.User(failedUser.ToString()).SendAsync(HubEvents.OnWorkspaceAddResult, new
                         {
                             requestId,
                             projectId = (string?)null,
@@ -347,7 +347,7 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
         }
 
         return Clients.User(userId.ToString()).SendAsync(
-            "OnWorkspaceAddResult",
+            HubEvents.OnWorkspaceAddResult,
             new { requestId, projectId, projectName, cancelled, error },
             Context.ConnectionAborted);
     }

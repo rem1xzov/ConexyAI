@@ -287,7 +287,7 @@ public class DeviceController : ControllerBase
         if (!_bridge.IsOnline(userId))
             return NotFound(new { error = "DESKTOP_OFFLINE", message = "ConexyAI Desktop сейчас не подключён к серверу." });
 
-        await _bridge.SendEventAsync(userId, "SwitchToConsole", new { }, ct);
+        await _bridge.SendEventAsync(userId, HubEvents.SwitchToConsole, new { }, ct);
         return Ok(new { ok = true });
     }
 
@@ -305,7 +305,7 @@ public class DeviceController : ControllerBase
         if (!_bridge.IsOnline(userId))
             return NotFound(new { error = "DESKTOP_OFFLINE", message = "ConexyAI Desktop сейчас не подключён к серверу." });
 
-        await _bridge.SendEventAsync(userId, "SetDeviceControl", new { fullControl = request?.FullControl == true }, ct);
+        await _bridge.SendEventAsync(userId, HubEvents.SetDeviceControl, new { fullControl = request?.FullControl == true }, ct);
         return Ok(new { ok = true });
     }
 
@@ -352,7 +352,7 @@ public class DeviceController : ControllerBase
         if (!_bridge.IsOnline(userId))
             return NotFound(new { error = "DESKTOP_OFFLINE", message = "ConexyAI Desktop сейчас не подключён к серверу." });
 
-        await _bridge.SendEventAsync(userId, "SetDesktopDefault", new { visual = request?.Visual == true }, ct);
+        await _bridge.SendEventAsync(userId, HubEvents.SetDesktopDefault, new { visual = request?.Visual == true }, ct);
         return Ok(new { ok = true });
     }
     /// <summary>Просит подключённый клиент открыть выбор папки на ПК и добавить рабочую область.</summary>
@@ -368,7 +368,7 @@ public class DeviceController : ControllerBase
         // ответ ПК возвращает его же. Поэтому две вкладки и повторный клик не перетирают исходы друг
         // друга, а веб не угадывает свой результат по очереди запросов или таймауту.
         var requestId = _workspaceResults.Begin(userId);
-        await _bridge.SendEventAsync(userId, "AddWorkspace", new { requestId }, ct);
+        await _bridge.SendEventAsync(userId, HubEvents.AddWorkspace, new { requestId }, ct);
 
         // Гонка: ПК мог отключиться между проверкой IsOnline и отправкой события, а OnDisconnectedAsync
         // уже прошёл и не увидел ожидающего запроса. Вторая проверка гасит запрос ошибкой, чтобы веб не

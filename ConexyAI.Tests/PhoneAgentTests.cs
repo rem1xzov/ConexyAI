@@ -80,7 +80,7 @@ internal static class PhoneAgentTests
     {
         for (var i = 0; i < 200; i++)
         {
-            var sent = hub.Sent.FirstOrDefault(s => s.Method == "PhoneTool");
+            var sent = hub.Sent.FirstOrDefault(s => s.Method == HubEvents.PhoneTool);
             if (sent.Method is not null)
             {
                 using var doc = JsonDocument.Parse(JsonSerializer.Serialize(sent.Args[0]));

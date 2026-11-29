@@ -386,7 +386,7 @@ public class ConexyBackgroundWorker : BackgroundService
                 if (failedAttachments.Count > 0)
                 {
                     await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync(
-                        "OnLog",
+                        HubEvents.OnLog,
                         $"[Attachments] Не удалось сохранить в рабочую область: {string.Join(", ", failedAttachments)}. Файлы не будут доступны агенту.",
                         taskToken);
                 }
@@ -444,7 +444,7 @@ public class ConexyBackgroundWorker : BackgroundService
                     "Task {TaskId} finished; broadcasting OnCompleted ({Chars} char(s) of result).",
                     job.TaskId, storedResult.Length);
 
-                await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync("OnCompleted", new
+                await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnCompleted, new
                 {
                     TaskId = job.TaskId,
                     Result = storedResult
@@ -486,7 +486,7 @@ public class ConexyBackgroundWorker : BackgroundService
 
                 try
                 {
-                    await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync("OnError", InterruptedByRestartMessage);
+                    await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnError, InterruptedByRestartMessage);
                 }
                 catch (Exception notifyEx)
                 {
@@ -507,7 +507,7 @@ public class ConexyBackgroundWorker : BackgroundService
                 entity.FinishedAt = DateTime.UtcNow;
                 await repository.SaveChangesAsync(CancellationToken.None);
 
-                await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync("OnStopped", job.TaskId);
+                await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnStopped, job.TaskId);
             }
             catch (Exception ex)
             {
@@ -524,7 +524,7 @@ public class ConexyBackgroundWorker : BackgroundService
                 entity.FinishedAt = DateTime.UtcNow;
                 await repository.SaveChangesAsync(CancellationToken.None);
 
-                await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync("OnError", safeError);
+                await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnError, safeError);
             }
             finally
             {
@@ -557,7 +557,7 @@ public class ConexyBackgroundWorker : BackgroundService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to process task {TaskId}", job.TaskId);
-            try { await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync("OnError", UserFacingError.From(ex)); } catch { }
+            try { await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnError, UserFacingError.From(ex)); } catch { }
         }
         finally
         {
@@ -596,7 +596,7 @@ public class ConexyBackgroundWorker : BackgroundService
             _logger.LogWarning(ex, "Could not close task {TaskId} stopped before it started.", job.TaskId);
         }
 
-        try { await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync("OnStopped", job.TaskId); } catch { }
+        try { await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnStopped, job.TaskId); } catch { }
     }
 
     private async Task<string> StreamCompletionAsync(
@@ -663,13 +663,13 @@ public class ConexyBackgroundWorker : BackgroundService
                     // reasoning-токены, пользователь их не увидит.
                     if (reasoningEffort is not null && !string.IsNullOrEmpty(delta.Reasoning))
                     {
-                        await group.SendAsync("OnThinkingToken", delta.Reasoning, ct);
+                        await group.SendAsync(HubEvents.OnThinkingToken, delta.Reasoning, ct);
                     }
 
                     if (!string.IsNullOrEmpty(delta.Content))
                     {
                         builder.Append(delta.Content);
-                        await group.SendAsync("OnContentToken", delta.Content, ct);
+                        await group.SendAsync(HubEvents.OnContentToken, delta.Content, ct);
                     }
 
                     if (delta.FinishReason == "length")
@@ -689,7 +689,7 @@ public class ConexyBackgroundWorker : BackgroundService
             {
                 var note = "\n\n[Ответ оборван: достигнут лимит токенов модели]";
                 builder.Append(note);
-                await group.SendAsync("OnContentToken", note, ct);
+                await group.SendAsync(HubEvents.OnContentToken, note, ct);
             }
 
             result = builder.ToString();
@@ -843,13 +843,13 @@ public class ConexyBackgroundWorker : BackgroundService
                 if (reasoningEffort is not null && !string.IsNullOrEmpty(delta.Reasoning))
                 {
                     reasoning.Append(delta.Reasoning);
-                    await group.SendAsync("OnThinkingToken", delta.Reasoning, ct);
+                    await group.SendAsync(HubEvents.OnThinkingToken, delta.Reasoning, ct);
                 }
 
                 if (!string.IsNullOrEmpty(delta.Content))
                 {
                     content.Append(delta.Content);
-                    await group.SendAsync("OnContentToken", delta.Content, ct);
+                    await group.SendAsync(HubEvents.OnContentToken, delta.Content, ct);
                 }
 
                 if (delta.ToolCalls is { Count: > 0 })
@@ -878,7 +878,7 @@ public class ConexyBackgroundWorker : BackgroundService
             {
                 var note = "\n\n[Ответ оборван: достигнут лимит токенов модели]";
                 content.Append(note);
-                await group.SendAsync("OnContentToken", note, ct);
+                await group.SendAsync(HubEvents.OnContentToken, note, ct);
             }
 
             if (toolCalls is null || toolCalls.Count == 0)
@@ -894,9 +894,9 @@ public class ConexyBackgroundWorker : BackgroundService
                     // H3: the query is the user's text — only its length is logged.
                     _logger.LogInformation("SearchAware tool_call [task {TaskId}]: name={Name} queryChars={QueryChars}", job.TaskId, toolCall.Function.Name, query.Length);
 
-                    await group.SendAsync("SearchStatus", new SearchStatusEvent { Status = "searching", Query = query }, ct);
+                    await group.SendAsync(HubEvents.SearchStatus, new SearchStatusEvent { Status = "searching", Query = query }, ct);
                     var result = await webSearch.SearchAsync(query, ct);
-                    await group.SendAsync("SearchStatus", new SearchStatusEvent { Status = "completed", Query = query }, ct);
+                    await group.SendAsync(HubEvents.SearchStatus, new SearchStatusEvent { Status = "completed", Query = query }, ct);
                     _logger.LogInformation("SearchAware search result [task {TaskId}]: success={Success} outputLen={OutputLen}", job.TaskId, result.Success, result.Output?.Length ?? 0);
 
                     messages.Add(new ChatMessage(Role: "tool", Content: result.Output, ToolCallId: toolCall.Id));
@@ -907,11 +907,11 @@ public class ConexyBackgroundWorker : BackgroundService
                 {
                     var url = ParseStringArgument(toolCall.Function.Arguments, "url");
                     var maxChars = ParseIntArgument(toolCall.Function.Arguments, "max_chars");
-                    await group.SendAsync("SearchStatus", new SearchStatusEvent { Status = "searching", Query = url }, ct);
+                    await group.SendAsync(HubEvents.SearchStatus, new SearchStatusEvent { Status = "searching", Query = url }, ct);
                     var page = string.IsNullOrWhiteSpace(url)
                         ? new WebPageFetchResult(WebPageFetchStatus.PageError, "fetch_web_page requires a 'url'.", "bad_url")
                         : await webPageFetcher.FetchAsync(url, maxChars, ct);
-                    await group.SendAsync("SearchStatus", new SearchStatusEvent { Status = "completed", Query = url }, ct);
+                    await group.SendAsync(HubEvents.SearchStatus, new SearchStatusEvent { Status = "completed", Query = url }, ct);
                     _logger.LogInformation("SearchAware fetch [task {TaskId}]: success={Success} outputLen={OutputLen}", job.TaskId, page.Success, page.Output?.Length ?? 0);
 
                     messages.Add(new ChatMessage(Role: "tool", Content: page.Output, ToolCallId: toolCall.Id));
@@ -933,7 +933,7 @@ public class ConexyBackgroundWorker : BackgroundService
             if (!string.IsNullOrEmpty(delta.Content))
             {
                 finalBuilder.Append(delta.Content);
-                await group.SendAsync("OnContentToken", delta.Content, ct);
+                await group.SendAsync(HubEvents.OnContentToken, delta.Content, ct);
             }
         }
         return finalBuilder.ToString();

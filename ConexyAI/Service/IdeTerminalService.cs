@@ -227,7 +227,7 @@ public class IdeTerminalService : IIdeTerminalService
                 _logger.LogDebug("PTY output [{SessionId}/{TerminalId}] {ByteCount} bytes", key.SessionId, key.TerminalId, read);
 
                 await _hubContext.Clients.Group($"task_{key.SessionId}")
-                    .SendAsync("TerminalOutput", new TerminalOutputEvent
+                    .SendAsync(HubEvents.TerminalOutput, new TerminalOutputEvent
                     {
                         SessionId = key.SessionId,
                         TerminalId = key.TerminalId,

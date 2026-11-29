@@ -393,7 +393,7 @@ public class ConexyEditorService : IConexyEditorService
             AgentId = AgentExecutionContext.AgentId,
             AgentRole = AgentExecutionContext.AgentRole
         };
-        await _hubContext.Clients.Group($"task_{taskId}").SendAsync("ToolAction", evt, ct);
+        await _hubContext.Clients.Group($"task_{taskId}").SendAsync(HubEvents.ToolAction, evt, ct);
     }
 
     // ---- Path safety ----

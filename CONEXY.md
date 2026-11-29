@@ -112,6 +112,17 @@ desktop pagination) — они падают так же на чистом `main`
 4. Бюджеты/лимиты в описании и в коде (кап результата, пагинация), чтобы модель не выжигала контекст.
 5. Тесты: схема (каталог), допуск по профилю, поведение (в `AgentCapabilityTests` есть скриптовый LLM).
 
+**SignalR-протокол (hub)**
+- Единственный источник имён — `protocol/hub-events.json`; после правки запусти
+  `node scripts/generate-hub-protocol.mjs` (перегенерирует `ConexyAI.Shared/Protocol/HubEvents.cs` и
+  `frontend/src/types/hubProtocol.ts`, оба файла коммитятся). `--check` проверяет без записи.
+- В C#: `HubEvents.X` (сервер→клиент), `HubMethods.X` (клиент→сервер), маршрут — `HubProtocol.Path`.
+  Строковые литералы в `SendAsync`/`InvokeAsync`/`On` запрещены: их ловит `HubProtocolContractTests`.
+- В TS: `HubEvents.X` / `HubMethods.X` / `HUB_PATH`; `HubEventPayloads` маппит событие на уже
+  существующий интерфейс из `types/signalr.ts` (новые типы под протокол не дублируются).
+- `scopeId`: каждое событие группы `task_{id}` несёт id группы последним аргументом
+  (`ScopeTaggingHubContext`); адресные `Clients.User`/`Clients.Client` и `support_{ticketId}` — без метки.
+
 **Веб**
 - HTTP — только через `frontend/src/api/client.ts`; типы — `frontend/src/types/`; новый текст — ключи
   в **обоих** `locales/ru.json` и `locales/en.json` (деревья ключей идентичны); диалоги — `DialogShell`

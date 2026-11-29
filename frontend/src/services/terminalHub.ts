@@ -1,3 +1,4 @@
+import { HubMethods } from '../types/hubProtocol';
 import { signalrService } from './signalrService';
 
 // SANDBOX_TERMINAL: добавлено 2026-09-24 — клиентская сторона контракта C-8.
@@ -32,7 +33,7 @@ export function getTerminalMode(): Promise<TerminalMode> {
   if (cachedMode && Date.now() - cachedMode.at < MODE_TTL_MS) return Promise.resolve(cachedMode.mode);
   if (!modeInFlight) {
     modeInFlight = signalrService
-      .invokeHub<string>('GetTerminalMode')
+      .invokeHub<string>(HubMethods.GetTerminalMode)
       .then((raw) => {
         const mode = normalizeMode(raw);
         cachedMode = { mode, at: Date.now() };
@@ -47,7 +48,7 @@ export function getTerminalMode(): Promise<TerminalMode> {
 
 /** Runs one command in the chat's sandbox; resolves when it finishes (server timeout: 120 s). */
 export async function runSandboxCommand(chatId: string, terminalId: string, command: string): Promise<SandboxCommandResult> {
-  const raw = await signalrService.invokeHub<Partial<SandboxCommandResult> | null>('RunSandboxCommand', chatId, command, terminalId);
+  const raw = await signalrService.invokeHub<Partial<SandboxCommandResult> | null>(HubMethods.RunSandboxCommand, chatId, command, terminalId);
   return {
     exitCode: typeof raw?.exitCode === 'number' ? raw.exitCode : -1,
     timedOut: raw?.timedOut === true,
@@ -57,7 +58,7 @@ export async function runSandboxCommand(chatId: string, terminalId: string, comm
 
 /** Asks the server to stop the terminal's running sandbox command; false when nothing was running. */
 export async function cancelSandboxCommand(chatId: string, terminalId: string): Promise<boolean> {
-  const res = await signalrService.invokeHub<boolean>('CancelSandboxCommand', chatId, terminalId);
+  const res = await signalrService.invokeHub<boolean>(HubMethods.CancelSandboxCommand, chatId, terminalId);
   return res === true;
 }
 

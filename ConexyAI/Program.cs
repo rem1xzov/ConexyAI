@@ -217,7 +217,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             {
                 var accessToken = context.Request.Query["access_token"];
                 if (!string.IsNullOrEmpty(accessToken) &&
-                    context.HttpContext.Request.Path.StartsWithSegments("/hubs/conexy"))
+                    context.HttpContext.Request.Path.StartsWithSegments(HubProtocol.Path))
                 {
                     context.Token = accessToken;
                 }
@@ -563,7 +563,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.MapControllers();
-app.MapHub<ConexyHub>("/hubs/conexy");
+app.MapHub<ConexyHub>(HubProtocol.Path);
 
 app.Run();
 

@@ -144,7 +144,7 @@ public sealed class PhoneNotifier : IPhoneNotifier
     {
         try
         {
-            await _hub.Clients.Group($"task_{taskId}").SendAsync("OnAgentStatus", new { stage = "executing", label }, CancellationToken.None);
+            await _hub.Clients.Group($"task_{taskId}").SendAsync(HubEvents.OnAgentStatus, new { stage = "executing", label }, CancellationToken.None);
         }
         catch (Exception ex)
         {

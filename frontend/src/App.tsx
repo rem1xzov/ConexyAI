@@ -8,6 +8,8 @@ import { createPayment } from './api/paymentsApi';
 import { getPreferences, DEFAULT_UI_PREFERENCES, type UiPreferences, type UserPreferences } from './api/userApi';
 import { PaymentReturnModal } from './components/PaymentReturnModal';
 import { isForbiddenJoinError, signalrService } from './services/signalrService';
+// HUB_PROTOCOL: event labels in diagnostics come from the generated protocol constants.
+import { HubEvents } from './types/hubProtocol';
 // TURN_SCOPE: добавлено 2026-09-24 (H6/H7)
 import { TurnRegistry, type TurnContext } from './services/turnRegistry';
 import { useAuth } from './hooks/useAuth';
@@ -1383,12 +1385,12 @@ export default function App() {
   eventsRef.current = {
     onContentToken: (delta, scopeId) => {
       const ctx = resolveTurn(scopeId);
-      if (!ctx) return dropEvent('OnContentToken', scopeId);
+      if (!ctx) return dropEvent(HubEvents.OnContentToken, scopeId);
       enqueueContentToken(ctx, delta);
     },
     onThinkingToken: (delta, scopeId) => {
       const ctx = resolveTurn(scopeId);
-      if (!ctx) return dropEvent('OnThinkingToken', scopeId);
+      if (!ctx) return dropEvent(HubEvents.OnThinkingToken, scopeId);
       patchTurn(ctx, (m) => ({
         ...m,
         thinking: (m.thinking ?? '') + delta,
@@ -1399,17 +1401,17 @@ export default function App() {
     },
     onLog: (message, scopeId) => {
       const ctx = resolveTurn(scopeId);
-      if (!ctx) return dropEvent('OnLog', scopeId);
+      if (!ctx) return dropEvent(HubEvents.OnLog, scopeId);
       patchTurn(ctx, (m) => ({ ...m, logs: [...(m.logs ?? []), message] }));
     },
     onScreenshot: (base64, scopeId) => {
       const ctx = resolveTurn(scopeId);
-      if (!ctx) return dropEvent('OnScreenshot', scopeId);
+      if (!ctx) return dropEvent(HubEvents.OnScreenshot, scopeId);
       patchTurn(ctx, (m) => ({ ...m, screenshots: [...(m.screenshots ?? []), base64] }));
     },
     onAgentStatus: (payload, scopeId) => {
       const ctx = resolveTurn(scopeId);
-      if (!ctx) return dropEvent('OnAgentStatus', scopeId);
+      if (!ctx) return dropEvent(HubEvents.OnAgentStatus, scopeId);
       // ORCHESTRA: статус помощника обновляет его карточку и не добавляет шаг ведущему.
       if (payload.agentId && payload.agentId !== 'lead') {
         const agentId = payload.agentId;
@@ -1485,7 +1487,7 @@ export default function App() {
     // AGENT_CURSOR: последнее действие агента на экране ПК — цвет и точка в его карточке.
     onAgentCursor: (payload, scopeId) => {
       const ctx = resolveTurn(scopeId);
-      if (!ctx) return dropEvent('AgentCursor', scopeId);
+      if (!ctx) return dropEvent(HubEvents.AgentCursor, scopeId);
       patchTurn(ctx, (m) => ({
         ...m,
         agentCursors: { ...(m.agentCursors ?? {}), [payload.agentId]: payload },
@@ -1495,7 +1497,7 @@ export default function App() {
       // The workspace panel shows the OPEN chat: a file created by another chat's agent must not
       // open a tab there.
       const chatId = resolveChatId(scopeId);
-      if (!chatId || chatId !== activeIdRef.current) return dropEvent('OnFileCreated', scopeId);
+      if (!chatId || chatId !== activeIdRef.current) return dropEvent(HubEvents.OnFileCreated, scopeId);
       setFileCreatedEvent(payload);
     },
     onToolAction: (event, scopeId) => {
@@ -1510,7 +1512,7 @@ export default function App() {
         }));
       }
       const chatId = ctx?.sessionId ?? resolveChatId(scopeId);
-      if (!chatId) return dropEvent('ToolAction', scopeId);
+      if (!chatId) return dropEvent(HubEvents.ToolAction, scopeId);
       // Refresh the file tree when the editor creates/edits a file, so the
       // new/modified file appears in the IDE without a manual refresh.
       if (
@@ -1525,7 +1527,7 @@ export default function App() {
     },
     onTodoUpdate: (payload, scopeId) => {
       const ctx = resolveTurn(scopeId);
-      if (!ctx) return dropEvent('TodoUpdate', scopeId);
+      if (!ctx) return dropEvent(HubEvents.TodoUpdate, scopeId);
       patchTurn(ctx, (m) => ({
         ...m,
         todos: payload.todos,
@@ -1545,7 +1547,7 @@ export default function App() {
     },
     onSearchStatus: (payload, scopeId) => {
       const ctx = resolveTurn(scopeId);
-      if (!ctx) return dropEvent('SearchStatus', scopeId);
+      if (!ctx) return dropEvent(HubEvents.SearchStatus, scopeId);
       // L13: the label is built at event time in the CURRENT language.
       const translate = liveRef.current.t;
       const action = payload.status === 'searching'
@@ -1555,13 +1557,13 @@ export default function App() {
     },
     onProblems: (payload, scopeId) => {
       const ctx = resolveTurn(scopeId);
-      if (!ctx) return dropEvent('BuildProblems', scopeId);
+      if (!ctx) return dropEvent(HubEvents.BuildProblems, scopeId);
       patchTurn(ctx, (m) => ({ ...m, problems: payload.problems ?? [] }));
     },
     // ORCHESTRA: состав команды агентов — сохраняем на сообщении, лента рисует карточки.
     onAgentTeam: (payload, scopeId) => {
       const ctx = resolveTurn(scopeId);
-      if (!ctx) return dropEvent('AgentTeam', scopeId);
+      if (!ctx) return dropEvent(HubEvents.AgentTeam, scopeId);
       patchTurn(ctx, (m) => ({
         ...m,
         agents: payload.agents.map((a) => ({ id: a.id, role: a.role, brief: a.brief, scope: a.scope })),
@@ -1576,7 +1578,7 @@ export default function App() {
     // WEB_DEVICE: добавлено 2026-10-18 — вопрос агента с ПК и изменённые на ПК файлы.
     onDeviceQuestion: (payload, scopeId) => {
       const ctx = resolveTurn(scopeId) ?? (payload.taskId ? registry.byTask(payload.taskId) : undefined);
-      if (!ctx) return dropEvent('OnDeviceQuestion', scopeId);
+      if (!ctx) return dropEvent(HubEvents.OnDeviceQuestion, scopeId);
       patchTurn(ctx, (m) =>
         (m.deviceQuestions ?? []).some((q) => q.requestId === payload.requestId)
           ? m
@@ -1598,7 +1600,7 @@ export default function App() {
         return;
       }
       // The diff may land right after the turn was finalised — attach it by task id anyway.
-      if (!payload.taskId) return dropEvent('OnDeviceDiff', scopeId);
+      if (!payload.taskId) return dropEvent(HubEvents.OnDeviceDiff, scopeId);
       const taskId = payload.taskId.toLowerCase();
       patchMessagesWhere(
         (m) => m.role === 'assistant' && m.taskId?.toLowerCase() === taskId,

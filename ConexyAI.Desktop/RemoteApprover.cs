@@ -22,12 +22,12 @@ public sealed class RemoteApprover : ICommandApprover
     public void Attach(HubConnection hub)
     {
         _hub = hub;
-        hub.On<Guid, bool>("DeviceApprovalResult", (requestId, approved) =>
+        hub.On<Guid, bool>(HubEvents.DeviceApprovalResult, (requestId, approved) =>
         {
             if (_approvals.TryRemove(requestId, out var tcs))
                 tcs.TrySetResult(approved);
         });
-        hub.On<Guid, string?>("DeviceQuestionAnswer", (requestId, answer) =>
+        hub.On<Guid, string?>(HubEvents.DeviceQuestionAnswer, (requestId, answer) =>
         {
             if (_questions.TryRemove(requestId, out var tcs))
                 tcs.TrySetResult(answer);
@@ -84,14 +84,14 @@ public sealed class RemoteApprover : ICommandApprover
             try
             {
                 // SIGNALR_NO_OVERLOADS: описание идёт отдельным именем метода — перегрузки в хабе запрещены.
-                if (!await hub.InvokeAsync<bool>("RequestDeviceApprovalWithDescription",
+                if (!await hub.InvokeAsync<bool>(HubMethods.RequestDeviceApprovalWithDescription,
                         requestId, ctx.TaskId, title, details, where, sensitive, description, ct))
                     return false;
             }
             catch (Exception ex) when (ex is HubException or InvalidOperationException && !ct.IsCancellationRequested)
             {
                 // Старый сервер такого метода не знает ('Method does not exist') — просим без описания.
-                if (!await hub.InvokeAsync<bool>("RequestDeviceApproval", requestId, ctx.TaskId, title, details, where, sensitive, ct))
+                if (!await hub.InvokeAsync<bool>(HubMethods.RequestDeviceApproval, requestId, ctx.TaskId, title, details, where, sensitive, ct))
                     return false;
             }
 
@@ -117,7 +117,7 @@ public sealed class RemoteApprover : ICommandApprover
         _questions[requestId] = tcs;
         try
         {
-            await hub.InvokeAsync("RequestDeviceQuestion", requestId, ctx.TaskId, question, options, ct);
+            await hub.InvokeAsync(HubMethods.RequestDeviceQuestion, requestId, ctx.TaskId, question, options, ct);
             await using var reg = ct.Register(() => tcs.TrySetResult(null));
             return await tcs.Task;
         }

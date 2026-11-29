@@ -151,7 +151,7 @@ internal static class WorkspaceAddTests
         var postedJson = AsJson(posted);
         var requestId = postedJson.GetProperty("requestId").GetGuid();
         Assert(requestId != Guid.Empty, "POST returns the request id to the browser");
-        Assert(bridge.Events.Count == 1 && bridge.Events[0].Name == "AddWorkspace", "the PC receives AddWorkspace");
+        Assert(bridge.Events.Count == 1 && bridge.Events[0].Name == HubEvents.AddWorkspace, "the PC receives AddWorkspace");
         Assert(RequestIdFromEvent(bridge.Events[0].Payload) == requestId, "the event carries the same requestId");
 
         var pending = AsJson(controller.WorkspaceResult(requestId.ToString()));
@@ -216,7 +216,7 @@ internal static class WorkspaceAddTests
     private static Task ProtocolAsync()
     {
         // Сервер: WorkspaceAddResult(requestId, projectId, projectName, cancelled, error).
-        var hubMethod = typeof(ConexyHub).GetMethod("WorkspaceAddResult", BindingFlags.Public | BindingFlags.Instance);
+        var hubMethod = typeof(ConexyHub).GetMethod(HubMethods.WorkspaceAddResult, BindingFlags.Public | BindingFlags.Instance);
         Assert(hubMethod is not null, "the hub exposes WorkspaceAddResult");
         var hubParams = hubMethod!.GetParameters();
         Assert(hubParams.Length == 5, $"the hub method takes 5 parameters, got {hubParams.Length}");

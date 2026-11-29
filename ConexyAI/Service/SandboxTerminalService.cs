@@ -129,7 +129,7 @@ public class SandboxTerminalService : ISandboxTerminalService
     }
 
     private Task SendAsync(Guid chatId, string terminalId, string data, CancellationToken ct) =>
-        _hub.Clients.Group($"task_{chatId}").SendAsync("TerminalOutput", new TerminalOutputEvent
+        _hub.Clients.Group($"task_{chatId}").SendAsync(HubEvents.TerminalOutput, new TerminalOutputEvent
         {
             SessionId = chatId,
             TerminalId = terminalId,

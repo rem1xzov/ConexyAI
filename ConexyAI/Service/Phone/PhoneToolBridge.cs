@@ -239,7 +239,7 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
 
         try
         {
-            await _hub.Clients.Client(phone.ConnectionId).SendAsync("PhoneTool", new
+            await _hub.Clients.Client(phone.ConnectionId).SendAsync(HubEvents.PhoneTool, new
             {
                 callId = callId.ToString(),
                 taskId = taskId.ToString(),

@@ -102,7 +102,7 @@ public class ConexyBashService : IConexyBashService
         if (IsBuildCommand(command))
         {
             var problems = ParseBuildProblems(result.Output);
-            await _hubContext.Clients.Group($"task_{sessionId}").SendAsync("BuildProblems", new BuildProblemsEvent { Problems = problems }, ct);
+            await _hubContext.Clients.Group($"task_{sessionId}").SendAsync(HubEvents.BuildProblems, new BuildProblemsEvent { Problems = problems }, ct);
         }
 
         return result;
@@ -200,7 +200,7 @@ public class ConexyBashService : IConexyBashService
             Data = FormatAgentTerminalOutput(command, result),
             Source = "agent"
         };
-        await _hubContext.Clients.Group($"task_{sessionId}").SendAsync("TerminalOutput", evt, ct);
+        await _hubContext.Clients.Group($"task_{sessionId}").SendAsync(HubEvents.TerminalOutput, evt, ct);
     }
 
     private static string FormatAgentTerminalOutput(string command, BashToolResult result)
@@ -242,7 +242,7 @@ public class ConexyBashService : IConexyBashService
             AgentId = AgentExecutionContext.AgentId,
             AgentRole = AgentExecutionContext.AgentRole
         };
-        await _hubContext.Clients.Group($"task_{sessionId}").SendAsync("ToolAction", evt, ct);
+        await _hubContext.Clients.Group($"task_{sessionId}").SendAsync(HubEvents.ToolAction, evt, ct);
     }
 
     private static bool IsBuildCommand(string command)

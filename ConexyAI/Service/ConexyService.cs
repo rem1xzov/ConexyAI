@@ -1,4 +1,4 @@
-﻿using ConexyAI.Contract;
+using ConexyAI.Contract;
 using ConexyAI.Service.Device;
 using ConexyAI.Entity;
 using ConexyAI.Model;
@@ -264,7 +264,7 @@ public class ConexyService : IConexyService
                 {
                     try
                     {
-                        await _hubContext.Clients.Group($"task_{entity.Id}").SendAsync("OnAgentStatus", new
+                        await _hubContext.Clients.Group($"task_{entity.Id}").SendAsync(HubEvents.OnAgentStatus, new
                         {
                             stage = "waiting_device",
                             label = "Ожидает подключения ПК",

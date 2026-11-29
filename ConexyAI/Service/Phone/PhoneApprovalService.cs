@@ -232,7 +232,7 @@ public sealed class PhoneApprovalService : IPhoneApprovalService
                 .Take(10)
                 .Select(o => Limit(o, 200))
                 .ToArray();
-            await _hub.Clients.Group($"task_{taskId}").SendAsync("OnDeviceQuestion", new
+            await _hub.Clients.Group($"task_{taskId}").SendAsync(HubEvents.OnDeviceQuestion, new
             {
                 requestId,
                 taskId,
@@ -263,7 +263,7 @@ public sealed class PhoneApprovalService : IPhoneApprovalService
     {
         try
         {
-            await _hub.Clients.Group($"task_{taskId}").SendAsync("OnAgentStatus", new { stage = "executing", label }, CancellationToken.None);
+            await _hub.Clients.Group($"task_{taskId}").SendAsync(HubEvents.OnAgentStatus, new { stage = "executing", label }, CancellationToken.None);
         }
         catch (Exception ex)
         {

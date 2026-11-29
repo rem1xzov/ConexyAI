@@ -25,6 +25,8 @@ public interface IDeviceToolBridge
     bool IsOnline(Guid userId);
 
     // AGENT_CURSOR: добавлено 2026-11-19 — визуальное событие на ПК (курсоры агентов), ответа не ждём.
+    // HUB_PROTOCOL: `name` is dynamic by design (one bridge for several device events); every caller must
+    // pass a generated HubEvents constant — HubProtocolContractTests rejects raw protocol literals.
     /// <summary>Отправляет UI-событие активному устройству пользователя; без устройства — ничего не делает.</summary>
     Task SendEventAsync(Guid userId, string name, object payload, CancellationToken ct = default);
 
@@ -161,6 +163,7 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
 
     // AGENT_CURSOR: добавлено 2026-11-19 — событие «где агент действует на экране» для оверлея на ПК.
     // Ответа не ждём: это визуальная подсказка, её потеря не должна ломать прогон.
+    // HUB_PROTOCOL: the only dynamic wire name in the backend; callers pass HubEvents constants.
     public async Task SendEventAsync(Guid userId, string name, object payload, CancellationToken ct = default)
     {
         var device = Active(userId);
@@ -499,14 +502,14 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
             // ORCHESTRA: чей это вызов (помощника) — отдельным событием ДО ExecuteTool (порядок в одном подключении
             // сохраняется), а не пятым аргументом: старые клиенты с 4-аргументным обработчиком не сломаются.
             if (AgentExecutionContext.Current is { } agent && agent.Id != AgentIdentity.Lead.Id)
-                await _hub.Clients.Client(device.ConnectionId).SendAsync("ToolAgent", callId, agent.Id, agent.Role, ct);
+                await _hub.Clients.Client(device.ConnectionId).SendAsync(HubEvents.ToolAgent, callId, agent.Id, agent.Role, ct);
             // WEB_DEVICE: добавлено 2026-10-18 — тем же приёмом: в каком проекте ПК выполнять и что подтверждения
             // этого вызова идут через веб.
             if (!string.IsNullOrWhiteSpace(projectId))
-                await _hub.Clients.Client(device.ConnectionId).SendAsync("ToolProject", callId, projectId, ct);
+                await _hub.Clients.Client(device.ConnectionId).SendAsync(HubEvents.ToolProject, callId, projectId, ct);
             if (remoteApprovals)
-                await _hub.Clients.Client(device.ConnectionId).SendAsync("ToolRemote", callId, ct);
-            await _hub.Clients.Client(device.ConnectionId).SendAsync("ExecuteTool", callId, taskId, tool, argumentsJson, ct);
+                await _hub.Clients.Client(device.ConnectionId).SendAsync(HubEvents.ToolRemote, callId, ct);
+            await _hub.Clients.Client(device.ConnectionId).SendAsync(HubEvents.ExecuteTool, callId, taskId, tool, argumentsJson, ct);
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(CallTimeout);

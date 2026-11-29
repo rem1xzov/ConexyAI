@@ -737,7 +737,7 @@ async Task TestTodoFullReplacementAsync()
     await service.WriteAsync(sessionId, new TodoWriteRequest { Todos = new List<TodoItem> { new() { Id = "1", Content = "a", Status = "pending" } } });
     await service.WriteAsync(sessionId, new TodoWriteRequest { Todos = new List<TodoItem> { new() { Id = "2", Content = "b", Status = "completed" } } });
 
-    var updates = hub.Sent.Where(s => s.Method == "TodoUpdate").ToList();
+    var updates = hub.Sent.Where(s => s.Method == HubEvents.TodoUpdate).ToList();
     Assert(updates.Count == 2, $"expected two TodoUpdate events, got {updates.Count}");
     var last = (TodoUpdateEvent)updates[^1].Args[0]!;
     Assert(last.Todos.Count == 1 && last.Todos[0].Id == "2", "second call should fully replace the first list");
@@ -757,7 +757,7 @@ async Task TestTodoClearAsync()
 
     var res = await service.WriteAsync(sessionId, new TodoWriteRequest { Todos = new List<TodoItem> { new() { Id = "2", Content = "b", Status = "in_progress" } } });
     Assert(res.Success, "write after clear should succeed");
-    var updates = hub.Sent.Where(s => s.Method == "TodoUpdate").ToList();
+    var updates = hub.Sent.Where(s => s.Method == HubEvents.TodoUpdate).ToList();
     Assert(updates.Count == 2, $"expected one event before clear and one after, got {updates.Count}");
 }
 
@@ -796,7 +796,7 @@ async Task TestIdeFileCrudAsync()
         Assert(!File.Exists(Path.Combine(root, sessionId.ToString("N"), "src", "main.cs")), "delete should remove the file");
 
         // every mutation should have broadcast a ToolAction with ToolName = user
-        var userActions = hub.Sent.Where(s => s.Method == "ToolAction" && ((ToolActionEvent)s.Args[0]!).ToolName == "user").ToList();
+        var userActions = hub.Sent.Where(s => s.Method == HubEvents.ToolAction && ((ToolActionEvent)s.Args[0]!).ToolName == "user").ToList();
         Assert(userActions.Count >= 4, $"expected at least 4 user tool actions, got {userActions.Count}");
     }
     finally { DeleteDirBestEffort(root); }
@@ -896,7 +896,7 @@ async Task<bool> WaitForTerminalOutputAsync(RecordingHubContext hub, string mark
     {
         var output = string.Concat(
             hub.Sent
-                .Where(s => s.Method == "TerminalOutput")
+                .Where(s => s.Method == HubEvents.TerminalOutput)
                 .Select(s => ((TerminalOutputEvent)s.Args[0]!).Data));
         if (output.Contains(marker, StringComparison.Ordinal))
             return true;
@@ -1046,7 +1046,7 @@ Task TestSandboxSessionStateAsync()
 }
 
 bool HasLog(RecordingHubContext hub, string fragment) =>
-    hub.Sent.Any(m => m.Method == "OnLog" && m.Args.Length > 0 && (m.Args[0] as string ?? "").Contains(fragment));
+    hub.Sent.Any(m => m.Method == HubEvents.OnLog && m.Args.Length > 0 && (m.Args[0] as string ?? "").Contains(fragment));
 
 // AUDITOR_BUDGET: инцидент ec69edc4 — финальный текст уже в чате, а задача остаётся running, пока
 // аудитор ждёт модель. Здесь upstream аудитора не отвечает вовсе: прогон обязан закончиться за

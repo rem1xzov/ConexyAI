@@ -1,0 +1,629 @@
+{
+  "version": 1,
+  "hubPath": "/hubs/conexy",
+  "description": "Single source of truth for the ConexyAI SignalR hub protocol. Edit this file, then run: node scripts/generate-hub-protocol.mjs. The generator rewrites ConexyAI.Shared/Protocol/HubEvents.cs and frontend/src/types/hubProtocol.ts; HubProtocolContractTests fails when the generated files or call sites drift from this manifest.",
+  "scopeId": {
+    "groupPrefix": "task_",
+    "rule": "Every broadcast event sent to a task_{id} group carries the group id as its LAST argument. ScopeTaggingHubContext appends it to all IHubContext sends to task_ groups, so clients read the last handler argument as scopeId. Messages sent to a user or a single connection (Clients.User / Clients.Client) are NOT tagged. support_{ticketId} groups are also not tagged."
+  },
+  "generated": {
+    "csharp": "ConexyAI.Shared/Protocol/HubEvents.cs",
+    "typescript": "frontend/src/types/hubProtocol.ts"
+  },
+  "entries": [
+    {
+      "name": "AddWorkspace",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { requestId: Guid }",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Sent to the active device connection via DeviceToolBridge.SendEventAsync; the desktop opens its folder picker and answers with the WorkspaceAddResult hub method."
+    },
+    {
+      "name": "AgentCursor",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { taskId, agentId, agentRole, color, tool, x?, y?, toX?, toY?, changed?, at }",
+        "typescript": "AgentCursorPayload"
+      },
+      "scopeId": true,
+      "clients": ["web", "desktop"],
+      "notes": "Broadcast to the task group (scope-tagged) and forwarded to the active device connection for the desktop cursor overlay."
+    },
+    {
+      "name": "AgentTeam",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { taskId, agents: [{ id, role, brief, scope }] }",
+        "typescript": "AgentTeamPayload"
+      },
+      "scopeId": true,
+      "clients": ["web", "desktop"],
+      "notes": "ORCHESTRA: the composition of a background agent team for one turn."
+    },
+    {
+      "name": "BuildProblems",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "BuildProblemsEvent",
+        "typescript": "BuildProblemsPayload"
+      },
+      "scopeId": true,
+      "clients": ["web"],
+      "notes": "Streamed after a build-style bash command to populate the Problems panel."
+    },
+    {
+      "name": "DeviceApprovalResult",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "(Guid requestId, bool approved)",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Answer to the desktop RequestDeviceApproval / RequestDeviceApprovalWithDescription call; sent to that device connection only."
+    },
+    {
+      "name": "DeviceQuestionAnswer",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "(Guid requestId, string? answer)",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Answer to the desktop RequestDeviceQuestion call; sent to that device connection only."
+    },
+    {
+      "name": "ExecuteTool",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "(Guid callId, Guid taskId, string tool, string argumentsJson)",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Asks the desktop to run one tool on the user's PC; the result goes back through the ToolResult hub method."
+    },
+    {
+      "name": "OnAgentStatus",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { stage, label, file?, agentId?, agentRole? }",
+        "typescript": "AgentStatusPayload"
+      },
+      "scopeId": true,
+      "clients": ["web", "desktop"]
+    },
+    {
+      "name": "OnCompleted",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { TaskId: Guid, Result: string }",
+        "typescript": "TaskCompletedPayload"
+      },
+      "scopeId": true,
+      "clients": ["web", "desktop"]
+    },
+    {
+      "name": "OnContentToken",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "string",
+        "typescript": "string"
+      },
+      "scopeId": true,
+      "clients": ["web", "desktop"]
+    },
+    {
+      "name": "OnDeviceDiff",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { taskId, files: [{ path, status, diff }], truncated }",
+        "typescript": "DeviceDiffPayload"
+      },
+      "scopeId": true,
+      "clients": ["web"]
+    },
+    {
+      "name": "OnDeviceQuestion",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { requestId, taskId, question, options }",
+        "typescript": "DeviceQuestionPayload"
+      },
+      "scopeId": true,
+      "clients": ["web"],
+      "notes": "Question asked by a tool running on the user's PC or phone; the web answers with the AnswerDeviceQuestion hub method."
+    },
+    {
+      "name": "OnError",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "string",
+        "typescript": "string"
+      },
+      "scopeId": true,
+      "clients": ["web", "desktop"]
+    },
+    {
+      "name": "OnFileCreated",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { path: string, name: string }",
+        "typescript": "FileCreatedPayload"
+      },
+      "scopeId": true,
+      "clients": ["web"]
+    },
+    {
+      "name": "OnLog",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "string",
+        "typescript": "string"
+      },
+      "scopeId": true,
+      "clients": ["web"]
+    },
+    {
+      "name": "OnPendingActionCreated",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "PendingActionEvent",
+        "typescript": "PendingActionPayload"
+      },
+      "scopeId": true,
+      "clients": ["web"],
+      "notes": "A bash command is paused for confirmation; the card answers with the ConfirmAction hub method."
+    },
+    {
+      "name": "OnScreenshot",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "string",
+        "typescript": "string"
+      },
+      "scopeId": true,
+      "clients": ["web"],
+      "notes": "Base64 image of a screenshot taken by the agent."
+    },
+    {
+      "name": "OnStopped",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "Guid",
+        "typescript": "string"
+      },
+      "scopeId": true,
+      "clients": ["web", "desktop"]
+    },
+    {
+      "name": "OnSupportMessageReceived",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "SupportMessageDto",
+        "typescript": "SupportMessagePayload"
+      },
+      "scopeId": false,
+      "clients": ["web"],
+      "notes": "Sent to the support_{ticketId} group, which is not scope-tagged."
+    },
+    {
+      "name": "OnThinkingToken",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "string",
+        "typescript": "string"
+      },
+      "scopeId": true,
+      "clients": ["web"]
+    },
+    {
+      "name": "OnWorkspaceAddResult",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { requestId, projectId, projectName, cancelled, error }",
+        "typescript": "WorkspaceAddResultPayload"
+      },
+      "scopeId": false,
+      "clients": ["web"],
+      "notes": "Sent to Clients.User(userId), so it is not scope-tagged; requestId correlates it with the HTTP /device/workspace request."
+    },
+    {
+      "name": "PhoneTool",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { callId: string, taskId: string, tool: string, arguments: object }",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["phone"],
+      "notes": "Sent to the phone connection only; the phone answers through the PhoneToolResult hub method."
+    },
+    {
+      "name": "SearchStatus",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "SearchStatusEvent",
+        "typescript": "SearchStatusPayload"
+      },
+      "scopeId": true,
+      "clients": ["web"]
+    },
+    {
+      "name": "SetDesktopDefault",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { visual: bool }",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Sent via DeviceToolBridge.SendEventAsync; the desktop saves the default launch mode (visual window or console)."
+    },
+    {
+      "name": "SetDeviceControl",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous { fullControl: bool }",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Sent via DeviceToolBridge.SendEventAsync; switches full PC control from the web."
+    },
+    {
+      "name": "SwitchToConsole",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "anonymous {}",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Sent via DeviceToolBridge.SendEventAsync; the visual desktop closes itself and returns the terminal."
+    },
+    {
+      "name": "TerminalOutput",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "TerminalOutputEvent",
+        "typescript": "TerminalOutputPayload"
+      },
+      "scopeId": true,
+      "clients": ["web"],
+      "notes": "Scope-tagged for task_ groups even though the web handler ignores the trailing scopeId."
+    },
+    {
+      "name": "TodoUpdate",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "TodoUpdateEvent",
+        "typescript": "TodoUpdatePayload"
+      },
+      "scopeId": true,
+      "clients": ["web"]
+    },
+    {
+      "name": "ToolAction",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "ToolActionEvent",
+        "typescript": "ToolActionEvent"
+      },
+      "scopeId": true,
+      "clients": ["web", "desktop"]
+    },
+    {
+      "name": "ToolAgent",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "(Guid callId, string agentId, string role)",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Sent before ExecuteTool when the call belongs to a subagent, so old 4-argument desktop handlers keep working."
+    },
+    {
+      "name": "ToolProject",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "(Guid callId, string projectId)",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Sent before ExecuteTool when the tool must run in a specific project folder on the PC."
+    },
+    {
+      "name": "ToolRemote",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "(Guid callId)",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Sent before ExecuteTool when approvals for this call must go through the web."
+    },
+    {
+      "name": "AnswerDeviceQuestion",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid requestId", "string? answer"],
+      "returns": "Task<bool>",
+      "clients": ["web"],
+      "notes": "Answers OnDeviceQuestion; false when the request is unknown or foreign."
+    },
+    {
+      "name": "CancelSandboxCommand",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid chatId", "string? terminalId"],
+      "returns": "Task<bool>",
+      "clients": ["web"]
+    },
+    {
+      "name": "ConfirmAction",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid actionId", "bool approved", "bool approveAll"],
+      "returns": "Task<bool>",
+      "clients": ["web"]
+    },
+    {
+      "name": "GetTerminalMode",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": [],
+      "returns": "Task<string>",
+      "clients": ["web"],
+      "notes": "Returns \"pty\" | \"sandbox\" | \"unavailable\"."
+    },
+    {
+      "name": "JoinSupportTicket",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid ticketId"],
+      "returns": "Task",
+      "clients": ["web"],
+      "notes": "Joins the support_{ticketId} group for OnSupportMessageReceived."
+    },
+    {
+      "name": "JoinTask",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["string taskId"],
+      "returns": "Task",
+      "clients": ["web", "desktop"],
+      "notes": "Joins task_{taskId} (a turn) or task_{chatId} (a chat workspace)."
+    },
+    {
+      "name": "LeaveSupportTicket",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid ticketId"],
+      "returns": "Task",
+      "clients": ["web"]
+    },
+    {
+      "name": "LeaveTask",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["string taskId"],
+      "returns": "Task",
+      "clients": ["web"]
+    },
+    {
+      "name": "PhoneToolResult",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["string callId", "string output", "bool isError"],
+      "returns": "Task<bool>",
+      "clients": ["phone"]
+    },
+    {
+      "name": "RegisterDesktopDefault",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["bool visualDefault"],
+      "returns": "Task<bool>",
+      "clients": ["desktop"]
+    },
+    {
+      "name": "RegisterDevice",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["string deviceName", "string? os", "string? workspace"],
+      "returns": "Task",
+      "clients": ["desktop"]
+    },
+    {
+      "name": "RegisterDeviceControl",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["bool fullControl"],
+      "returns": "Task<bool>",
+      "clients": ["desktop"]
+    },
+    {
+      "name": "RegisterDeviceMode",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["string? mode"],
+      "returns": "Task<bool>",
+      "clients": ["desktop"]
+    },
+    {
+      "name": "RegisterDeviceProjects",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["string projectsJson"],
+      "returns": "Task<bool>",
+      "clients": ["desktop"]
+    },
+    {
+      "name": "RegisterDeviceTools",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["string toolsJson"],
+      "returns": "Task<bool>",
+      "clients": ["desktop"]
+    },
+    {
+      "name": "RegisterPhone",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["string infoJson"],
+      "returns": "Task<bool>",
+      "clients": ["phone"]
+    },
+    {
+      "name": "RequestDeviceApproval",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid requestId", "Guid taskId", "string title", "string details", "string where", "bool sensitive"],
+      "returns": "Task<bool>",
+      "clients": ["desktop"],
+      "notes": "Legacy six-argument form; the desktop falls back to it when an older server rejects RequestDeviceApprovalWithDescription."
+    },
+    {
+      "name": "RequestDeviceApprovalWithDescription",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid requestId", "Guid taskId", "string title", "string details", "string where", "bool sensitive", "string? description"],
+      "returns": "Task<bool>",
+      "clients": ["desktop"],
+      "notes": "Current form; SignalR forbids hub method overloads, hence the separate name."
+    },
+    {
+      "name": "RequestDeviceQuestion",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid requestId", "Guid taskId", "string question", "string[] options"],
+      "returns": "Task<bool>",
+      "clients": ["desktop"]
+    },
+    {
+      "name": "ResizeTerminal",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid sessionId", "int cols", "int rows", "string? terminalId"],
+      "returns": "Task",
+      "clients": ["web"]
+    },
+    {
+      "name": "RunSandboxCommand",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid chatId", "string command", "string? terminalId"],
+      "returns": "Task<SandboxCommandResult>",
+      "clients": ["web"]
+    },
+    {
+      "name": "SendInput",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid sessionId", "string data", "string? terminalId"],
+      "returns": "Task",
+      "clients": ["web"]
+    },
+    {
+      "name": "SetPhoneForeground",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["bool foreground"],
+      "returns": "Task",
+      "clients": ["phone"],
+      "notes": "Tells the server whether the phone app is on screen (push is needed only in the background)."
+    },
+    {
+      "name": "SetTaskAutoApproval",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid taskId", "bool enabled"],
+      "returns": "Task",
+      "clients": ["web"]
+    },
+    {
+      "name": "StartTerminal",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid sessionId", "string? terminalId"],
+      "returns": "Task",
+      "clients": ["web"]
+    },
+    {
+      "name": "StopGeneration",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid taskId"],
+      "returns": "Task<string>",
+      "clients": ["web", "desktop"],
+      "notes": "Returns \"stopping\" | \"cancelled\" | \"not_found\"."
+    },
+    {
+      "name": "StopTerminal",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid sessionId", "string? terminalId"],
+      "returns": "Task",
+      "clients": ["web"]
+    },
+    {
+      "name": "ToolResult",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid callId", "string output", "bool isError"],
+      "returns": "Task<bool>",
+      "clients": ["desktop"],
+      "notes": "Returns the result of a tool that was requested with ExecuteTool."
+    },
+    {
+      "name": "WorkspaceAddResult",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["Guid requestId", "string? projectId", "string? projectName", "bool cancelled", "string? error"],
+      "returns": "Task",
+      "clients": ["desktop"],
+      "notes": "Answers AddWorkspace for one requestId; a late or duplicate answer is ignored."
+    }
+  ]
+}

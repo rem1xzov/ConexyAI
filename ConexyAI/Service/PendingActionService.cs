@@ -184,7 +184,7 @@ public class PendingActionService : IPendingActionService
 
         try
         {
-            await _hubContext.Clients.Group($"task_{taskId}").SendAsync("OnPendingActionCreated", new PendingActionEvent
+            await _hubContext.Clients.Group($"task_{taskId}").SendAsync(HubEvents.OnPendingActionCreated, new PendingActionEvent
             {
                 ActionId = actionId,
                 ChatId = chatId,

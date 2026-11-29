@@ -121,7 +121,7 @@ public sealed class DeviceTaskQueue : IDeviceTaskQueue
             _logger.LogWarning(ex, "Could not close queued device task {TaskId}.", taskId);
         }
 
-        try { await _hub.Clients.Group($"task_{taskId}").SendAsync("OnStopped", taskId, CancellationToken.None); } catch { }
+        try { await _hub.Clients.Group($"task_{taskId}").SendAsync(HubEvents.OnStopped, taskId, CancellationToken.None); } catch { }
         return true;
     }
 
@@ -149,7 +149,7 @@ public sealed class DeviceTaskQueue : IDeviceTaskQueue
         {
             _queueGuard.MarkCompleted(job.TaskId);
             _logger.LogError(ex, "Failed to enqueue device task {TaskId}.", job.TaskId);
-            try { await _hub.Clients.Group($"task_{job.TaskId}").SendAsync("OnError", "Не удалось запустить задачу.", CancellationToken.None); } catch { }
+            try { await _hub.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnError, "Не удалось запустить задачу.", CancellationToken.None); } catch { }
             return false;
         }
     }

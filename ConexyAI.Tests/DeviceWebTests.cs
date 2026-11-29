@@ -127,11 +127,11 @@ internal static class DeviceWebTests
         bridge.Register(user, "c1", "pc");
 
         var call = bridge.ExecuteAsync(user, Guid.NewGuid(), "bash", "{}", CancellationToken.None, "proj-1", remoteApprovals: true);
-        for (var i = 0; i < 50 && !hub.Sent.Any(s => s.Method == "ExecuteTool"); i++)
+        for (var i = 0; i < 50 && !hub.Sent.Any(s => s.Method == HubEvents.ExecuteTool); i++)
             await Task.Delay(10);
 
         var sent = hub.Sent.ToArray();
-        Assert(sent.Select(s => s.Method).SequenceEqual(new[] { "ToolProject", "ToolRemote", "ExecuteTool" }),
+        Assert(sent.Select(s => s.Method).SequenceEqual(new[] { HubEvents.ToolProject, HubEvents.ToolRemote, HubEvents.ExecuteTool }),
             $"order was {string.Join(",", sent.Select(s => s.Method))}");
         var callId = (Guid)sent[2].Args[0]!;
         Assert((Guid)sent[0].Args[0]! == callId && (string)sent[0].Args[1]! == "proj-1", "ToolProject(callId, projectId)");
@@ -145,7 +145,7 @@ internal static class DeviceWebTests
         for (var i = 0; i < 50 && hub.Sent.IsEmpty; i++)
             await Task.Delay(10);
         var only = hub.Sent.ToArray();
-        Assert(only.Length == 1 && only[0].Method == "ExecuteTool", "CLI calls are unchanged");
+        Assert(only.Length == 1 && only[0].Method == HubEvents.ExecuteTool, "CLI calls are unchanged");
         bridge.Complete("c1", (Guid)only[0].Args[0]!, "", false);
         await plain;
     }
@@ -300,9 +300,9 @@ internal static class DeviceWebTests
         Assert(await WaitUntilAsync(() => bridge.PresenceWaitersForTests(user) == 3), "all three calls wait for the PC");
 
         bridge.Register(user, "c1", "pc");
-        Assert(await WaitUntilAsync(() => hub.Sent.Count(s => s.Method == "ExecuteTool") == 3),
+        Assert(await WaitUntilAsync(() => hub.Sent.Count(s => s.Method == HubEvents.ExecuteTool) == 3),
             "one registration wakes every waiting call");
-        foreach (var callId in hub.Sent.Where(s => s.Method == "ExecuteTool").Select(s => (Guid)s.Args[0]!))
+        foreach (var callId in hub.Sent.Where(s => s.Method == HubEvents.ExecuteTool).Select(s => (Guid)s.Args[0]!))
             Assert(bridge.Complete("c1", callId, "ok", false), "result accepted");
         foreach (var call in calls)
             Assert((await call).Output == "ok", "every waiting call proceeds after the single registration");
@@ -310,8 +310,8 @@ internal static class DeviceWebTests
 
     private static async Task<Guid> WaitForToolCallAsync(RecordingHubContext hub, string message)
     {
-        Assert(await WaitUntilAsync(() => hub.Sent.Any(s => s.Method == "ExecuteTool")), message);
-        return (Guid)hub.Sent.First(s => s.Method == "ExecuteTool").Args[0]!;
+        Assert(await WaitUntilAsync(() => hub.Sent.Any(s => s.Method == HubEvents.ExecuteTool)), message);
+        return (Guid)hub.Sent.First(s => s.Method == HubEvents.ExecuteTool).Args[0]!;
     }
 
     private static async Task<bool> WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)

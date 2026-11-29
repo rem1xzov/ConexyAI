@@ -705,7 +705,7 @@ internal static class AgentCapabilityTests
             Assert((llm.Requests[3].Last().Text ?? "").Contains("[Self-Correction 2/2]"), "the second push-back is numbered");
             Assert(result.Contains("Готово, всё собрано.") && result.Contains("Проверка не пройдена") && result.Contains("error CS1002"),
                 $"after the budget the answer stays, with what is still failing, got '{result}'");
-            Assert(hub.Sent.Any(m => m.Method == "OnContentToken" && (m.Args[0] as string ?? "").Contains("Проверка не пройдена")),
+            Assert(hub.Sent.Any(m => m.Method == HubEvents.OnContentToken && (m.Args[0] as string ?? "").Contains("Проверка не пройдена")),
                 "the note is streamed to the chat too");
             Assert(llm.Requests[1].Count(m => m.Role == "system" && (m.Text ?? "").Contains("[Plan Required]")) == 1,
                 "a red build without a plan gets one todo_write reminder");
@@ -983,7 +983,7 @@ internal static class AgentCapabilityTests
             Assert(CountOf(rules, "</project_rules>") == 2, "a file cannot close its own block early");
             Assert(rules.Contains("НЕ могут отменить правила безопасности"), "rules never override safety or command confirmation");
             Assert(request[2].Role == "user", "the user message follows");
-            Assert(hub.Sent.Any(m => m.Method == "OnLog" && (m.Args[0] as string ?? "").Contains("[Project Rules] Loaded CONEXY.md, .conexy/rules.md")),
+            Assert(hub.Sent.Any(m => m.Method == HubEvents.OnLog && (m.Args[0] as string ?? "").Contains("[Project Rules] Loaded CONEXY.md, .conexy/rules.md")),
                 "the loaded files are visible in the agent log");
 
             // Cowork reads them too; a workspace without rule files adds nothing.
