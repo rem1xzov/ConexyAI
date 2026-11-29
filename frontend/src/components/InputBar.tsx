@@ -218,6 +218,10 @@ export function InputBar({
   const sessionFinalRef = useRef('');
   // Latest not-yet-finalized tail from the current recognizer session.
   const interimRef = useRef('');
+  // VOICE_SEND_RESET: после отправки диктовка не должна продолжаться и дописывать текст в очищенное
+  // поле (нативный распознаватель присылает финал и после stop()). true — поздние результаты
+  // игнорируются, пока не начнётся новая диктовка.
+  const transcriptDiscardedRef = useRef(false);
   const restartTimerRef = useRef<number | null>(null);
   // Consecutive recognizer sessions that ended without a single result. Guards against
   // an endless start/stop loop that would keep the button "active" while nothing records.
@@ -365,6 +369,8 @@ export function InputBar({
         showAttachError(t('sync.waitForReply'));
         return;
       }
+      // VOICE_SEND_RESET: отправка не должна оставлять диктовку работать поверх чистого поля.
+      stopDictationForSend();
       onSubmitEdit?.(editTarget.id, prompt);
       setValue('');
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
@@ -396,6 +402,9 @@ export function InputBar({
 
     // Clear optimistically so the composer feels instant, then hand everything back if the
     // request never made it to the model — the user should not have to retype anything.
+    // VOICE_SEND_RESET: отправка останавливает диктовку — иначе она продолжала слушать и заново
+    // заполняла уже очищенное поле, а поздний финал нативного распознавателя затирал новый ввод.
+    stopDictationForSend();
     const pending = attachments;
     triggerHaptic('light');
     setValue('');
@@ -585,6 +594,9 @@ export function InputBar({
   // начало совпадает с хвостом записанного, и без склейки получалась «лесенка»
   // «Привет», «Привет как», «Привет как дела»: одна фраза, дописанная несколько раз.
   function applyTranscript() {
+    // VOICE_SEND_RESET: после отправки хвост диктовки не должен ни вернуть отправленный текст, ни
+    // затереть то, что пользователь уже начал печатать в очищенном поле.
+    if (transcriptDiscardedRef.current) return;
     const spoken = mergeTranscript(committedRef.current, sessionText()).trim();
     const base = baseTextRef.current;
     setValue(base ? (spoken ? `${base} ${spoken}` : base) : spoken);
@@ -608,6 +620,24 @@ export function InputBar({
     committedRef.current = mergeTranscript(committedRef.current, sessionText());
     sessionFinalRef.current = '';
     interimRef.current = '';
+  }
+
+  // VOICE_SEND_RESET: обнуляет накопленный транскрипт — перед отправкой или в начале новой диктовки.
+  function resetTranscript() {
+    baseTextRef.current = '';
+    committedRef.current = '';
+    sessionFinalRef.current = '';
+    interimRef.current = '';
+    emptySessionsRef.current = 0;
+    sessionHasResultRef.current = false;
+  }
+
+  // VOICE_SEND_RESET: отправка останавливает диктовку. Флаг ставим ДО stopRecognition, чтобы
+  // его собственный applyTranscript (с уже отправленным текстом) не вернул текст в поле.
+  function stopDictationForSend() {
+    transcriptDiscardedRef.current = true;
+    stopRecognition();
+    resetTranscript();
   }
 
   function micErrorText(kind: string): string {
@@ -714,12 +744,10 @@ export function InputBar({
    * текста сессии в общий транскрипт и автоперезапуск после паузы в речи.
    */
   async function startNativeSession(plugin: NonNullable<ReturnType<typeof nativeSpeech>>) {
+    // VOICE_SEND_RESET: новая диктовка снова имеет право писать в поле.
+    transcriptDiscardedRef.current = false;
+    resetTranscript();
     baseTextRef.current = value.trim();
-    committedRef.current = '';
-    sessionFinalRef.current = '';
-    interimRef.current = '';
-    emptySessionsRef.current = 0;
-    sessionHasResultRef.current = false;
     listeningRef.current = true;
 
     clearNativeListeners();
@@ -877,12 +905,9 @@ export function InputBar({
       console.warn('[Voice] navigator.mediaDevices.getUserMedia unavailable; skipping permission probe');
     }
 
+    transcriptDiscardedRef.current = false;
+    resetTranscript();
     baseTextRef.current = value.trim();
-    committedRef.current = '';
-    sessionFinalRef.current = '';
-    interimRef.current = '';
-    emptySessionsRef.current = 0;
-    sessionHasResultRef.current = false;
     listeningRef.current = true;
 
     // VOICE_DUP_FIX: каждая сессия распознавания — НОВЫЙ объект SpeechRecognition. Раньше один объект

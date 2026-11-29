@@ -5,6 +5,7 @@ using System.Threading.RateLimiting;
 using ConexyAI.Configuration;
 using ConexyAI.Service;
 using ConexyAI.Service.Auth;
+using ConexyAI.Service.Device;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
@@ -90,6 +91,9 @@ public static class AuthSecurityExtensions
         // TOKEN_REVOCATION (M19)
         services.AddSingleton<IUserAuthStateCache, UserAuthStateCache>();
         services.AddScoped<ITokenRevocationValidator, TokenRevocationValidator>();
+        // DEVICE_KEY_BINDING: отзыв десктопного ключа гасит и уже выданные device-токены.
+        services.AddSingleton<IDeviceKeyStateCache, DeviceKeyStateCache>();
+        services.AddScoped<IDeviceTokenValidator, DeviceTokenValidator>();
         // LOGIN_LOCKOUT (M20)
         services.AddSingleton<ILoginAttemptTracker>(_ => new LoginAttemptTracker(TimeProvider.System));
 
@@ -164,9 +168,9 @@ public static class AuthSecurityExtensions
     // TOKEN_REVOCATION: добавлено 2026-09-24 (ревью M19)
     /// <summary>
     /// <c>JwtBearerEvents.OnTokenValidated</c> handler: rejects tokens of deleted users, tokens whose
-    /// <c>tv</c> claim is stale or missing, and replaces the <c>isAdmin</c> claim with the database
-    /// value. Runs for every bearer-authenticated request, including the SignalR connect that
-    /// carries the token in <c>?access_token=</c>.
+    /// <c>tv</c> claim is stale or missing, device tokens whose key was revoked, and replaces the
+    /// <c>isAdmin</c> claim with the database value. Runs for every bearer-authenticated request,
+    /// including the SignalR connect that carries the token in <c>?access_token=</c>.
     /// </summary>
     public static async Task OnTokenValidatedAsync(TokenValidatedContext context)
     {
@@ -181,6 +185,17 @@ public static class AuthSecurityExtensions
         if (!result.IsValid)
         {
             context.Fail(result.FailureReason ?? "token_rejected");
+            return;
+        }
+
+        // DEVICE_KEY_BINDING: для токена, полученного из десктопного ключа, дополнительно проверяем
+        // сам ключ (существует, принадлежит этому пользователю, не отозван). Иначе отзыв ключа
+        // не отзывал бы уже выданный 90-дневный токен.
+        var deviceValidator = context.HttpContext.RequestServices.GetRequiredService<IDeviceTokenValidator>();
+        var device = await deviceValidator.CheckAsync(context.Principal, context.HttpContext.RequestAborted);
+        if (!device.IsValid)
+        {
+            context.Fail(device.FailureReason ?? "device_token_rejected");
             return;
         }
 

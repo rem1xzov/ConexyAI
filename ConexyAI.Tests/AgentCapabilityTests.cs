@@ -1234,7 +1234,8 @@ internal static class AgentCapabilityTests
         return Task.CompletedTask;
     }
 
-    // AGENT_HOOKS: хуки проекта (.conexy/hooks.json) запускаются на события агента в песочнице.
+    // AGENT_HOOKS: хуки проекта (.conexy/hooks.json) запускаются на события агента в песочнице,
+    // но только после явного согласия пользователя на содержимое файла (HOOK_TRUST).
     private static async Task HooksRunOnEventsAsync()
     {
         var root = CreateTempRoot();
@@ -1254,13 +1255,21 @@ internal static class AgentCapabilityTests
             var llm = new ScriptLlm(
                 Turn(Call("call_w", "file_write", "{\"path\":\"a.txt\",\"content\":\"x\"}")),
                 Text("Готово."));
-            var (runner, job, context) = CreateRunner(root, llm, new RecordingHubContext(), bash: bash, hooks: hooks, chatId: chatId);
+            var approvals = new AlwaysApproveHooks();
+            var (runner, job, context) = CreateRunner(root, llm, new RecordingHubContext(), bash: bash, hooks: hooks,
+                chatId: chatId, pendingActions: approvals);
 
             await runner.RunLoopAsync(job, context, Guard());
 
+            Assert(approvals.ConsentRequests >= 1, "the project hooks were approved by the user before the first run");
             Assert(bash.Commands.Any(c => c.Contains("echo before")), "before_task hook ran: " + string.Join(" | ", bash.Commands));
             Assert(bash.Commands.Any(c => c.Contains("echo changed") && c.Contains("a.txt")), "after_file_change hook ran with the file");
             Assert(bash.Commands.Any(c => c.Contains("echo done")), "after_task hook ran");
+
+            // Согласие запоминается на «воркспейс + хэш содержимого»: тот же файл больше не спрашивается.
+            var reloaded = await hooks.LoadAsync(chatId);
+            Assert(reloaded is not null && await hooks.IsTrustedAsync(job.UserId, chatId, reloaded),
+                "the consent is persisted for the same workspace and hook content");
         }
         finally
         {
@@ -1493,7 +1502,9 @@ internal static class AgentCapabilityTests
         bool usePhone = false,
         ConexyAI.Service.Phone.IPhoneToolBridge? phoneBridge = null,
         ConexyAI.Service.Phone.IPhoneApprovalService? phoneApprovals = null,
-        ConexyAI.Service.Phone.IPhoneNotifier? phoneNotifier = null)
+        ConexyAI.Service.Phone.IPhoneNotifier? phoneNotifier = null,
+        // HOOK_TRUST: канал подтверждений нужен хукам проекта (согласие на код из репозитория).
+        IPendingActionService? pendingActions = null)
     {
         var workspace = new ConexyWorkspaceService(
             Options.Create(new WorkspaceOptions { RootPath = workspaceRoot }),
@@ -1512,7 +1523,7 @@ internal static class AgentCapabilityTests
             hub,
             dangerousCommandClassifier: approval,
             commandApproval: approval,
-            pendingActionService: null!,
+            pendingActionService: pendingActions!,
             subscription ?? new FakeSubscriptionService(),
             new StaticConversationService(),
             NullLogger<ConexyAgentRunner>.Instance,
@@ -1866,6 +1877,26 @@ internal static class AgentCapabilityTests
     {
         public bool RequiresApproval(string command) => false;
         public bool IsDangerous(string command) => false;
+    }
+
+    // HOOK_TRUST: канал подтверждений для теста хуков — человек сразу разрешает код из репозитория.
+    private sealed class AlwaysApproveHooks : IPendingActionService
+    {
+        public int ConsentRequests { get; private set; }
+
+        public Task<bool> WaitForDecisionAsync(Guid actionId, Guid userId, Guid chatId, Guid taskId, string command,
+            string workingDirectory, bool isDangerous, CancellationToken ct, string? description = null)
+        {
+            ConsentRequests++;
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> ConfirmActionAsync(Guid actionId, Guid userId, bool approved, bool approveAll, CancellationToken ct) =>
+            Task.FromResult(true);
+
+        public bool IsTaskAutoApproved(Guid taskId) => false;
+
+        public void SetTaskAutoApproval(Guid taskId, bool enabled) { }
     }
 
     // MCP: минимальный fake удалённого MCP-сервера (JSON-RPC поверх HTTP + SSE на tools/call).

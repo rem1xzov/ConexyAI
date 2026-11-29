@@ -190,7 +190,16 @@ public sealed class AgentSession : IAsyncDisposable
                 try { await RegisterAsync(); }
                 catch (Exception ex) when (ex is not OperationCanceledException) { }
             });
-        // VISUAL_DESKTOP: «открывать консоль/окно по умолчанию» из визуального окна.
+            Ui.Info(full
+                ? "  ◦ полный доступ к ПК включён из визуального десктопа (как /control on)"
+                : "  ◦ доступ к ПК: запись в рабочей области с подтверждениями");
+            return Task.CompletedTask;
+        });
+        // DESKTOP_DEFAULT: «открывать консоль/окно по умолчанию» из визуального окна. Регистрация обязана
+        // быть на верхнем уровне, рядом с остальными _hub.On: раньше она лежала ВНУТРИ обработчика
+        // SetDeviceControl, поэтому до первого переключения режима доступа этого обработчика не
+        // существовало вовсе — выбор из веба молча не сохранялся (а повторный SetDeviceControl
+        // регистрировал его ещё раз). Сохраняем настройку локально и сразу сообщаем её серверу.
         _hub.On<JsonElement>("SetDesktopDefault", payload =>
         {
             var visual = payload.ValueKind == JsonValueKind.Object
@@ -205,11 +214,6 @@ public sealed class AgentSession : IAsyncDisposable
             Ui.Info(visual
                 ? "  ◦ по умолчанию будет открываться визуальный десктоп"
                 : "  ◦ по умолчанию будет открываться консоль");
-            return Task.CompletedTask;
-        });
-            Ui.Info(full
-                ? "  ◦ полный доступ к ПК включён из визуального десктопа (как /control on)"
-                : "  ◦ доступ к ПК: запись в рабочей области с подтверждениями");
             return Task.CompletedTask;
         });
         _hub.On<JsonElement, string?>("ToolAction", (payload, _) => OnServerToolAction(payload));
@@ -639,7 +643,14 @@ public sealed class AgentSession : IAsyncDisposable
     private async Task AddWorkspaceFromDialogAsync()
     {
         if (!OperatingSystem.IsWindows())
+        {
+            // VISUAL_DESKTOP: диалог выбора папки — Windows-only (PowerShell + WinForms). Веб-окну всё
+            // равно отвечаем: иначе после клика «+ Добавить рабочую область…» оно навсегда останется
+            // в состоянии «Добавляю…» (раньше здесь был молчаливый return).
+            await ReportWorkspaceAddAsync(null, null, cancelled: false,
+                "Добавление рабочей области доступно только на Windows.");
             return;
+        }
 
         string? projectId = null;
         string? projectName = null;
@@ -696,6 +707,15 @@ public sealed class AgentSession : IAsyncDisposable
 
         // Веб-окно должно сразу узнать, чем закончился диалог (в том числе отменой), иначе у него
         // навсегда остаётся «Добавляю…».
+        await ReportWorkspaceAddAsync(projectId, projectName, cancelled, error);
+    }
+
+    /// <summary>
+    /// VISUAL_DESKTOP: единый ответ веб-окну на запрос добавления рабочей области — и для отмены, и для
+    /// ошибки, и для не-Windows платформы, где диалога нет.
+    /// </summary>
+    private async Task ReportWorkspaceAddAsync(string? projectId, string? projectName, bool cancelled, string? error)
+    {
         try
         {
             await _hub.InvokeAsync("WorkspaceAddResult", projectId, projectName, cancelled, error);

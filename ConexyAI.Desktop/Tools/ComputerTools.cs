@@ -77,8 +77,24 @@ public sealed class ComputerTools
             throw new ToolException("Точка попадает в окно Conexy — клик отменён, чтобы не закрыть приложение. " +
                 "Активируй целевое окно и сними экран заново (координаты сдвинутся).");
 
+        // COMPUTER_OPEN_GUARD: цель computer_open разбираем ДО общего подтверждения. Разрешены только
+        // безопасные формы (http(s), mailto, существующий локальный файл/папка); произвольная цель или
+        // запуск исполняемого файла требует ОТДЕЛЬНОГО подтверждения, которое не выключается режимом
+        // полного доступа (он про экран/мышь, а не про запуск кода на ПК).
+        ComputerOpenTarget? openTarget = null;
+        if (tool == "computer_open")
+        {
+            if (!TryClassifyOpenTarget(args.Required("target", tool), _root, out var parsed, out var why))
+                throw new ToolException(why ?? "Цель для открытия не разрешена.");
+            openTarget = parsed;
+        }
+
         var description = Describe(tool, args);
-        if (!ClientConfig.LoadFullPcControl()
+        // Произвольная/исполняемая цель спрашивается отдельно (см. ниже) — общее подтверждение
+        // «Управление ПК» в этом случае не дублируем.
+        var sensitiveOpen = openTarget.HasValue && openTarget.Value.NeedsSensitiveApproval;
+        if (!sensitiveOpen
+            && !ClientConfig.LoadFullPcControl()
             && !await _approver.ApproveAsync("Управление ПК", description + "\n(чтобы не спрашивать каждый раз: /control on)", _root, ct))
             throw new ToolException("Пользователь не разрешил действие на экране. Не повторяй его; спроси, как поступить.");
 
@@ -92,7 +108,7 @@ public sealed class ComputerTools
             case "computer_scroll": Scroll(args); break;
             case "computer_type": await TypeAsync(args, ct); break;
             case "computer_key": await KeysAsync(args.Required("keys", tool), ct); break;
-            case "computer_open": await OpenAsync(args.Required("target", tool), ct); break;
+            case "computer_open": await OpenAsync(openTarget.Value, ct); break;
             case "computer_wait": await Task.Delay(Math.Clamp(args.Int("ms") ?? 1000, 100, 15_000), ct); break;
             default: throw new ToolException($"Неизвестное действие {tool}.");
         }
@@ -501,18 +517,233 @@ public sealed class ComputerTools
 
     // ── Открыть программу / сайт / файл ─────────────────────────────────────
 
-    private static async Task OpenAsync(string target, CancellationToken ct)
+    // COMPUTER_OPEN_GUARD: добавлено 2026-11-29 — раньше цель уходила прямо в ShellExecute: агент мог
+    // открыть `\\чужой-хост\шара`, `file:`, произвольный обработчик протокола — то есть выполнить код или
+    // дотянуться до сети без вопроса, а в режиме полного доступа вообще молча. Теперь цель сначала
+    // классифицируется, и разрешены только безопасные формы.
+    /// <summary>Как открывается проверенная цель computer_open.</summary>
+    public enum ComputerOpenKind
+    {
+        /// <summary>Обычный адрес сайта (http/https).</summary>
+        WebUrl,
+        /// <summary>Почтовая ссылка mailto:.</summary>
+        Mailto,
+        /// <summary>Существующий локальный файл или папка.</summary>
+        LocalPath,
+        /// <summary>Имя программы/обработчик без схемы — открывается через меню «Пуск».</summary>
+        Arbitrary,
+    }
+
+    /// <summary>
+    /// COMPUTER_OPEN_GUARD: разобранная цель. <see cref="NeedsSensitiveApproval"/> — отдельное
+    /// подтверждение, которое запрашивается даже в режиме полного доступа к ПК.
+    /// </summary>
+    public readonly record struct ComputerOpenTarget(
+        ComputerOpenKind Kind,
+        string Launch,
+        bool NeedsSensitiveApproval,
+        string Description);
+
+    // Запуск такого файла — это выполнение кода, а не «просмотр файла»: даже в полном доступе спрашиваем.
+    private static readonly HashSet<string> ExecutableExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+        ".msi", ".lnk", ".url", ".reg", ".scr", ".cpl", ".hta", ".pif", ".jar", ".sh", ".py",
+        // Макросы в офисных документах тоже исполняются при открытии.
+        ".docm", ".xlsm", ".pptm",
+    };
+
+    /// <summary>
+    /// COMPUTER_OPEN_GUARD: разбирает цель computer_open и решает, можно ли её открывать.
+    /// Разрешены только http(s), mailto и существующий локальный файл/папка. UNC-пути, схема
+    /// <c>file:</c> и незнакомые схемы (<c>ms-settings:</c>, <c>steam:</c>, …) отклоняются: через
+    /// ShellExecute они уходят произвольному обработчику и могут выполнить код или открыть сетевой
+    /// ресурс в обход подтверждений. Голое имя программы («telegram») допустимо, но требует
+    /// отдельного подтверждения (<see cref="ComputerOpenTarget.NeedsSensitiveApproval"/>).
+    /// </summary>
+    public static bool TryClassifyOpenTarget(string? rawTarget, string root, out ComputerOpenTarget target, out string? error)
+    {
+        target = default;
+        error = null;
+
+        var value = (rawTarget ?? string.Empty).Trim();
+        if (value.Length == 0)
+        {
+            error = "Нужна цель: адрес сайта (http/https), mailto: или путь к существующему файлу или папке.";
+            return false;
+        }
+        if (value.Length > 2048)
+        {
+            error = "Слишком длинная цель для открытия.";
+            return false;
+        }
+        if (value.Any(char.IsControl))
+        {
+            error = "В цели есть управляющие символы — открытие отменено.";
+            return false;
+        }
+
+        // UNC (\\хост\шара, //хост/шара): ShellExecute открывает ресурс чужим обработчиком, в том числе
+        // исполняемые файлы с сетевого хоста. Такие цели не открываем никогда.
+        if (value.StartsWith(@"\\", StringComparison.Ordinal) || value.StartsWith("//", StringComparison.Ordinal))
+        {
+            error = "Сетевые пути (\\\\хост\\ресурс) запрещены: открывай только локальные файлы и адреса http(s).";
+            return false;
+        }
+
+        // file: — это не «локальный путь», а схема, которая уходит обработчику по ассоциации.
+        if (value.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+        {
+            error = "Схема file: запрещена — передай путь к локальному файлу (например, C:\\путь\\файл.pdf).";
+            return false;
+        }
+
+        if (TryOpenScheme(value, out var scheme))
+        {
+            if (scheme is "http" or "https")
+            {
+                if (!Uri.TryCreate(value, UriKind.Absolute, out var http) || string.IsNullOrWhiteSpace(http.Host))
+                {
+                    error = "Некорректный адрес сайта.";
+                    return false;
+                }
+                target = new ComputerOpenTarget(ComputerOpenKind.WebUrl, value, false, "Открыть сайт");
+                return true;
+            }
+
+            // mailto: разрешён осознанно: он лишь открывает почтовый клиент с заполненными полями,
+            // письмо отправляет человек.
+            if (scheme == "mailto")
+            {
+                if (!Uri.TryCreate(value, UriKind.Absolute, out var mail) || !mail.Scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "Некорректный mailto-адрес.";
+                    return false;
+                }
+                target = new ComputerOpenTarget(ComputerOpenKind.Mailto, value, false, "Открыть почтовый клиент");
+                return true;
+            }
+
+            error = $"Схема «{scheme}:» не разрешена. Можно http(s)://, mailto:, существующий локальный файл/папку или имя программы.";
+            return false;
+        }
+
+        var localPath = ResolveLocalPath(value, root);
+        if (localPath is not null)
+        {
+            // SECRET_PATHS: настройки клиента (ключ, токены) и профили браузеров нельзя открывать даже
+            // визуально — агент снимет экран и прочитает секрет из окна.
+            if (CommandPolicy.SecretPathReason(localPath) is { } secret)
+            {
+                error = secret;
+                return false;
+            }
+
+            var isFile = File.Exists(localPath);
+            var isDirectory = Directory.Exists(localPath);
+            if (isFile || isDirectory)
+            {
+                var executable = isFile && ExecutableExtensions.Contains(Path.GetExtension(localPath));
+                target = new ComputerOpenTarget(
+                    ComputerOpenKind.LocalPath,
+                    localPath,
+                    executable,
+                    executable
+                        ? $"Открыть исполняемый файл {Path.GetExtension(localPath)} — это запуск кода на ПК"
+                        : isDirectory ? "Открыть локальную папку" : "Открыть локальный файл");
+                return true;
+            }
+        }
+
+        // Похоже на путь, но файла нет: в меню «Пуск» такое набирать нельзя (набранный текст мог бы
+        // оказаться командой), поэтому честно сообщаем, что цели нет.
+        if (LooksLikePath(value))
+        {
+            error = $"Файл или папка не найдены: {value}";
+            return false;
+        }
+
+        // Имя программы или обработчик без схемы («telegram», «calc»): открываем как человек через
+        // «Пуск», но только после отдельного подтверждения.
+        target = new ComputerOpenTarget(
+            ComputerOpenKind.Arbitrary,
+            value,
+            true,
+            "Открыть программу по имени — её содержимое не проверено");
+        return true;
+    }
+
+    /// <summary>Схема в начале цели; <c>C:\…</c> схемой не считается (это диск).</summary>
+    private static bool TryOpenScheme(string value, out string scheme)
+    {
+        scheme = string.Empty;
+        var colon = value.IndexOf(':');
+        if (colon <= 1)
+            return false;
+        var candidate = value[..colon];
+        if (candidate.Length > 32 || !char.IsAsciiLetter(candidate[0]))
+            return false;
+        if (!candidate.All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '.' or '-'))
+            return false;
+        scheme = candidate.ToLowerInvariant();
+        return true;
+    }
+
+    private static string? ResolveLocalPath(string value, string root)
     {
         try
         {
-            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })?.Dispose();
+            if (Path.IsPathFullyQualified(value))
+                return Path.GetFullPath(value);
+            if (!LooksLikePath(value))
+                return null;
+            var baseDir = string.IsNullOrWhiteSpace(root) ? Directory.GetCurrentDirectory() : root;
+            return Path.GetFullPath(Path.Combine(baseDir, value));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
+        {
+            return null;
+        }
+    }
+
+    private static bool LooksLikePath(string value) =>
+        value.Contains('\\') || value.Contains('/') || value.StartsWith('.') || Path.IsPathFullyQualified(value);
+
+    private async Task OpenAsync(ComputerOpenTarget target, CancellationToken ct)
+    {
+        // COMPUTER_OPEN_GUARD: произвольная цель и запуск исполняемого файла подтверждаются ВСЕГДА —
+        // через ApproveSensitiveAsync, который не отключается режимом полного доступа и «разрешить всё»
+        // для команд. Это тот же канал, которым PcTools спрашивает про внешние URL.
+        if (target.NeedsSensitiveApproval
+            && !await _approver.ApproveSensitiveAsync(
+                "Открыть на ПК",
+                $"{target.Description}:\n{target.Launch}\n(действие не отключается режимом полного доступа)",
+                _root,
+                ct))
+        {
+            throw new ToolException("Пользователь не разрешил открыть эту цель. Не повторяй действие; предложи другой способ или спроси, что открыть.");
+        }
+
+        if (target.Kind == ComputerOpenKind.Arbitrary)
+        {
+            await OpenViaStartMenuAsync(target.Launch, ct);
             return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(target.Launch) { UseShellExecute = true })?.Dispose();
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or FileNotFoundException)
         {
-            // Не путь и не адрес («telegram», «vpn») — ищем через меню «Пуск», как человек.
+            throw new ToolException(
+                $"Не удалось открыть «{target.Launch}»: {ex.Message}. Опиши, что нужно открыть, и предложи другой способ.");
         }
+    }
 
+    /// <summary>Открывает голое имя программы через меню «Пуск» (как это делает человек).</summary>
+    private static async Task OpenViaStartMenuAsync(string target, CancellationToken ct)
+    {
         // OPEN_TYPING_GUARD: текст в «Пуска» набираем только если меню действительно открылось. Иначе символы
         // ушли бы в активное окно (например, в консоль Conexy), и Enter превратил бы их в команду.
         var before = Foreground();

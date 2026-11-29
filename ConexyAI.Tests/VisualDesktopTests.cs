@@ -14,6 +14,11 @@ internal static class VisualDesktopTests
         TestRegistry.Add("visual desktop: title, route and profile are the app-specific contract", ContractAsync);
         TestRegistry.Add("visual desktop: CONEXY_VISUAL_PROFILE_DIR relocates the window profile", ProfileOverrideAsync);
         TestRegistry.Add("visual desktop: CONEXY_HOME relocates client settings and the default startup mode persists", ConsoleHomeAsync);
+        // Guard от DllNotFoundException проверяется только там, где user32 действительно нет.
+        TestRegistry.Add("visual desktop: window operations are safe no-ops off Windows", NonWindowsNoOpsAsync,
+            () => OperatingSystem.IsWindows()
+                ? "the Windows-only P/Invoke path cannot be exercised on Windows"
+                : null);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -104,6 +109,44 @@ internal static class VisualDesktopTests
         {
             Environment.SetEnvironmentVariable("CONEXY_HOME", previousHome);
             Environment.SetEnvironmentVariable("CONEXY_VISUAL_PROFILE_DIR", previousProfile);
+            try { Directory.Delete(home, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// VISUAL_DESKTOP: на macOS/Linux user32 нет, и любой вызов окна раньше падал с DllNotFoundException —
+    /// `conexy logout`, `conexy login` (сброс окна при смене ключа) и `--visual` завершались ошибкой.
+    /// Все оконные входы должны быть безопасным no-op, а профиль — всё равно очищаться.
+    /// </summary>
+    private static Task NonWindowsNoOpsAsync()
+    {
+        var previousHome = Environment.GetEnvironmentVariable("CONEXY_HOME");
+        var previousProfile = Environment.GetEnvironmentVariable("CONEXY_VISUAL_PROFILE_DIR");
+        var home = Path.Combine(Path.GetTempPath(), "conexy-visual-guard-home-" + Guid.NewGuid().ToString("N"));
+        var profile = Path.Combine(Path.GetTempPath(), "conexy-visual-guard-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // Изолируем и настройки: KillOwnedBrowser смотрит visual-desktop.browser рядом с ними.
+            Environment.SetEnvironmentVariable("CONEXY_HOME", home);
+            Environment.SetEnvironmentVariable("CONEXY_VISUAL_PROFILE_DIR", profile);
+            Directory.CreateDirectory(home);
+            Directory.CreateDirectory(profile);
+
+            var reset = VisualDesktop.Reset(); // до фикса: Reset -> CurrentWindow -> FindWindow -> DllNotFoundException
+            Assert(reset, "Reset reports that the leftover profile is gone");
+            Assert(!Directory.Exists(profile), "Reset still clears the leftover profile without touching user32");
+            Assert(!VisualDesktop.IsOpen, "off Windows there is no visual window to report");
+            Assert(!VisualDesktop.Minimize(), "off Windows minimizing the visual window is a no-op");
+            Assert(!VisualDesktop.Close(), "off Windows closing the visual window is a no-op");
+            Assert(!VisualDesktop.ShowConsole(), "off Windows there is no hidden console window to restore");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CONEXY_HOME", previousHome);
+            Environment.SetEnvironmentVariable("CONEXY_VISUAL_PROFILE_DIR", previousProfile);
+            try { Directory.Delete(profile, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             try { Directory.Delete(home, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
 

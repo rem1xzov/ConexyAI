@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -14,8 +15,11 @@ namespace ConexyAI.Desktop;
 // и адресной строки. Вклад входа переносится одноразовым кодом (POST /api/auth/desktop-handoff →
 // ссылка `?handoff=`), который SPA меняет на сессию: пользователю не нужно входить второй раз.
 //
-// Окно ищется по уникальному заголовку "ConexyAI Desktop" — его выставляет веб-приложение на маршруте
-// /desktop. Так клиент поднимает/сворачивает именно это окно, а не вкладку браузера пользователя.
+// Окно опознаётся по процессу браузера, запущенному с нашим --user-data-dir (PID + время старта),
+// а не только по заголовку: заголовок "ConexyAI Desktop" выставляет сама веб-страница на /desktop,
+// поэтому его носит и обычная вкладка браузера пользователя. Заголовок используется только как
+// запасной вариант для ФОКУСИРОВКИ: чужое окно нельзя закрывать (WM_CLOSE закрыл бы все вкладки)
+// и тем более убивать вместе с деревом процессов браузера.
 public static class VisualDesktop
 {
     /// <summary>Заголовок окна визуального десктопа; его выставляет SPA на маршруте <see cref="Route"/>.</summary>
@@ -48,11 +52,19 @@ public static class VisualDesktop
     private static int _hotkeyStarted;
     private static int _watcherStarted;
     private static int _consoleHidden;
+    private static int _consoleHideNoticeShown;
     private static IntPtr _consoleWindow;
     private static Process? _browser;
     private static IntPtr _visualWindow;
 
-    /// <summary>Профиль визуального окна: свой вход, история и настройки, отдельно от браузера пользователя.</summary>
+    // VISUAL_OWNERSHIP: окно визуального десктопа принадлежит процессу браузера, который мы запустили
+    // с --user-data-dir нашего профиля. Храним PID, время старта (защита от переиспользования PID) и имя
+    // exe: по ним окно опознаётся и в этом сеансе, и после перезапуска клиента (файл BrowserStatePath).
+    private static int _browserPid;
+    private static long _browserStartUtcTicks;
+    private static string? _browserExeName;
+    private static bool _browserIdentityLoaded;
+
     /// <summary>
     /// Профиль окна: вход, история и настройки визуального десктопа. По умолчанию лежит рядом с
     /// настройками клиента; CONEXY_VISUAL_PROFILE_DIR переносит его на другой диск (портативная
@@ -65,6 +77,13 @@ public static class VisualDesktop
 
     public static string LogPath => Path.Combine(ProjectStore.ConfigDir, "visual-desktop.log");
 
+    /// <summary>
+    /// VISUAL_OWNERSHIP: файл с идентичностью браузера нашего профиля (pid, время старта, имя exe).
+    /// Нужен, чтобы после перезапуска клиента опознать своё окно, но не принять за него браузер
+    /// пользователя: PID без времени старта переиспользуется системой, поэтому одного PID мало.
+    /// </summary>
+    private static string BrowserStatePath => Path.Combine(ProjectStore.ConfigDir, "visual-desktop.browser");
+
     /// <summary>Визуальный десктоп есть только на Windows: остальным доступна веб-версия в браузере.</summary>
     public static bool IsSupported => OperatingSystem.IsWindows();
 
@@ -75,14 +94,19 @@ public static class VisualDesktop
     public static bool HotkeyStarted { get; private set; }
 
     /// <summary>
-    /// Консоль свёрнута, потому что пользователь ушёл в визуальный десктоп. Пока это так, локальные
-    /// подтверждения не задаются в скрытом терминале: задачи с сайта спрашивают в вебе, а ход из самой
-    /// консоли временно возвращает окно терминала на экран.
+    /// Консоль свёрнута, потому что пользователь ушёл в визуальный десктоп. Отдельный признак от
+    /// <see cref="IsOpen"/>: в терминале IDE окно консоли не находится и скрыть его нельзя, но визуальный
+    /// режим всё равно активен. Маршрутизацию подтверждений решает IsOpen (см. RoutingApprover), а этот
+    /// флаг — только для возврата терминала и ConsoleApprover.
     /// </summary>
     public static bool ConsoleHiddenByVisual => Volatile.Read(ref _consoleHidden) == 1;
 
-    /// <summary>Открыто ли сейчас окно визуального десктопа.</summary>
-    public static bool IsOpen => CurrentWindow() != IntPtr.Zero;
+    /// <summary>
+    /// Открыто ли окно визуального десктопа НАШЕГО профиля. Единый источник для маршрутизации
+    /// подтверждений: окно открыто, даже если консоль не удалось скрыть (терминал IDE). Чужое окно с
+    /// тем же заголовком (обычный браузер с открытым /desktop) визуальным десктопом не считается.
+    /// </summary>
+    public static bool IsOpen => OwnedWindow() != IntPtr.Zero;
 
     /// <summary>
     /// Открывает визуальный десктоп или поднимает уже открытое окно. Возвращает строку для консоли:
@@ -92,11 +116,11 @@ public static class VisualDesktop
     {
         // Пока окно не открылось, фокус ещё может быть в терминале — фиксируем его handle заранее.
         CaptureConsoleWindow();
-        var open = CurrentWindow();
+        var open = OwnedWindow();
         if (open != IntPtr.Zero)
         {
             FocusWindow(open);
-            HideConsoleWindow();
+            HideConsoleWindow(notify: true);
             return "Визуальный десктоп уже открыт — поднял окно." + ReturnHint;
         }
 
@@ -122,22 +146,47 @@ public static class VisualDesktop
         // откроется как обычно — пользователь сможет войти в ней сам, как на сайте.
         var handoff = server is null ? null : await server.CreateVisualHandoffAsync(ct);
         var url = BuildUrl(server?.BaseUrl, handoff);
-        Launch(browser, url);
+        if (!Launch(browser, url))
+            return "Не удалось открыть отдельное окно ConexyAI — открыл веб-версию в браузере: " + url;
 
-        // Окно создаётся асинхронно; ждём его появления, чтобы сразу поднять на передний план.
-        // Пока страница грузится, Chromium показывает временный заголовок «host_/desktop», поэтому
-        // CurrentWindow ищет и по нему, и по процессу запуска, а не только по финальному заголовку.
+        // Окно создаётся асинхронно; ждём его появления именно у НАШЕГО процесса: заголовок
+        // "ConexyAI Desktop" есть и у обычной вкладки браузера, поэтому поиск по заголовку для
+        // определения «своё/чужое» не годится.
+        var exitedAt = -1;
         for (var attempt = 0; attempt < 60; attempt++)
         {
             await Task.Delay(250, ct);
-            var window = CurrentWindow();
-            if (window == IntPtr.Zero)
+            var window = OwnedWindow();
+            if (window != IntPtr.Zero)
+            {
+                FocusWindow(window);
+                // Терминал больше не нужен: пользователь работает в визуальном окне. Подтверждения теперь
+                // маршрутизируются по IsOpen, а не по факту скрытия консоли (в IDE-терминале её не найти).
+                HideConsoleWindow(notify: true);
+                return "Открыл визуальный десктоп: это веб-версия в отдельном окне, вход — как на сайте." +
+                       (ConsoleHiddenByVisual ? " Терминал скрыт." : string.Empty) + ToggleHint + ReturnHint;
+            }
+
+            if (!LaunchedBrowserExited())
                 continue;
-            FocusWindow(window);
-            // Терминал больше не нужен: пользователь работает в визуальном окне. Так подтверждения
-            // задач с сайта не приходят в скрытую консоль (см. RoutingApprover).
-            HideConsoleWindow();
-            return "Открыл визуальный десктоп: это веб-версия в отдельном окне, вход — как на сайте. Терминал скрыт." + ToggleHint + ReturnHint;
+
+            // Chromium мог передать запуск уже работающему браузеру этого профиля (прошлый сеанс
+            // клиента): тогда наш процесс сразу завершается, а окно принадлежит чужому PID. Даём окну
+            // несколько секунд появиться — но только для фокусировки, закрывать/убивать его нельзя.
+            exitedAt = exitedAt < 0 ? attempt : exitedAt;
+            if (attempt - exitedAt < 12) // ~3 секунды
+                continue;
+            break;
+        }
+
+        // Окно профиля уже открыто другим процессом клиента (либо наш запуск передал его туда, либо это
+        // остаток прошлого сеанса, который не удалось опознать). Поднимаем по заголовку — но только
+        // фокусируем: закрывать/убивать процесс, которым мы не управляем, нельзя.
+        if (WindowHandle() is var foreignWindow && foreignWindow != IntPtr.Zero)
+        {
+            FocusWindow(foreignWindow);
+            return "Окно визуального десктопа уже открыто другим процессом (например, прошлым сеансом conexy) — поднял его. " +
+                   "Закройте его вручную, чтобы клиент мог им управлять." + ReturnHint;
         }
 
         return "Браузер запущен, но окно визуального десктопа пока не появилось. " + ToggleHint;
@@ -146,7 +195,7 @@ public static class VisualDesktop
     /// <summary>Поднимает открытое окно визуального десктопа (или открывает его).</summary>
     public static async Task<string> ToggleAsync()
     {
-        var window = CurrentWindow();
+        var window = OwnedWindow();
         if (window != IntPtr.Zero)
         {
             if (IsForeground(window))
@@ -158,6 +207,15 @@ public static class VisualDesktop
             FocusWindow(window);
             HideConsoleWindow();
             return "Вернулся в визуальный десктоп." + ReturnHint;
+        }
+
+        // Окно с нашим заголовком может принадлежать браузеру пользователя (вкладка /desktop) или
+        // прошлому процессу клиента: поднять его можно, но режим не переключаем и консоль не прячем —
+        // этим окном мы не управляем.
+        if (WindowHandle() is var foreignWindow && foreignWindow != IntPtr.Zero)
+        {
+            FocusWindow(foreignWindow);
+            return "Поднял окно ConexyAI Desktop. Этот сеанс клиента им не управляет: закрыть окно можно в браузере.";
         }
 
         return await OpenAsync(ServerClient.Current);
@@ -176,7 +234,7 @@ public static class VisualDesktop
     /// <summary>Сворачивает окно визуального десктопа, не трогая фокус (его уже держит консоль).</summary>
     public static bool Minimize()
     {
-        var window = CurrentWindow();
+        var window = OwnedWindow();
         if (window == IntPtr.Zero)
             return false;
         if (!IsIconic(window))
@@ -187,44 +245,46 @@ public static class VisualDesktop
     /// <summary>Закрывает окно визуального десктопа (сессия входа остаётся в его профиле).</summary>
     public static bool Close()
     {
-        var hadWindow = CurrentWindow() != IntPtr.Zero;
-        CloseVisualWindow();
+        var hadWindow = CloseVisualWindow();
         // Закрыли окно — пользователь остался без интерфейса: возвращаем консоль сразу.
         RestoreConsoleWindow();
         return hadWindow;
     }
 
     /// <summary>
-    /// Закрывает окно визуального десктопа и дожидается выхода процесса: если просто свернуть,
-    /// рядом останется живое окно, а пользователь просил переключаться между режимами, а не держать
-    /// оба. Закрытие последнего окна приложения завершает и Chromium этого профиля.
+    /// Закрывает окно и процесс ТОЛЬКО нашего профиля и дожидается выхода процесса: если просто
+    /// свернуть, рядом останется живое окно, а пользователь просил переключаться между режимами, а не
+    /// держать оба. Чужое окно с заголовком визуального десктопа (обычный браузер пользователя или окно
+    /// другого сеанса без подтверждённой идентичности) не закрываем: WM_CLOSE закрыл бы весь браузер со
+    /// всеми вкладками, а KillBrowser — весь процесс браузера пользователя.
     /// </summary>
-    private static void CloseVisualWindow()
+    private static bool CloseVisualWindow()
     {
-        var window = CurrentWindow();
-        if (window == IntPtr.Zero)
+        var window = OwnedWindow();
+        if (window != IntPtr.Zero)
         {
-            lock (Sync)
-            {
-                _browser?.Dispose();
-                _browser = null;
-            }
-            return;
+            var pid = ProcessIdOf(window);
+            PostMessage(window, WmClose, IntPtr.Zero, IntPtr.Zero);
+            for (var attempt = 0; attempt < 30 && OwnedWindow() != IntPtr.Zero; attempt++)
+                Thread.Sleep(100);
+            if (OwnedWindow() != IntPtr.Zero)
+                KillBrowser(pid);
+
+            _visualWindow = IntPtr.Zero;
+            // Chromium обычно завершается после WM_CLOSE, но может остаться фоновым процессом
+            // (background mode) и держать профиль. Даём ему пару секунд завершиться штатно, затем
+            // добиваем ТОЛЬКО свой процесс; идентичность нужна, только пока он жив.
+            for (var attempt = 0; attempt < 15 && BrowserAlive(); attempt++)
+                Thread.Sleep(100);
+            if (BrowserAlive())
+                KillOwnedBrowser();
+            if (!BrowserAlive())
+                ClearBrowserTracking();
+            return true;
         }
 
-        var pid = ProcessIdOf(window);
-        PostMessage(window, WmClose, IntPtr.Zero, IntPtr.Zero);
-        for (var attempt = 0; attempt < 30 && CurrentWindow() != IntPtr.Zero; attempt++)
-            Thread.Sleep(100);
-        if (CurrentWindow() != IntPtr.Zero)
-            KillBrowser(pid);
-
-        _visualWindow = IntPtr.Zero;
-        lock (Sync)
-        {
-            _browser?.Dispose();
-            _browser = null;
-        }
+        // Окна нет, но наш процесс мог остаться в фоне (Chromium держит профиль) — закрываем только его.
+        return KillOwnedBrowser();
     }
 
     /// <summary>
@@ -232,13 +292,25 @@ public static class VisualDesktop
     /// два интерфейса сразу. Скрытое окно остаётся живым — оно хранит сессию и горячую клавишу, —
     /// и возвращается кнопкой «В консоль», /console или Ctrl+Alt+Shift+V.
     /// </summary>
-    private static void HideConsoleWindow()
+    /// <param name="notify">
+    /// Сообщить пользователю, что терминал спрятать не удалось. Только для вызовов из интерактивного
+    /// клиента: по горячей клавише печатать в консоль нельзя — TUI в этот момент читает ввод.
+    /// </param>
+    private static void HideConsoleWindow(bool notify = false)
     {
         if (!OperatingSystem.IsWindows())
             return;
         var console = ConsoleWindowForHide();
         if (console == IntPtr.Zero)
+        {
+            // VISUAL_APPROVALS: в терминале IDE (Rider/VS Code) окно консоли не находится — прятать нечего.
+            // Раньше это молчало, и подтверждения уходили в терминал, который пользователь не видит.
+            // Теперь они маршрутизируются по IsOpen, а пользователю говорим, где их искать.
+            if (notify && Interlocked.Exchange(ref _consoleHideNoticeShown, 1) == 0)
+                Ui.Info("  ◦ Окно терминала не удалось скрыть (так бывает в терминале IDE) — " +
+                        "подтверждения будут открываться в визуальном окне ConexyAI.");
             return;
+        }
         _consoleWindow = console;
         // Сначала убираем окно с экрана (SW_HIDE), а если хост терминала не дал спрятать его —
         // сворачиваем: в обоих случаях пользователь видит только визуальный десктоп.
@@ -296,7 +368,7 @@ public static class VisualDesktop
         while (true)
         {
             Thread.Sleep(700);
-            if (!ConsoleHiddenByVisual || CurrentWindow() != IntPtr.Zero)
+            if (!ConsoleHiddenByVisual || OwnedWindow() != IntPtr.Zero)
                 continue;
             // Окно визуального десктопа закрыто внешне — возвращаем терминал.
             if (RestoreConsoleWindow())
@@ -307,28 +379,57 @@ public static class VisualDesktop
     /// <summary>
     /// Удаляет профиль визуального окна вместе с сохранённой сессией. Вызывается при выходе из
     /// аккаунта и при смене ключа, чтобы на общем ПК визуальный десктоп не остался вошедшим под
-    /// прежним пользователем.
+    /// прежним пользователем. Возвращает true, только если профиля больше нет; false — вызывающий
+    /// обязан показать ошибку, а не писать «Ключ удалён», оставляя окно залогиненным.
     /// </summary>
-    public static void Reset()
+    public static bool Reset()
     {
-        var window = CurrentWindow();
-        var pid = window != IntPtr.Zero ? ProcessIdOf(window) : 0;
-        if (window != IntPtr.Zero)
-            PostMessage(window, WmClose, IntPtr.Zero, IntPtr.Zero);
-
-        // Даём Chromium закрыть окно штатно, затем удаляем профиль. Фоновый процесс Edge может ещё
-        // держать файлы профиля — его (и только его: у окна отдельный профиль) добиваем после.
-        for (var attempt = 0; attempt < 20 && CurrentWindow() != IntPtr.Zero; attempt++)
-            Thread.Sleep(100);
-
-        if (!DeleteProfile())
+        if (!OperatingSystem.IsWindows())
         {
-            KillBrowser(pid);
-            Thread.Sleep(500);
-            DeleteProfile();
+            // VISUAL_DESKTOP: окна здесь нет, P/Invoke в user32 бросил бы DllNotFoundException. Профиль
+            // всё равно чистим: вход не должен переехать на другой аккаунт.
+            _visualWindow = IntPtr.Zero;
+            var cleared = DeleteProfileWithRetry();
+            if (cleared)
+                ClearBrowserTracking(); // файл идентичности, если остался от другой ОС/сборки, больше не нужен
+            return cleared;
         }
+
+        // Сначала закрываем ТОЛЬКО наш процесс (чужой браузер пользователя не трогаем — см.
+        // CloseVisualWindow), затем удаляем профиль с повторами: Chromium отпускает файлы не сразу.
+        CloseVisualWindow();
+        var deleted = DeleteProfileWithRetry();
+        if (deleted)
+            ClearBrowserTracking(); // профиля больше нет — запомненная идентичность и Process-хэндл не нужны
         _visualWindow = IntPtr.Zero;
         RestoreConsoleWindow();
+        return deleted;
+    }
+
+    /// <summary>
+    /// DELETE_PROFILE_RETRY: Chromium/антивирус отпускают файлы профиля не мгновенно, поэтому удаляем
+    /// несколько раз с нарастающей паузой. false — профиль остался (например, его держит браузер,
+    /// которым этот сеанс не управляет); вызывающий не должен рапортовать успех.
+    /// </summary>
+    private static bool DeleteProfileWithRetry()
+    {
+        if (DeleteProfile())
+            return true;
+
+        // Профиль может держать фоновый процесс нашего же браузера — закрываем только его.
+        KillOwnedBrowser();
+
+        var delayMs = 200;
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            Thread.Sleep(delayMs);
+            if (DeleteProfile())
+                return true;
+            delayMs = Math.Min(delayMs * 2, 2000);
+        }
+
+        Log("profile cleanup failed; it may stay signed in: " + ProfileDir);
+        return false;
     }
 
     private static bool DeleteProfile()
@@ -342,7 +443,6 @@ public static class VisualDesktop
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            Log("profile cleanup failed: " + ex.GetType().Name);
             return false;
         }
     }
@@ -370,10 +470,18 @@ public static class VisualDesktop
             return "Визуальный десктоп доступен только на Windows. Веб-версия открывается в браузере.";
 
         var browser = FindBrowser();
-        var window = CurrentWindow();
+        var window = OwnedWindow();
+        // VISUAL_OWNERSHIP: чужое окно с нашим заголовком (вкладка /desktop в обычном браузере или окно
+        // другого сеанса) видно, но закрывать/убивать его нельзя — показываем это честно.
+        var foreignWindow = window == IntPtr.Zero ? WindowHandle() : IntPtr.Zero;
+        var windowState = window != IntPtr.Zero
+            ? "Окно визуального десктопа открыто (управляется этим клиентом)."
+            : foreignWindow != IntPtr.Zero
+                ? "Окно с заголовком визуального десктопа открыто другим процессом (этим клиентом не управляется)."
+                : "Окно визуального десктопа закрыто.";
         var lines = new List<string>
         {
-            window != IntPtr.Zero ? "Окно визуального десктопа открыто." : "Окно визуального десктопа закрыто.",
+            windowState,
             browser is null
                 ? "Microsoft Edge / Google Chrome не найдены — доступна только веб-версия в браузере."
                 : "Браузер: " + browser,
@@ -450,7 +558,12 @@ public static class VisualDesktop
     /// <summary>Как вернуться из визуального окна в терминал — показывается после открытия окна.</summary>
     public const string ReturnHint = " Вернуться в консоль: /console или кнопка «В консоль» в окне.";
 
-    private static void Launch(string browser, string url)
+    /// <summary>
+    /// Запускает Chromium в режиме приложения. true — запустили отдельное окно; false — запуск не удался,
+    /// и мы открыли веб-версию в браузере по умолчанию (тогда идентичности процесса нет и владеть окном
+    /// нельзя).
+    /// </summary>
+    private static bool Launch(string browser, string url)
     {
         var start = new ProcessStartInfo
         {
@@ -476,16 +589,32 @@ public static class VisualDesktop
             try
             {
                 Directory.CreateDirectory(ProfileDir);
+                // Хэндл предыдущего браузера больше не нужен; если запуск не удастся, объект не должен
+                // остаться «полуживым» (обращение к нему бросило бы ObjectDisposedException).
                 _browser?.Dispose();
+                _browser = null;
                 _browser = Process.Start(start);
                 Log("launched browser pid=" + (_browser?.Id.ToString() ?? "?"));
             }
             catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
             {
                 Log("launch failed: " + ex.GetType().Name);
+                _browser = null;
                 OpenInDefaultBrowser(url);
+                return false;
             }
         }
+
+        // VISUAL_OWNERSHIP: запоминаем PID/время старта/exe — по ним опознаём своё окно, чтобы никогда
+        // не закрыть обычный браузер пользователя с открытой вкладкой /desktop.
+        if (_browser is not { } launched)
+        {
+            OpenInDefaultBrowser(url);
+            return false;
+        }
+
+        RememberBrowser(launched, browser);
+        return true;
     }
 
     private static void OpenInDefaultBrowser(string url)
@@ -494,11 +623,12 @@ public static class VisualDesktop
         {
             if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
             {
-                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                // PROCESS_LEAK: хэндл запускаемого процесса освобождаем сразу — браузер живёт сам.
+                using var shellOpen = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
                 return;
             }
 
-            Process.Start(new ProcessStartInfo("xdg-open") { ArgumentList = { url }, UseShellExecute = false });
+            using var opener = Process.Start(new ProcessStartInfo("xdg-open") { ArgumentList = { url }, UseShellExecute = false });
         }
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
@@ -549,13 +679,19 @@ public static class VisualDesktop
         }
     }
 
+    /// <summary>
+    /// Окно с заголовком визуального десктопа, даже если оно принадлежит НЕ нашему процессу: обычная
+    /// вкладка браузера пользователя с открытым /desktop или окно прошлого сеанса клиента. Годится
+    /// ТОЛЬКО для фокусировки: WM_CLOSE чужому окну браузера закрыл бы все вкладки, а KillBrowser —
+    /// весь браузер пользователя. Для закрытия/убийства используется только OwnedWindow.
+    /// </summary>
     private static IntPtr WindowHandle()
     {
         if (!OperatingSystem.IsWindows())
             return IntPtr.Zero;
 
         var exact = FindWindow(null, WindowTitle);
-        if (exact != IntPtr.Zero)
+        if (exact != IntPtr.Zero && IsWindowVisible(exact))
             return exact;
 
         // Запас на случай, если Chromium добавит к заголовку суффикс: ищем по началу строки.
@@ -577,61 +713,289 @@ public static class VisualDesktop
     }
 
     /// <summary>
-    /// Окно визуального десктопа для команд и переключения. Кроме финального заголовка учитываются
-    /// процесс, который мы сами запустили, и временный заголовок Chromium «host_/desktop», пока
-    /// страница грузится: иначе в первые секунды окно выглядело бы закрытым и его открыли бы второй раз.
+    /// Окно визуального десктопа, принадлежащее процессу НАШЕГО профиля (запущенному с нашим
+    /// --user-data-dir). Только такое окно можно поднимать/прятать вместе с консолью, закрывать и
+    /// убивать. 0 — окно закрыто или принадлежит другому процессу.
     /// </summary>
-    private static IntPtr CurrentWindow()
+    private static IntPtr OwnedWindow()
     {
-        // Handle найденного один раз окна — самый надёжный признак: страница может сменить
-        // document.title (до деплоя новой версии веба), и поиск по заголовку перестал бы её находить.
-        if (_visualWindow != IntPtr.Zero && IsWindow(_visualWindow) && IsWindowVisible(_visualWindow))
-            return _visualWindow;
+        // VISUAL_DESKTOP: окно и user32 существуют только в Windows. Без этой защиты поиск окна уходил
+        // в FindWindow на macOS/Linux, где P/Invoke бросает DllNotFoundException — `conexy logout`,
+        // `login` (сброс окна) и `--visual` падали вместо того, чтобы просто работать в консоли.
+        if (!OperatingSystem.IsWindows())
+            return IntPtr.Zero;
 
-        var byTitle = WindowHandle();
-        if (byTitle != IntPtr.Zero)
-            return _visualWindow = byTitle;
+        var pid = OwnedBrowserPid();
+        if (pid == 0)
+        {
+            _visualWindow = IntPtr.Zero;
+            return IntPtr.Zero;
+        }
 
-        var launched = LaunchedWindowHandle();
-        if (launched != IntPtr.Zero)
-            return _visualWindow = launched;
+        // Кэш handle: страница может менять document.title, но handle стабилен. Проверяем, что окно живо
+        // и всё ещё принадлежит нашему процессу (система переиспользует handle после закрытия окна).
+        if (_visualWindow != IntPtr.Zero)
+        {
+            if (IsWindow(_visualWindow) && IsWindowVisible(_visualWindow) && ProcessIdOf(_visualWindow) == pid)
+                return _visualWindow;
+            _visualWindow = IntPtr.Zero;
+        }
 
-        var provisional = ProvisionalTitle(ServerClient.Current?.BaseUrl);
-        var provisionalWindow = provisional is null ? IntPtr.Zero : FindWindow(null, provisional);
-        if (provisionalWindow != IntPtr.Zero)
-            _visualWindow = provisionalWindow;
-        return provisionalWindow;
+        var window = MainWindowOf(pid);
+        if (window == IntPtr.Zero)
+            window = FindWindowOfProcess(pid);
+        if (window != IntPtr.Zero)
+            _visualWindow = window;
+        return window;
     }
 
-    /// <summary>Главное окно браузера, запущенного этим процессом (Chromium создаёт его до загрузки страницы).</summary>
-    private static IntPtr LaunchedWindowHandle()
+    /// <summary>
+    /// Видимое окно процесса: запасной поиск, если Process.MainWindowHandle не дал handle (у Chromium
+    /// окно-приложение иногда не попадает под эвристику MainWindowHandle). Ищем только среди окон
+    /// НАШЕГО процесса — чужой браузер сюда попасть не может.
+    /// </summary>
+    private static IntPtr FindWindowOfProcess(int pid)
     {
-        lock (Sync)
+        var titled = IntPtr.Zero;
+        var any = IntPtr.Zero;
+        EnumWindows((handle, _) =>
         {
-            if (_browser is null)
-                return IntPtr.Zero;
-            try
+            if (!IsWindowVisible(handle) || ProcessIdOf(handle) != pid)
+                return true;
+            var title = TitleOf(handle);
+            if (title.StartsWith(WindowTitle, StringComparison.OrdinalIgnoreCase))
             {
-                _browser.Refresh();
-                return _browser.HasExited ? IntPtr.Zero : _browser.MainWindowHandle;
+                titled = handle;
+                return false;
             }
-            catch (InvalidOperationException)
-            {
-                // Процесс уже завершился и освободил handle.
+
+            if (any == IntPtr.Zero && title.Length > 0)
+                any = handle;
+            return true;
+        }, IntPtr.Zero);
+        return titled != IntPtr.Zero ? titled : any;
+    }
+
+    /// <summary>Главное окно процесса нашего браузера. Chromium создаёт его до загрузки страницы.</summary>
+    private static IntPtr MainWindowOf(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (process.HasExited)
                 return IntPtr.Zero;
-            }
+            process.Refresh();
+            var window = process.MainWindowHandle;
+            return window != IntPtr.Zero && IsWindow(window) && IsWindowVisible(window) ? window : IntPtr.Zero;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return IntPtr.Zero;
         }
     }
 
     /// <summary>
-    /// Временный заголовок окна-приложения у Chromium, пока у документа нет <c>&lt;title&gt;</c>:
-    /// «host_/desktop» (порт в заголовок не попадает). Нужен только для поиска окна, не для показа.
+    /// PID браузера нашего профиля: либо запущенного этим процессом, либо запомненного прошлым запуском
+    /// клиента (BrowserStatePath). 0 — владелец неизвестен, и тогда чужие окна/процессы не трогаем.
     /// </summary>
-    internal static string? ProvisionalTitle(string? serverUrl)
+    private static int OwnedBrowserPid()
     {
-        if (!Uri.TryCreate(string.IsNullOrWhiteSpace(serverUrl) ? FallbackUrl : serverUrl, UriKind.Absolute, out var uri))
-            return null;
-        return uri.Host + "_" + Route;
+        if (_browserPid != 0)
+        {
+            if (ProcessMatches(_browserPid, _browserStartUtcTicks, _browserExeName))
+                return _browserPid;
+            ClearBrowserTracking(); // процесс завершился или PID переиспользован системой
+            return 0;
+        }
+
+        if (_browserIdentityLoaded)
+            return 0;
+
+        _browserIdentityLoaded = true;
+        try
+        {
+            if (!File.Exists(BrowserStatePath))
+                return 0;
+            var lines = File.ReadAllLines(BrowserStatePath);
+            if (lines.Length < 3
+                || !int.TryParse(lines[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid)
+                || !long.TryParse(lines[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var startTicks)
+                || string.IsNullOrWhiteSpace(lines[2]))
+            {
+                TryDeleteBrowserState();
+                return 0;
+            }
+
+            var exeName = lines[2].Trim();
+            if (!ProcessMatches(pid, startTicks, exeName))
+            {
+                // Файл остался от прошлого запуска: процесс давно завершился (или PID занят другим).
+                TryDeleteBrowserState();
+                return 0;
+            }
+
+            _browserPid = pid;
+            _browserStartUtcTicks = startTicks;
+            _browserExeName = exeName;
+            return pid;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Проверяет, что PID всё ещё принадлежит тому же процессу. Время старта обязательно: система
+    /// переиспользует PID, и без него можно «опознать» чужой браузер и убить его вместе с вкладками.
+    /// </summary>
+    private static bool ProcessMatches(int pid, long startUtcTicks, string? exeName)
+    {
+        if (pid <= 0)
+            return false;
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (process.HasExited)
+                return false;
+            if (!string.IsNullOrWhiteSpace(exeName)
+                && !process.ProcessName.Equals(exeName, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (startUtcTicks == 0)
+            {
+                // Время старта не записалось: доверяем только «живому» объекту процесса этого сеанса.
+                lock (Sync)
+                    return _browser is { HasExited: false } tracked && tracked.Id == pid;
+            }
+
+            // FILETIME → DateTime может потерять доли миллисекунды: допускаем секунду.
+            var started = process.StartTime.ToUniversalTime().Ticks;
+            return Math.Abs(started - startUtcTicks) <= TimeSpan.TicksPerSecond;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Процесс нашего браузера ещё жив (и это точно он, а не переиспользованный PID).</summary>
+    private static bool BrowserAlive() =>
+        _browserPid != 0 && ProcessMatches(_browserPid, _browserStartUtcTicks, _browserExeName);
+
+    /// <summary>
+    /// Запоминает браузер нашего профиля (PID + время старта + имя exe). Время старта и имя exe
+    /// защищают от переиспользования PID после перезапуска клиента: без них идентичности нет, и
+    /// закрывать/убивать процесс мы не станем.
+    /// </summary>
+    private static void RememberBrowser(Process process, string browserExe)
+    {
+        int pid;
+        long startTicks = 0;
+        try
+        {
+            pid = process.Id;
+            try
+            {
+                startTicks = process.StartTime.ToUniversalTime().Ticks;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                // Процесс уже завершился: идентичность без времени старта не переживёт перезапуск клиента.
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            return;
+        }
+
+        var exeName = Path.GetFileNameWithoutExtension(browserExe);
+        var identityExe = string.IsNullOrWhiteSpace(exeName) ? null : exeName;
+        lock (Sync)
+        {
+            _browserPid = pid;
+            _browserStartUtcTicks = startTicks;
+            _browserExeName = identityExe;
+        }
+        _browserIdentityLoaded = true;
+
+        if (startTicks == 0)
+        {
+            TryDeleteBrowserState();
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(ProjectStore.ConfigDir);
+            File.WriteAllLines(BrowserStatePath, new[]
+            {
+                pid.ToString(CultureInfo.InvariantCulture),
+                startTicks.ToString(CultureInfo.InvariantCulture),
+                identityExe ?? string.Empty,
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log("browser identity save failed: " + ex.GetType().Name);
+        }
+    }
+
+    /// <summary>Забывает идентичность браузера: Process-хэндл освобождается, файл состояния удаляется.</summary>
+    private static void ClearBrowserTracking()
+    {
+        lock (Sync)
+        {
+            _browserPid = 0;
+            _browserStartUtcTicks = 0;
+            _browserExeName = null;
+            _browser?.Dispose();
+            _browser = null;
+        }
+        _browserIdentityLoaded = true; // файл уже прочитан/удалён — повторно не грузим
+        TryDeleteBrowserState();
+    }
+
+    /// <summary>
+    /// Убивает ТОЛЬКО процесс нашего профиля (с его дочерними процессами). Чужой браузер не трогаем:
+    /// без подтверждённой идентичности метод ничего не делает.
+    /// </summary>
+    private static bool KillOwnedBrowser()
+    {
+        var pid = OwnedBrowserPid();
+        if (pid == 0)
+            return false;
+        KillBrowser(pid);
+        return true;
+    }
+
+    /// <summary>Наш запущенный браузер уже завершился (Chromium передал окно другому процессу профиля).</summary>
+    private static bool LaunchedBrowserExited()
+    {
+        lock (Sync)
+        {
+            try
+            {
+                return _browser is null or { HasExited: true };
+            }
+            catch (InvalidOperationException)
+            {
+                return true;
+            }
+        }
+    }
+
+    private static void TryDeleteBrowserState()
+    {
+        try
+        {
+            if (File.Exists(BrowserStatePath))
+                File.Delete(BrowserStatePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Файл — лишь подсказка для следующего сеанса; его отсутствие ничего не ломает.
+        }
     }
 
     /// <summary>

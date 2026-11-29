@@ -76,9 +76,45 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
+        // WORKSPACE_ADD_DISCONNECT: добавлено 2026-11-29 — если оборвалось именно АКТИВНОЕ подключение
+        // ПК, пока на нём открыт диалог «Добавить рабочее пространство», веб иначе остался бы в
+        // состоянии «Добавляю…» навсегда (исхода не будет никогда). Фиксируем ошибку ДО Unregister:
+        // после него уже не узнать, было ли это подключение активным устройством.
+        Guid? disconnectedDeviceUser = null;
+        var callerId = CallerIdOrDefault();
+        if (callerId is { } user && _devices.ActiveConnectionId(user) == Context.ConnectionId)
+            disconnectedDeviceUser = user;
+
         _devices.Unregister(Context.ConnectionId);
         _deviceRemote.DropConnection(Context.ConnectionId);
         _phones.Unregister(Context.ConnectionId);
+
+        // Завершаем незавершённый запрос добавления рабочей области. Успешный исход, пришедший раньше
+        // (WorkspaceAddResult), не перетирается: FailPending трогает только ещё ожидающий запрос.
+        if (disconnectedDeviceUser is { } failedUser
+            && _workspaceResults.FailPending(failedUser, ConexyAI.Service.Device.DeviceWorkspaceResults.DisconnectedError))
+        {
+            _logger.LogWarning(
+                "Workspace add request of user {UserId} failed: the active PC connection {ConnectionId} dropped.",
+                failedUser, Context.ConnectionId);
+
+            // Дублируем событием: веб может ждать именно OnWorkspaceAddResult, а опрос — страховка.
+            try
+            {
+                await Clients.User(failedUser.ToString()).SendAsync("OnWorkspaceAddResult", new
+                {
+                    projectId = (string?)null,
+                    projectName = (string?)null,
+                    cancelled = false,
+                    error = ConexyAI.Service.Device.DeviceWorkspaceResults.DisconnectedError,
+                }, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not broadcast the failed workspace add for user {UserId}.", failedUser);
+            }
+        }
+
         if (exception is null)
         {
             _logger.LogInformation("SignalR disconnected: {ConnectionId} (graceful).", Context.ConnectionId);
@@ -93,6 +129,15 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
         }
 
         await base.OnDisconnectedAsync(exception);
+    }
+
+    // WORKSPACE_ADD_DISCONNECT: в OnDisconnectedAsync контекст ещё может отдавать пользователя
+    // (claims или UserIdentifier) — берём оба варианта, чтобы не зависеть от версии SignalR.
+    private Guid? CallerIdOrDefault()
+    {
+        if (Context.User?.TryGetUserId(out var fromClaims) == true)
+            return fromClaims;
+        return Guid.TryParse(Context.UserIdentifier, out var fromIdentifier) ? fromIdentifier : null;
     }
 
     /// <summary>

@@ -43,7 +43,10 @@ public interface IDeviceToolBridge
     /// <summary>VISUAL_DESKTOP: что пользователь выбрал открывать при обычном запуске клиента (окно/консоль).</summary>
     bool SetVisualDefault(Guid userId, string connectionId, bool visualDefault);
 
-    /// <summary>Снимает подключение при разрыве; ждущие вызовы этого устройства завершаются ошибкой.</summary>
+    /// <summary>
+    /// Снимает подключение при разрыве; ждущие вызовы этого подключения завершаются ошибкой.
+    /// Вызовы, ждущие появления ПК, продолжают ждать переподключения (или отмены).
+    /// </summary>
     void Unregister(string connectionId);
 
     // WEB_DEVICE: добавлено 2026-10-18
@@ -52,6 +55,12 @@ public interface IDeviceToolBridge
 
     /// <summary>Является ли подключение зарегистрированным устройством пользователя.</summary>
     bool IsDeviceConnection(Guid userId, string connectionId);
+
+    // WORKSPACE_ADD_DISCONNECT: добавлено 2026-11-29 — нужно понять, оборвалось ли именно АКТИВНОЕ
+    // подключение (то, которому уходят события). Диалог добавления папки открывается на нём; разрыв
+    // неактивного (например, демона) не должен завершать запрос, открытый в окне.
+    /// <summary>Идентификатор активного подключения устройства или null.</summary>
+    string? ActiveConnectionId(Guid userId);
 
     // LOCAL_MCP: инструменты, которые предлагает ПК (Google, почта, локальные MCP) — агент с сайта должен их знать.
     /// <summary>Регистрирует локальные инструменты устройства (JSON-массив <c>[{name,description,inputSchema}]</c>).</summary>
@@ -105,8 +114,12 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
     {
         public readonly object Sync = new();
         public readonly Dictionary<string, Device> ByConnection = new(StringComparer.Ordinal);
+
+        // DESKTOP_PRESENCE: добавлено 2026-11-29 — вызовы, ждущие появления ПК. Пробуждаются изменением
+        // набора (Register/Unregister), а не опросом; список защищён Sync.
+        public readonly List<TaskCompletionSource> Waiters = new();
+
         public string? ActiveId;
-        public DateTime LastSeenAt = DateTime.UtcNow;
 
         /// <summary>Интерактивное окно важнее неизвестного клиента, а тот — важнее демона; из равных — последнее.</summary>
         public void RecomputeActive()
@@ -164,15 +177,13 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
         }
     }
 
-    /// <summary>Подключение пропало меньше 30 секунд назад — вероятно, переподключается.</summary>
-    private bool RecentlySeen(Guid userId) =>
-        _devices.TryGetValue(userId, out var set) && DateTime.UtcNow - set.LastSeenAt < TimeSpan.FromSeconds(30);
-
     public DeviceInfo? GetInfo(Guid userId) =>
         Active(userId) is { } d ? new DeviceInfo(d.Name, d.Os, d.Workspace, d.Projects, d.FullControl, d.VisualDefault) : null;
 
     public bool IsDeviceConnection(Guid userId, string connectionId) =>
         _devices.TryGetValue(userId, out var set) && set.ByConnection.ContainsKey(connectionId);
+
+    public string? ActiveConnectionId(Guid userId) => Active(userId)?.ConnectionId;
 
     /// <summary>Подключение, которому сейчас уходят задачи: интерактивное окно важнее демона.</summary>
     private Device? Active(Guid userId)
@@ -180,8 +191,12 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
         if (!_devices.TryGetValue(userId, out var set))
             return null;
         lock (set.Sync)
-            return set.ActiveId is { } id && set.ByConnection.TryGetValue(id, out var device) ? device : null;
+            return ActiveIn(set);
     }
+
+    /// <summary>Активное подключение набора; вызывать под <see cref="DeviceSet.Sync"/>.</summary>
+    private static Device? ActiveIn(DeviceSet set) =>
+        set.ActiveId is { } id && set.ByConnection.TryGetValue(id, out var device) ? device : null;
 
     public bool RegisterProjects(Guid userId, string connectionId, string? projectsJson)
     {
@@ -317,27 +332,38 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
     {
         var name = string.IsNullOrWhiteSpace(deviceName) ? "device" : deviceName.Trim();
         var seq = Interlocked.Increment(ref _sequence);
-        var set = _devices.GetOrAdd(userId, _ => new DeviceSet());
-        lock (set.Sync)
+        while (true)
         {
-            // Повторная регистрация того же подключения сохраняет проекты, инструменты и режим.
-            if (set.ByConnection.TryGetValue(connectionId, out var previous))
+            var set = _devices.GetOrAdd(userId, static _ => new DeviceSet());
+            lock (set.Sync)
             {
-                set.ByConnection[connectionId] = previous with
+                // Набор без подключений убирается сразу после обрыва (см. Unregister). Если он исчез
+                // между GetOrAdd и блокировкой, регистрация ушла бы в отвязанный набор, которого не видит
+                // реестр, и ожидавшие присутствия её бы не дождались. Тогда берём/создаём набор заново.
+                if (!_devices.TryGetValue(userId, out var current) || !ReferenceEquals(current, set))
+                    continue;
+
+                // Повторная регистрация того же подключения сохраняет проекты, инструменты и режим.
+                if (set.ByConnection.TryGetValue(connectionId, out var previous))
                 {
-                    Name = Clean(name, 100),
-                    Os = Clean(os, 80),
-                    Workspace = Clean(workspace, 260),
-                    Seq = seq,
-                };
+                    set.ByConnection[connectionId] = previous with
+                    {
+                        Name = Clean(name, 100),
+                        Os = Clean(os, 80),
+                        Workspace = Clean(workspace, 260),
+                        Seq = seq,
+                    };
+                }
+                else
+                {
+                    // ОС и путь попадают в промпт, поэтому чистим: одна строка без управляющих символов, ограниченная длина.
+                    set.ByConnection[connectionId] = new Device(connectionId, Clean(name, 100), Clean(os, 80), Clean(workspace, 260), seq);
+                }
+                set.RecomputeActive();
+                // ПК на связи: будим вызовы, ждавшие его присутствия, — они возьмут актуальное подключение.
+                WakeWaiters(set);
+                break;
             }
-            else
-            {
-                // ОС и путь попадают в промпт, поэтому чистим: одна строка без управляющих символов, ограниченная длина.
-                set.ByConnection[connectionId] = new Device(connectionId, Clean(name, 100), Clean(os, 80), Clean(workspace, 260), seq);
-            }
-            set.LastSeenAt = DateTime.UtcNow;
-            set.RecomputeActive();
         }
         _logger.LogInformation("Desktop device registered: user={UserId} connection={ConnectionId} name={Name}", userId, connectionId, name);
     }
@@ -351,17 +377,14 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
             {
                 if (!set.ByConnection.Remove(connectionId))
                     continue;
-                set.LastSeenAt = DateTime.UtcNow;
                 set.RecomputeActive();
+                // Присутствие изменилось: будим ожидающих, чтобы они перечитали набор под тем же lock.
+                // Активным мог стать другой живой коннект (окно → демон), либо ПК действительно ушёл —
+                // тогда ожидание продолжит ждать переподключения (дедлайна нет, выход только по отмене).
+                WakeWaiters(set);
+                // Пустой набор без ожидающих не нужен: следующий Register создаст его заново.
+                DropSetIfEmpty(userId, set);
             }
-        }
-
-        // Пустое множество ещё несколько минут нужно: по нему видно, что ПК отключился только что
-        // (ExecuteAsync ждёт переподключения). Совсем старые записи убираем.
-        foreach (var (userId, set) in _devices)
-        {
-            if (DateTime.UtcNow - set.LastSeenAt > TimeSpan.FromMinutes(10) && set.ByConnection.Count == 0)
-                _devices.TryRemove(new KeyValuePair<Guid, DeviceSet>(userId, set));
         }
 
         foreach (var (callId, pending) in _pending)
@@ -372,26 +395,100 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
         }
     }
 
+    // DESKTOP_PRESENCE: заменено 2026-11-29. Раньше ExecuteAsync опрашивал реестр каждые 250 мс и сдавался
+    // через 5 секунд. Это и был костыль: переподключение, занявшее больше 5 секунд (а десктоп переподключается
+    // бесконечно — ForeverRetryPolicy), роняло задачу, хотя ПК возвращался; опрос добавлял до 250 мс задержки
+    // на каждый вызов и зависел от того, в какой момент выборки цикла попала регистрация.
+    // Теперь ожидание событийное: Register/Unregister будят ожидающих через набор пользователя, а единственный
+    // выход из ожидания — CancellationToken вызывающего (стоп задачи, таймаут HTTP-ручки, остановка сервера).
+
+    /// <summary>
+    /// Ждёт появления активного устройства. Ожидание привязано к набору пользователя и будится изменениями
+    /// набора (регистрация/обрыв), а не таймером: фиксированного дедлайна нет, поэтому переподключение любой
+    /// длительности не роняет вызов. Проснувшись, ожидание под тем же lock перечитывает активное подключение —
+    /// поэтому оно всегда актуально на момент регистрации, а не то, что было видно при входе в ожидание.
+    /// </summary>
+    private async Task<Device> WaitForDeviceAsync(Guid userId, CancellationToken ct)
+    {
+        // Быстрый путь: ПК на связи, ожидать нечего и не нужно заводить ожидание.
+        if (Active(userId) is { } online)
+            return online;
+
+        while (true)
+        {
+            var set = _devices.GetOrAdd(userId, static _ => new DeviceSet());
+            var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (set.Sync)
+            {
+                // Набор могли убрать, пока мы шли к блокировке (он пуст, ожидающих не было). Регистрация
+                // тогда уйдёт в новый набор, и наше ожидание в старом никто не разбудит — начинаем заново.
+                if (!_devices.TryGetValue(userId, out var current) || !ReferenceEquals(current, set))
+                    continue;
+
+                // Проверка и подписка — под одним lock с Register: регистрация не может «проскочить»
+                // между «устройства нет» и «я в списке ожидающих», поэтому пробуждение не теряется.
+                if (ActiveIn(set) is { } device)
+                    return device;
+
+                set.Waiters.Add(wake);
+            }
+
+            try
+            {
+                await wake.Task.WaitAsync(ct);
+            }
+            finally
+            {
+                // Снимаем ожидание при любом исходе (пробуждение/отмена): иначе отменённый вызов остался бы
+                // в списке набора навсегда — утечка и лишние пробуждения. Пустой набор тоже отпускаем.
+                lock (set.Sync)
+                {
+                    set.Waiters.Remove(wake);
+                    DropSetIfEmpty(userId, set);
+                }
+            }
+        }
+    }
+
+    /// <summary>Будит вызовы, ждущие присутствия ПК. Вызывать под <see cref="DeviceSet.Sync"/>.</summary>
+    /// <remarks>
+    /// TrySetResult у ожиданий создан с RunContinuationsAsynchronously, поэтому чужие продолжения не
+    /// выполняются внутри lock — будить можно на месте, без промежуточного списка и без дедлока.
+    /// Ожидающие снимаются из списка сами в finally.
+    /// </remarks>
+    private static void WakeWaiters(DeviceSet set)
+    {
+        foreach (var waiter in set.Waiters)
+            waiter.TrySetResult();
+    }
+
+    /// <summary>Убирает набор без подключений и без ожидающих. Вызывать под <see cref="DeviceSet.Sync"/>.</summary>
+    /// <remarks>
+    /// Удаление идёт под тем же lock, под которым Register и ожидание перепроверяют, что набор всё ещё
+    /// в реестре: иначе регистрация/ожидание могли бы остаться при отвязанном наборе и потеряться.
+    /// </remarks>
+    private void DropSetIfEmpty(Guid userId, DeviceSet set)
+    {
+        if (set.ByConnection.Count == 0 && set.Waiters.Count == 0)
+            _devices.TryRemove(new KeyValuePair<Guid, DeviceSet>(userId, set));
+    }
+
+    /// <summary>TEST: сколько вызовов сейчас ждут присутствия ПК (ожидания не должны протекать).</summary>
+    internal int PresenceWaitersForTests(Guid userId)
+    {
+        if (!_devices.TryGetValue(userId, out var set))
+            return 0;
+        lock (set.Sync)
+            return set.Waiters.Count;
+    }
+
     public async Task<DeviceToolOutcome> ExecuteAsync(
         Guid userId, Guid taskId, string tool, string argumentsJson, CancellationToken ct,
         string? projectId = null, bool remoteApprovals = false)
     {
-        // Соединение могло моргнуть: несколько секунд ждём повторной регистрации, чтобы задача не падала зря.
-        var device0 = Active(userId);
-        if (device0 is null && RecentlySeen(userId))
-        {
-            var deadline = DateTime.UtcNow.AddSeconds(5);
-            while (device0 is null && DateTime.UtcNow < deadline && !ct.IsCancellationRequested)
-            {
-                await Task.Delay(250, ct);
-                device0 = Active(userId);
-            }
-        }
-        if (device0 is not { } device)
-            return new DeviceToolOutcome(
-                "Связь с ПК потеряна: ConexyAI Desktop сейчас не подключён к серверу. " +
-                "НЕ повторяй вызов и не пробуй другие инструменты ПК — сразу сообщи пользователю, " +
-                "что нужно открыть клиент заново (или проверить интернет) и повторить задачу.", true);
+        // ПК мог переподключиться после обрыва — ждём его присутствия событием (см. WaitForDeviceAsync).
+        // Выход из ожидания — только ct: переподключение дольше старых 5 секунд теперь не роняет задачу.
+        var device = await WaitForDeviceAsync(userId, ct);
 
         var callId = Guid.NewGuid();
         var completion = new TaskCompletionSource<DeviceToolOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);

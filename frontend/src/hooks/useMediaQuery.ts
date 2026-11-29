@@ -17,7 +17,7 @@ export function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-/** True for mobile/narrow layouts (<= 768px). */
+/** True for mobile/narrow layouts (<= 820px). */
 export function useIsMobile(): boolean {
-  return useMediaQuery('(max-width: 768px)');
+  return useMediaQuery('(max-width: 820px)');
 }

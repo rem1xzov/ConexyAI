@@ -144,7 +144,7 @@ export function TelegramConnect() {
 
       {state === 'waiting' && status.url && (
         <div className="settings-modal__section telegram-connect__confirm">
-          {isMobileApp() || window.matchMedia('(max-width: 768px)').matches ? (
+          {isMobileApp() || window.matchMedia('(max-width: 820px)').matches ? (
             <>
               <p>{t('telegram.confirmPhone')}</p>
               <button type="button" className="dialog-btn dialog-btn--primary"

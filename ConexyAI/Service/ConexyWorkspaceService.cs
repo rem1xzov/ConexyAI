@@ -56,6 +56,11 @@ public class ConexyWorkspaceService : IConexyWorkspaceService
         return path;
     }
 
+    // HOOK_TRUST: добавлено 2026-11-29 — корень воркспейсов нужен сервису хуков, чтобы держать
+    // согласия пользователя рядом с папками чатов, но в отдельном подкаталоге (агент его не видит:
+    // песочнице монтируется только папка своего чата).
+    public string WorkspacesRoot => _baseWorkspacesDir;
+
     public string? GetTaskWorkspacePathIfExists(Guid chatId)
     {
         var path = Path.Combine(_baseWorkspacesDir, chatId.ToString("N"));

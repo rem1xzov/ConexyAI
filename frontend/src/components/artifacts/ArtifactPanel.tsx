@@ -47,7 +47,7 @@ const CODE_LANGUAGE: Record<ArtifactKind, string | undefined> = {
 };
 
 function useIsMobile(): boolean {
-  const query = '(max-width: 768px)';
+  const query = '(max-width: 820px)';
   const [mobile, setMobile] = useState(() => typeof window.matchMedia === 'function' && window.matchMedia(query).matches);
   useEffect(() => {
     if (typeof window.matchMedia !== 'function') return;

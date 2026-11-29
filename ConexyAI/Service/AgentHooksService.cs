@@ -1,5 +1,10 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using ConexyAI.Configuration;
 using ConexyAI.Contract;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace ConexyAI.Service;
 
@@ -7,7 +12,12 @@ namespace ConexyAI.Service;
 // .conexy/hooks.json, и его команды запускаются на события агента (before_task, after_file_change,
 // on_error, after_task). Это НЕ git-хуки: git-хуки в песочнице намеренно выключены (защита), а здесь
 // команды пользователя выполняются в изолированной песочнице как автоматизация.
-public sealed record AgentHooks(IReadOnlyDictionary<string, IReadOnlyList<string>> Events);
+//
+// HOOK_TRUST: добавлено 2026-11-29 — файл приходит из репозитория, то есть его содержимое недоверенное
+// по умолчанию. Теперь вместе с разобранными командами хранится SHA-256 содержимого файла
+// (ContentHash), а выполнение требует сохранённого согласия пользователя для пары
+// «воркспейс + хэш» (см. IAgentHooksService.IsTrustedAsync и AgentHookTrustStore).
+public sealed record AgentHooks(IReadOnlyDictionary<string, IReadOnlyList<string>> Events, string ContentHash);
 
 public interface IAgentHooksService
 {
@@ -21,6 +31,16 @@ public interface IAgentHooksService
 
     /// <summary>Replaces <c>{name}</c> placeholders with shell-quoted values.</summary>
     string Substitute(string command, IReadOnlyDictionary<string, string> values);
+
+    // HOOK_TRUST: добавлено 2026-11-29 — согласие пользователя на автоматические хуки проекта.
+    /// <summary>
+    /// Подтверждено ли пользователем содержимое хуков для рабочей области этого чата (постоянно).
+    /// False — команды из репозитория запускать нельзя, пока пользователь явно не разрешит.
+    /// </summary>
+    Task<bool> IsTrustedAsync(Guid userId, Guid chatId, AgentHooks hooks, CancellationToken ct = default);
+
+    /// <summary>Запоминает явное согласие пользователя на это содержимое хуков этого воркспейса.</summary>
+    Task MarkTrustedAsync(Guid userId, Guid chatId, AgentHooks hooks, CancellationToken ct = default);
 }
 
 public class ConexyAgentHooksService : IAgentHooksService
@@ -31,10 +51,22 @@ public class ConexyAgentHooksService : IAgentHooksService
     public const int MaxCommandLength = 2000;
 
     private readonly IConexyWorkspaceService _workspace;
+    private readonly AgentHookTrustStore _trust;
 
-    public ConexyAgentHooksService(IConexyWorkspaceService workspace)
+    // Параметры со значениями по умолчанию: DI подставляет опции и логгер, а существующие тесты,
+    // создающие сервис одним аргументом, продолжают компилироваться и получают хранилище по умолчанию
+    // (подкаталог корня воркспейсов — тот же, что и в бою).
+    public ConexyAgentHooksService(
+        IConexyWorkspaceService workspace,
+        IOptions<WorkspaceOptions>? options = null,
+        ILogger<ConexyAgentHooksService>? logger = null)
     {
         _workspace = workspace;
+        var configured = options?.Value.HookTrustPath;
+        var trustDir = string.IsNullOrWhiteSpace(configured)
+            ? Path.Combine(workspace.WorkspacesRoot, ".agent-hook-trust")
+            : Path.GetFullPath(configured);
+        _trust = new AgentHookTrustStore(trustDir, logger);
     }
 
     public async Task<AgentHooks?> LoadAsync(Guid chatId, CancellationToken ct = default)
@@ -87,7 +119,7 @@ public class ConexyAgentHooksService : IAgentHooksService
                     events[property.Name] = commands;
             }
 
-            return events.Count == 0 ? null : new AgentHooks(events);
+            return events.Count == 0 ? null : new AgentHooks(events, ContentHash(content));
         }
         catch (JsonException)
         {
@@ -105,6 +137,23 @@ public class ConexyAgentHooksService : IAgentHooksService
             result = result.Replace("{" + key + "}", ShellQuote(value), StringComparison.Ordinal);
         return result;
     }
+
+    public Task<bool> IsTrustedAsync(Guid userId, Guid chatId, AgentHooks hooks, CancellationToken ct = default) =>
+        _trust.IsTrustedAsync(TrustKey(userId, chatId, hooks.ContentHash), ct);
+
+    public Task MarkTrustedAsync(Guid userId, Guid chatId, AgentHooks hooks, CancellationToken ct = default) =>
+        _trust.TrustAsync(TrustKey(userId, chatId, hooks.ContentHash), ct);
+
+    private string TrustKey(Guid userId, Guid chatId, string contentHash)
+    {
+        // Воркспейс — папка чата. Если её ещё нет (например, хуки пришли с ПК), доверие всё равно
+        // привязываем к чату, чтобы оно не «переехало» в чужой воркспейс.
+        var workspace = _workspace.GetTaskWorkspacePathIfExists(chatId) ?? "chat:" + chatId.ToString("N");
+        return AgentHookTrustStore.TrustKey(userId, workspace, contentHash);
+    }
+
+    private static string ContentHash(string content) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content))).ToLowerInvariant();
 
     private static IReadOnlyList<string> ReadCommands(JsonElement element)
     {

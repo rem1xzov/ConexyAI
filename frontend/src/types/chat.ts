@@ -10,6 +10,13 @@ export interface AssistantVersion {
   id: string;
   content: string;
   createdAt: number;
+  // VERSIONS_SNAPSHOT: вариант ответа хранит не только текст. На агентской вкладке ответ рисуется
+  // из ленты `blocks`, поэтому без её снимка переключатель версий менял лишь копирование/экспорт,
+  // а на экране оставался ответ активного варианта.
+  /** Снимок хронологической ленты хода (агентские вкладки) — что было видно в этом варианте. */
+  blocks?: TurnBlock[];
+  /** Снимок размышлений ответа: аккордеон «Размышления» тоже должен меняться вместе с версией. */
+  thinking?: string;
 }
 
 export interface UserBranch {
@@ -20,6 +27,8 @@ export interface UserBranch {
   assistant?: {
     content: string;
     thinking?: string;
+    /** VERSIONS_SNAPSHOT: снимок ленты хода — иначе переключение ветки меняло бы только текст. */
+    blocks?: TurnBlock[];
     versions?: AssistantVersion[];
     activeVersion?: number;
   };

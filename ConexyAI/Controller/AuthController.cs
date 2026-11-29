@@ -213,6 +213,13 @@ public class AuthController : ControllerBase
     // локальное окно (не через публичный deep link, как мобильный handoff), поэтому PKCE здесь не
     // нужен: перехватить код можно только вместе с самой сессией клиента. Код живёт две минуты и
     // сжигается при первом обмене, как и мобильный.
+    // DESKTOP_HANDOFF_SCOPE: добавлено 2026-11-29 (security review, HIGH). Раньше вызывающий клиент
+    // мог быть десктопной сессией (`src=device`, токен из обмена device-ключа), а эндпоинт выдавал
+    // ОБЫЧНЫЙ JWT — один утёкший ключ десктопа превращался в полную сессию пользователя (настройки,
+    // MCP-токены, админка), минуя границу device-scope. Теперь область токена наследуется: из
+    // десктопной сессии код обменивается только на device-токен, привязанный к тому же ключу.
+    // Легальный сценарий не ломается: окно авторизуется и работает (чат, агент, ПК), но остаётся
+    // десктопной сессией — как и сам клиент, который этот код запросил.
     /// <summary>Issues a one-time handoff code for the desktop client's visual app window.</summary>
     [HttpPost("desktop-handoff")]
     [Authorize]
@@ -226,11 +233,32 @@ public class AuthController : ControllerBase
         if (user is null)
             return Unauthorized();
 
+        TokenResponse token;
+        if (User.FindFirst(ITokenService.DeviceSourceClaim)?.Value == ITokenService.DeviceSourceValue)
+        {
+            // device-токены без dkid отсекает конвейер аутентификации; здесь — защита от будущих
+            // изменений, при которых такой токен всё же дойдёт до контроллера.
+            if (!Guid.TryParse(User.FindFirst(ITokenService.DeviceKeyIdClaim)?.Value, out var deviceKeyId))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    error = "DEVICE_SCOPE_FORBIDDEN",
+                    message = "Десктопная сессия не привязана к ключу — окно нужно открыть заново после обновления клиента."
+                });
+            }
+
+            token = _tokenService.CreateDeviceToken(user, deviceKeyId);
+        }
+        else
+        {
+            token = _tokenService.CreateToken(user);
+        }
+
         // Тот же одноразовый код, что у мобильного handoff (16 случайных байт hex), но с пустым
         // Challenge — признаком того, что PKCE-verifier при обмене не требуется.
         var code = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         var now = DateTime.UtcNow;
-        MobileHandoffs[code] = (_tokenService.CreateToken(user), string.Empty, now.Add(MobileHandoffTtl));
+        MobileHandoffs[code] = (token, string.Empty, now.Add(MobileHandoffTtl));
 
         foreach (var stale in MobileHandoffs.Where(pair => pair.Value.ExpiresUtc < now).Select(pair => pair.Key).ToList())
             MobileHandoffs.TryRemove(stale, out _);

@@ -18,7 +18,7 @@ import { readMcpServers, clearMcpServers } from './utils/mcpServers';
 // VISUAL_DESKTOP: в окне визуального десктопа путь `/desktop`, но ссылки «Поделиться» должны
 // вести на обычный корень сайта — поэтому pathname пропускаем через publicPath. Там же живёт
 // кнопка «В консоль», которую показываем только в этом окне.
-import { isVisualDesktopPath, publicPath } from './utils/desktopMode';
+import { isVisualDesktopDocument, publicPath } from './utils/desktopMode';
 import { useIsMobile } from './hooks/useMediaQuery';
 // FILE_DROP: добавлено 2026-09-24 (L11)
 import { useFileDropZone, usePreventWindowFileDrop } from './hooks/useFileDrop';
@@ -302,10 +302,14 @@ function turnPersisted(answer: ChatMessage | undefined): boolean {
 }
 
 // BRANCHING: снимок ответа для неактивной ветки — переключение не должно делать запрос.
+// VERSIONS_SNAPSHOT: снимок — это весь отрисованный ход, а не только текст. На агентской вкладке
+// ответ рисуется из ленты `blocks`, поэтому без неё ветка/версия меняла лишь content (копирование,
+// экспорт), а на экране оставался прежний ответ.
 function snapshotAssistant(message: ChatMessage) {
   return {
     content: message.content,
     thinking: message.thinking,
+    blocks: message.blocks,
     versions: message.versions,
     activeVersion: message.activeVersion,
   };
@@ -467,6 +471,10 @@ export default function App() {
   const [route, setRoute] = useState(window.location.hash);
   // SUPPORT: добавлено 2026-09-19
   const [supportOpen, setSupportOpen] = useState(false);
+  // PHONE_AGENT: первый запуск нового APK — экран «ConexyAI Phone» с разрешениями (флаг в localStorage).
+  // Объявлен здесь, вместе с остальными модальными слоями: горячие клавиши (MODAL_SHORTCUTS) читают
+  // его состояние, а до объявления использовать нельзя.
+  const [phoneSetupOpen, setPhoneSetupOpen] = useState(false);
   // SHARE_ADMIN: чат, который пользователь сейчас передаёт администратору (открыт диалог), и
   // состояние отправки — кнопки диалога блокируются, пока запрос в полёте.
   const [shareAdminSession, setShareAdminSession] = useState<ChatSession | null>(null);
@@ -1115,10 +1123,16 @@ export default function App() {
     setSessions((prev) => {
       let changed = false;
       // VERSIONS: the finished answer replaces the placeholder of its own version, so switching
-      // versions later never shows an empty variant.
+      // versions later never shows an empty variant. VERSIONS_SNAPSHOT: кроме текста фиксируем ленту
+      // и размышления — иначе переключение версии на агентской вкладке оставляло бы на экране чужой ход.
       const stampVersion = (m: ChatMessage): ChatMessage => {
         if (!m.versions?.length || m.activeVersion == null) return m;
-        return { ...m, versions: m.versions.map((v, i) => (i === m.activeVersion ? { ...v, content: m.content } : v)) };
+        return {
+          ...m,
+          versions: m.versions.map((v, i) =>
+            i === m.activeVersion ? { ...v, content: m.content, thinking: m.thinking, blocks: m.blocks } : v,
+          ),
+        };
       };
       const next = updateMessage(prev, target.sessionId, target.messageId, (m) => {
         const eligible = m.status === 'streaming' || (opts.allowFromStopped === true && m.status === 'stopped');
@@ -2036,7 +2050,9 @@ export default function App() {
   // VISUAL_DESKTOP: окно визуального десктопа (`/desktop`). Объявлено здесь, потому что от него
   // зависят и выбор «где выполнять» (ниже), и кнопка возврата в терминал в шапке. Путь меняется
   // только вместе со страницей (роутинг живёт в хэше), поэтому читаем его за рендер.
-  const visualDesktop = isVisualDesktopPath(window.location.pathname);
+  // VISUAL_DESKTOP_RETURN: `isVisualDesktopDocument` учитывает и вкладку, открытую как /desktop,
+  // которую внешний редирект (OAuth, оплата) вернул на корень сайта, — окно не теряет режим.
+  const visualDesktop = isVisualDesktopDocument(window.location.pathname);
   // VISUAL_DESKTOP: «плотный» тёмный стиль и специальный композер — только для вкладки агента.
   // Чат и ученики в окне выглядят как обычный сайт (как просил пользователь).
   const visualDesktopAgent = visualDesktop && isAgent;
@@ -2052,7 +2068,11 @@ export default function App() {
   // WEB_DEVICE: добавлено 2026-10-18 — «Песочница / Мой ПК»: где выполняются инструменты Coder/Cowork.
   // VISUAL_DESKTOP: в окне десктопа выбора нет — агент всегда работает на ПК пользователя.
   const deviceTargetVisible = authenticated && isAgentModel(model);
-  const device = useDeviceStatus(deviceTargetVisible);
+  // VISUAL_DESKTOP: в окне десктопа статус ПК нужен не только агенту — по нему работают выбор
+  // «окно/консоль» и кнопка возврата в терминал в шапке вкладок Чата и Учеников. Без опроса
+  // `/device/status` этот выбор всегда выключен и всегда показывал «Консоль».
+  const deviceStatusEnabled = deviceTargetVisible || (authenticated && visualDesktop);
+  const device = useDeviceStatus(deviceStatusEnabled);
   const [executionTarget, setExecutionTargetState] = useState<ExecutionTarget>(
     () => (visualDesktop ? 'device' : (readExecutionTarget(activeId) ?? 'sandbox')),
   );
@@ -2223,6 +2243,9 @@ export default function App() {
   const sameTask = (taskId: string) => (m: ChatMessage) => m.taskId?.toLowerCase() === taskId.toLowerCase();
   const deviceActionsRef = useRef<DeviceTurnActions | null>(null);
   deviceActionsRef.current = {
+    // VISUAL_DESKTOP: в визуальном окне агент всегда работает на ПК, поэтому «выполнить в песочнице»
+    // у очереди «Ждёт ПК» не предлагается — тот же признак, что и у диалога «ПК не в сети».
+    visualDesktop,
     runInSandbox: async (taskId) => {
       await runQueuedTaskInSandbox(taskId);
       patchMessagesWhere(sameTask(taskId), (m) => ({ ...m, waitingDevice: false }));
@@ -2250,6 +2273,10 @@ export default function App() {
     runInSandbox: (taskId) => deviceActionsRef.current!.runInSandbox(taskId),
     cancelQueued: (taskId) => deviceActionsRef.current!.cancelQueued(taskId),
     answerQuestion: (messageId, requestId, answer) => deviceActionsRef.current!.answerQuestion(messageId, requestId, answer),
+    // VISUAL_DESKTOP: объект стабилен, а признак окна читаем из ref — значение всегда актуальное.
+    get visualDesktop() {
+      return deviceActionsRef.current?.visualDesktop === true;
+    },
   }));
 
   // USER_NAME: подтягиваем имя из персонализации для приветствия. Ошибку глотаем — приветствие
@@ -2281,9 +2308,37 @@ export default function App() {
   const stageEmpty = chatEmpty && !authPending;
   const showIncognitoToggle = chatTab && chatEmpty && authenticated;
 
+  // MODAL_SHORTCUTS: пока открыт модальный слой, глобальные горячие клавиши не должны открывать
+  // палитры поверх него и уводить фокус. Перечислены все слои, которые перекрывают чат: настройки,
+  // вход/регистрация, поддержка, тарифы, статус платежа, передача чата админу, цель, онбординг
+  // телефона и подтверждение ухода с несохранёнными файлами. Плюс полноэкранные маршруты (админка,
+  // публичный чат, правовые документы).
+  const shortcutBlocked =
+    Boolean(
+      authModal
+        || settingsOpen
+        || supportOpen
+        || upgradeOpen
+        || paymentReturnId
+        || shareAdminSession
+        || goalOpen
+        || phoneSetupOpen
+        || pendingLeave,
+    )
+    || isAdminRoute
+    || Boolean(sharedToken || legalDoc);
+
   // UI_EXTRAS: горячие клавиши — Ctrl+K палитра действий, Ctrl+P библиотека промптов.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      // MODAL_SHORTCUTS: у открытой модалки клавиатура своя. Сочетания всё равно гасим, чтобы поверх
+      // окна не открылась, например, браузерная печать, но наши палитры не открываем.
+      if (shortcutBlocked) {
+        if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'p')) {
+          e.preventDefault();
+        }
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const typing = Boolean(target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable));
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -2308,7 +2363,7 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('conexy:open-prompts', onOpenPrompts);
     };
-  }, []);
+  }, [shortcutBlocked]);
 
   // CHAT_EXPORT: выгрузка текущего диалога в Markdown (пункт в меню чата).
   function handleExportChat(session: ChatSession | null) {
@@ -2830,7 +2885,7 @@ export default function App() {
     // сети, спрашиваем заранее; иначе шлём «fail» и спрашиваем, только если сервер ответит DEVICE_OFFLINE.
     // VISUAL_DESKTOP: в окне визуального десктопа агент ВСЕГДА работает на ПК пользователя — сохранённый
     // у старого чата target 'sandbox' игнорируется, но рабочая область (проект на ПК) наследуется.
-    const desktopForcesDevice = isVisualDesktopPath(window.location.pathname);
+    const desktopForcesDevice = isVisualDesktopDocument(window.location.pathname);
     const deviceChoice = isAgentModel(live.model)
       ? desktopForcesDevice
         ? resolveDesktopExecutionChoice(sessionId)
@@ -3171,23 +3226,6 @@ export default function App() {
       return;
     }
 
-    // VERSIONS: каждая перегенерация — новый вариант ответа (до 6 штук).
-    const versions = target.versions?.length
-      ? target.versions
-      : [{ id: uid(), content: target.content, createdAt: target.createdAt }];
-    if (versions.length >= 6) {
-      live.showToast(live.t('message.regenerateLimit'));
-      return;
-    }
-    const nextVersions = [...versions, { id: uid(), content: '', createdAt: Date.now() }];
-    const activeVersion = nextVersions.length - 1;
-    setSessions((prev) =>
-      updateSession(prev, session.id, (s) => ({
-        ...s,
-        messages: s.messages.map((m) => (m.id === target.id ? { ...m, versions: nextVersions, activeVersion } : m)),
-      })),
-    );
-
     // Find the user prompt this reply was answering.
     let prompt = '';
     let source: ChatMessage | undefined;
@@ -3199,14 +3237,44 @@ export default function App() {
         break;
       }
     }
-    if (!prompt.trim()) return;
 
     // C-10: only the answer of the chat's LAST turn can replace that turn on the server.
     const regenerate = !session.incognito && turnPersisted(target);
-    // TURN_REPLAY: пересобираем ход с теми же вложениями — иначе «заново» молча отправляло бы
-    // запрос без фото, и модель переставала их видеть.
+    // REGENERATE_ATTACHMENT_ONLY: ход из одного вложения тоже повторяется — текст пуст, но файлы у
+    // хода есть. Поэтому вложения собираем ДО правки списка версий и выходим, если повторять нечего:
+    // раньше пустой prompt возвращался уже после мутации, и в версиях оставался пустой вариант, а
+    // запрос так и не уходил.
     void (async () => {
       const attachments = source ? await attachmentsFromMessage(source) : [];
+      if (!prompt.trim() && attachments.length === 0) {
+        live.showToast(live.t('message.continueNoPrompt'));
+        return;
+      }
+
+      // VERSIONS: каждая перегенерация — новый вариант ответа (до 6 штук).
+      // VERSIONS_SNAPSHOT: первый вариант — это весь текущий ход, а не только текст.
+      const versions = target.versions?.length
+        ? target.versions
+        : [{
+            id: uid(),
+            content: target.content,
+            createdAt: target.createdAt,
+            thinking: target.thinking,
+            blocks: target.blocks,
+          }];
+      if (versions.length >= 6) {
+        live.showToast(live.t('message.regenerateLimit'));
+        return;
+      }
+      const nextVersions = [...versions, { id: uid(), content: '', createdAt: Date.now() }];
+      const activeVersion = nextVersions.length - 1;
+      setSessions((prev) =>
+        updateSession(prev, session.id, (s) => ({
+          ...s,
+          messages: s.messages.map((m) => (m.id === target.id ? { ...m, versions: nextVersions, activeVersion } : m)),
+        })),
+      );
+
       await startCompletion(session.id, prompt, attachments, false, undefined, regenerate, target.id, true).then(
         notifyOutcome,
       );
@@ -3214,6 +3282,8 @@ export default function App() {
   }, [startCompletion, notifyOutcome, sessionBusy]);
 
   // VERSIONS: переключение вариантов ответа — только локальное состояние, без запроса.
+  // VERSIONS_SNAPSHOT: восстанавливаем весь отрисованный ход (content + thinking + blocks), иначе на
+  // агентской вкладке экран не менялся: лента рисуется из `blocks`, а не из `content`.
   const handleVersionChange = useCallback((assistantMessageId: string, index: number) => {
     const live = liveRef.current;
     const session = live.sessions.find((s) => s.id === live.activeId);
@@ -3223,13 +3293,21 @@ export default function App() {
         ...s,
         messages: s.messages.map((m) => {
           if (m.id !== assistantMessageId || !m.versions || index < 0 || index >= m.versions.length) return m;
-          return { ...m, content: m.versions[index].content, activeVersion: index };
+          const version = m.versions[index];
+          return {
+            ...m,
+            content: version.content,
+            thinking: version.thinking,
+            blocks: version.blocks,
+            activeVersion: index,
+          };
         }),
       })),
     );
   }, []);
 
   // BRANCHING: переключение ветки пользователя — меняет и текст сообщения, и ответ под ним.
+  // VERSIONS_SNAPSHOT: ответ ветки тоже восстанавливается целиком — с лентой и размышлениями.
   const handleBranchChange = useCallback((userMessageId: string, index: number) => {
     const live = liveRef.current;
     const session = live.sessions.find((s) => s.id === live.activeId);
@@ -3253,6 +3331,7 @@ export default function App() {
               ...m,
               content: target.assistant?.content ?? '',
               thinking: target.assistant?.thinking,
+              blocks: target.assistant?.blocks,
               versions: target.assistant?.versions,
               activeVersion: target.assistant?.activeVersion,
             };
@@ -3383,7 +3462,7 @@ export default function App() {
         break;
       }
     }
-    if (!prompt.trim()) {
+    if (!prompt.trim() && !source?.attachments?.length) {
       live.showToast(live.t('message.continueNoPrompt'));
       return;
     }
@@ -3393,8 +3472,14 @@ export default function App() {
     // instead of the button doing nothing at all.
     // TURN_REPLAY: продолжаем ход с его вложениями — сервер вырезает предыдущий ход из истории,
     // так что без повторной отправки фото пропали бы из контекста.
+    // CONTINUE_ATTACHMENT_ONLY: ход мог быть из одного вложения — тогда текст пуст, но файлы у хода
+    // есть, и продолжать его надо с ними (иначе модель «переставала видеть» вложенное).
     void (async () => {
       const attachments = source ? await attachmentsFromMessage(source) : [];
+      if (!prompt.trim() && attachments.length === 0) {
+        live.showToast(live.t('message.continueNoPrompt'));
+        return;
+      }
       await startCompletion(session.id, prompt, attachments, false, messageId).then(notifyOutcome);
     })();
   }, [startCompletion, notifyOutcome, sessionBusy]);
@@ -3511,7 +3596,9 @@ export default function App() {
         onShareAdmin={handleShareWithAdmin}
         onGoal={() => setGoalOpen(true)}
         onPin={handlePinSession}
-        onHide={(id, hidden) => void handleHideSession(id, hidden)}
+        // WORKSPACE_DIRTY: скрытие открытого чата уводит с экрана так же, как удаление/смена чата,
+        // поэтому несохранённые правки подтверждаются ДО него.
+        onHide={(id, hidden) => guardLeave(() => void handleHideSession(id, hidden))}
         onRename={handleRenameSession}
         onDelete={(id) => guardLeave(() => void handleDeleteSession(id))}
         onExport={handleExportChat}
@@ -3602,7 +3689,6 @@ export default function App() {
   }, []);
 
   // PHONE_AGENT: первый запуск нового APK — экран «ConexyAI Phone» с разрешениями (флаг в localStorage).
-  const [phoneSetupOpen, setPhoneSetupOpen] = useState(false);
   useEffect(() => {
     if (token && isPhoneOnboardingPending()) setPhoneSetupOpen(true);
   }, [token]);
@@ -3816,7 +3902,13 @@ export default function App() {
         onShareSession={handleShareSession}
         onShareAdminSession={handleShareWithAdmin}
         onPinSession={handlePinSession}
-        onHideSession={(id, hidden) => void handleHideSession(id, hidden)}
+        // WORKSPACE_DIRTY: скрытие ОТКРЫТОГО чата закрывает рабочую область — сначала подтверждаем
+        // несохранённые правки. Скрытие соседнего чата экран не меняет, его не спрашиваем.
+        onHideSession={(id, hidden) =>
+          hidden && id === activeId
+            ? guardLeave(() => void handleHideSession(id, hidden))
+            : void handleHideSession(id, hidden)
+        }
         onRenameSession={handleRenameSession}
         onDeleteSession={(id) => (id === activeId ? guardLeave(() => void handleDeleteSession(id)) : void handleDeleteSession(id))}
         user={displayUser}
@@ -4094,6 +4186,9 @@ export default function App() {
                       pool={currentPool?.key ?? null}
                       resetsAt={(serverLocked ? limitExceeded?.resetsAt : '') || currentPool?.resetsAt || ''}
                       planRequired={limitExceeded?.limit === 'cowork_plan'}
+                      // SERVER_BUSY: «сервер занят» говорим только когда экран держится отказом 429, а
+                      // не подтверждённым расходом: собственный лимит должен называться своим именем.
+                      serverBusy={serverLocked && !limitReached}
                       onUpgrade={handleUpgrade}
                     />
                   )}

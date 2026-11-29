@@ -15,4 +15,14 @@ public class WorkspaceOptions
     /// the repository is used (<c>%LOCALAPPDATA%/ConexyAI/workspaces</c>).
     /// </summary>
     public string RootPath { get; set; } = string.Empty;
+
+    // HOOK_TRUST: добавлено 2026-11-29 — где сервер хранит согласия пользователя на автоматические
+    // хуки проекта (.conexy/hooks.json). Пусто — подкаталог <c>.agent-hook-trust</c> в корне
+    // воркспейсов (он смонтирован с хоста в проде, поэтому согласия переживают пересоздание контейнера).
+    // Путь обязан быть ВНЕ воркспейса агента: содержимое воркспейса пишет недоверенный код.
+    /// <summary>
+    /// Directory for persisted per-workspace hook consents. Empty means
+    /// <c>{workspaces root}/.agent-hook-trust</c>.
+    /// </summary>
+    public string HookTrustPath { get; set; } = string.Empty;
 }

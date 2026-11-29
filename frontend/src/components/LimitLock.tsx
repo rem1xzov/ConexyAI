@@ -40,22 +40,38 @@ interface LimitNoticeProps {
   resetsAt: string;
   /** `cowork_plan`: режим не входит в тариф — это не исчерпанный лимит, а предложение тарифа. */
   planRequired?: boolean;
+  /**
+   * SERVER_BUSY: экран держится ОТКАЗОМ сервера (429), а не подтверждённым расходом. В этом случае
+   * честнее написать «Сервер занят», а не «Достигнут лимит»: собственный лимит мог ещё не кончиться.
+   */
+  serverBusy?: boolean;
   onUpgrade: () => void;
 }
 
 /** Плашка над полем ввода: что произошло и когда лимит вернётся. */
-export function LimitNotice({ pool, resetsAt, planRequired = false, onUpgrade }: LimitNoticeProps) {
+export function LimitNotice({
+  pool,
+  resetsAt,
+  planRequired = false,
+  serverBusy = false,
+  onUpgrade,
+}: LimitNoticeProps) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? i18n.language;
   const reset = planRequired ? null : splitReset(resetsAt, lang);
+  // SERVER_BUSY: заголовок соответствует причине блокировки. Раньше здесь всегда склеивались
+  // «Сервер занят» и «Достигнут лимит», поэтому собственный исчерпанный пул выглядел как сбой сервера.
+  const title = planRequired
+    ? t('limitLock.planTitle')
+    : serverBusy
+      ? t('limitLock.serverBusy')
+      : t('limitLock.limitReached');
 
   return (
     <div className="limit-notice" role="status">
       <div className="limit-notice__head">
         <span className="limit-notice__dot" aria-hidden="true" />
-        <span className="limit-notice__title">
-          {planRequired ? t('limitLock.planTitle') : `${t('limitLock.serverBusy')} ${t('limitLock.limitReached')}`}
-        </span>
+        <span className="limit-notice__title">{title}</span>
         {pool && <span className="limit-notice__pool">{t(POOL_LABEL_KEY[pool])}</span>}
       </div>
       <p className="limit-notice__text">

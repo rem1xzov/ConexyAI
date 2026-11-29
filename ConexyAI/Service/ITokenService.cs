@@ -27,8 +27,18 @@ public interface ITokenService
 
     public const string DeviceSourceValue = "device";
 
-    /// <summary>Issues a JWT for <paramref name="user"/> marked as obtained from a desktop key.</summary>
-    TokenResponse CreateDeviceToken(User user);
+    // DEVICE_KEY_BINDING: добавлено 2026-11-29 — токен десктопа привязан к конкретному ключу в БД.
+    // Без этой привязки отзыв ключа не отзывал уже выданные 90-дневные токены: утёкший ключ можно
+    // было один раз обменять и пользоваться токеном, даже после "отзыва" ключа в настройках.
+    // Проверяется на каждом запросе (см. ITokenService + DeviceTokenValidator).
+    /// <summary>JWT claim с id ключа десктопа (<see cref="Entity.DeviceApiKeyEntity.Id"/>), выдавшего токен.</summary>
+    public const string DeviceKeyIdClaim = "dkid";
+
+    /// <summary>
+    /// Issues a JWT for <paramref name="user"/> marked as obtained from the given desktop key.
+    /// <paramref name="deviceKeyId"/> связывает токен с ключом, чтобы отзыв ключа гасил и токен.
+    /// </summary>
+    TokenResponse CreateDeviceToken(User user, Guid deviceKeyId);
 
     // GITHUB_OAUTH: добавлено 2026-09-19
     /// <summary>

@@ -37,13 +37,16 @@ public sealed class DeviceKeyService : IDeviceKeyService
     private readonly IUserRepository _users;
     private readonly ITokenService _tokens;
     private readonly TimeProvider _time;
+    // DEVICE_KEY_BINDING: добавлено 2026-11-29 — отзыв ключа должен гасить уже выданные токены.
+    private readonly IDeviceKeyStateCache _keyStates;
 
-    public DeviceKeyService(DbConexy db, IUserRepository users, ITokenService tokens, TimeProvider time)
+    public DeviceKeyService(DbConexy db, IUserRepository users, ITokenService tokens, TimeProvider time, IDeviceKeyStateCache keyStates)
     {
         _db = db;
         _users = users;
         _tokens = tokens;
         _time = time;
+        _keyStates = keyStates;
     }
 
     public async Task<IssuedDeviceKey> IssueAsync(Guid userId, string? name, CancellationToken ct)
@@ -86,8 +89,16 @@ public sealed class DeviceKeyService : IDeviceKeyService
         if (entity is null)
             return false;
 
-        entity.RevokedAt ??= _time.GetUtcNow().UtcDateTime;
-        await _db.SaveChangesAsync(ct);
+        // DEVICE_KEY_BINDING: время первого отзыва не перетираем повторным запросом; запись в БД
+        // фиксируется ДО инвалидации кэша, чтобы после возврата из метода ни один запрос в этом
+        // процессе не увидел ключ живым. TTL кэша ограничивает расхождение для других процессов.
+        if (entity.RevokedAt is null)
+        {
+            entity.RevokedAt = _time.GetUtcNow().UtcDateTime;
+            await _db.SaveChangesAsync(ct);
+        }
+
+        _keyStates.Invalidate(keyId);
         return true;
     }
 
@@ -108,7 +119,8 @@ public sealed class DeviceKeyService : IDeviceKeyService
         entity.LastUsedAt = _time.GetUtcNow().UtcDateTime;
         await _db.SaveChangesAsync(ct);
 
-        return _tokens.CreateDeviceToken(user);
+        // DEVICE_KEY_BINDING: токен несёт id ЭТОГО ключа — его отзыв погасит и токен.
+        return _tokens.CreateDeviceToken(user, entity.Id);
     }
 
     internal static string Hash(string key) =>

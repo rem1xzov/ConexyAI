@@ -77,6 +77,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
     private readonly IMcpOAuthService? _mcpOAuthService;
     private AgentHooks? _hooks;
     private int _hookRuns;
+    // HOOK_TRUST: добавлено 2026-11-29 — согласие пользователя на содержимое .conexy/hooks.json
+    // проверяется один раз за прогон (в т.ч. спрашивается у человека), дальше результат запоминается.
+    private bool _hooksConsentChecked;
+    private bool _hooksAllowedByConsent;
     // INSTRUCTION_DIGEST: содержимое .conexy/hooks.json, прочитанное вместе с правилами одним device-вызовом.
     private string? _deviceHooksRaw;
     // WEB_DEAD_LINKS: адреса, которые в этом прогоне уже не открылись (адрес -> причина), и счётчики
@@ -142,7 +146,9 @@ public class ConexyAgentRunner : IConexyAgentRunner
             }, required = new[] { "text" } }),
         Function("computer_key", "Сочетания клавиш через пробел: 'ENTER', 'CTRL+L', 'CTRL+T', 'ALT+TAB', 'WIN', 'WIN+D', 'ESC', 'CTRL+A BACKSPACE', 'VOLUMEUP'.",
             new { type = "object", properties = new { keys = new { type = "string" } }, required = new[] { "keys" } }),
-        Function("computer_open", "Открыть сайт (https://… — в браузере по умолчанию), файл/папку по пути, URI (ms-settings:network-vpn, tg://) или программу по имени через поиск «Пуска» ('Telegram', 'AmneziaVPN').",
+        // COMPUTER_OPEN_GUARD: описание соответствует белому списку клиента (ComputerTools.TryClassifyOpenTarget):
+        // схемы вроде ms-settings:/tg:// и сетевые пути теперь отклоняются, поэтому модели не обещаем их.
+        Function("computer_open", "Открыть сайт (http/https — в браузере по умолчанию), существующий локальный файл/папку по пути или программу/раздел настроек по имени через поиск «Пуска» ('Telegram', 'Параметры', 'AmneziaVPN'). Сетевые пути (\\\\хост\\ресурс), file: и незнакомые схемы запрещены.",
             new { type = "object", properties = new { target = new { type = "string" } }, required = new[] { "target" } }),
         Function("computer_wait", "Подождать, пока загрузится страница/программа, и получить новый снимок.",
             new { type = "object", properties = new { ms = new { type = "integer", description = "По умолчанию 1000, макс. 15000" } } }),
@@ -1646,9 +1652,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
         }
 
         // AGENT_HOOKS: добавлено 2026-10-04 — хуки проекта (.conexy/hooks.json). Только для режима с
-        // песочницей (Coder): у Cowork нет bash. Запускаются без подтверждения — это автоматизация
-        // владельца репозитория, выполняемая в изолированной песочнице.
+        // песочницей (Coder): у Cowork нет bash.
+        // HOOK_TRUST: изменено 2026-11-29 — раньше хуки запускались БЕЗ подтверждения как «автоматизация
+        // владельца репозитория». Но файл приходит из репозитория, а не от пользователя: открыв чужой
+        // проект, человек запускал его код на сервере. Теперь содержимое недоверенное по умолчанию,
+        // согласие спрашивается в RunHooksAsync (на пару «воркспейс + хэш файла») и запоминается.
         _hookRuns = 0;
+        _hooksConsentChecked = false;
+        _hooksAllowedByConsent = false;
         // INSTRUCTION_DIGEST: на ПК хуки уже пришли вместе с правилами (один вызов project_rules), второй
         // запрос не нужен — используем сохранённое содержимое.
         _hooks = _hooksService is null || !_profile.Allows("bash")
@@ -3698,6 +3709,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
     // AGENT_HOOKS: добавлено 2026-10-04 — запуск пользовательских хуков проекта в песочнице. Hooks
     // best-effort: сбой хука не валит задачу, а его вывод (обрезанный) уходит модели отдельной заметкой.
+    // HOOK_TRUST: изменено 2026-11-29 — перед первым хуком прогона требуется явное согласие пользователя
+    // на содержимое .conexy/hooks.json (EnsureHooksApprovedAsync), а каждая команда идёт через ТОТ ЖЕ
+    // гейт подтверждения, что и обычный bash: read-only — сразу, остальные — карточкой (или по
+    // «разрешить всё»). Отказ/недоступный гейт = пропуск с видимым статусом, а не тихий no-op.
     private async Task RunHooksAsync(
         Guid taskId,
         Guid chatId,
@@ -3707,6 +3722,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         CancellationToken ct)
     {
         if (_hooks is null || _hooksService is null) return;
+        if (!await EnsureHooksApprovedAsync(taskId, chatId, ct)) return;
 
         var commands = _hooksService.CommandsFor(_hooks, eventName);
         foreach (var command in commands)
@@ -3740,18 +3756,35 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     continue;
                 }
 
+                // SANDBOX: тот же гейт, что у bash-инструмента. Синтетический tool call нужен только
+                // для корреляции событий карточки; сам хук описан в Description, чтобы человек в
+                // подтверждении видел, что это автоматика проекта, а не действие модели.
+                var hookCall = new LlmToolCall(
+                    "hook_" + Guid.NewGuid().ToString("N"),
+                    "function",
+                    new LlmFunctionCall("bash", JsonSerializer.Serialize(new { command = resolved })));
                 var request = new BashToolRequest
                 {
                     Command = resolved,
                     TimeoutSeconds = HookTimeoutSeconds,
+                    Description = $"Хук {eventName} из {ConexyAgentHooksService.HooksFile}",
                     IsDangerous = false
                 };
-                var result = await _bashService.ExecuteAsync(chatId, request, emitStartEvent: true, ct);
-                if (!result.Success)
+                var result = await RunBashWithConfirmationAsync(taskId, chatId, hookCall, request, isDangerous: false, ct);
+
+                // USER_REJECTED/CANCELLED приходят как обычный (не ошибочный) результат — важно не
+                // выдать это за «хук выполнен»: пишем видимый пропуск в ленту.
+                if (result.Output.StartsWith("USER_REJECTED:", StringComparison.Ordinal)
+                    || result.Output.StartsWith("CANCELLED:", StringComparison.Ordinal))
                 {
-                    var output = string.IsNullOrEmpty(result.Output) ? result.ErrorType ?? "failed" : result.Output;
-                    failureNotes?.Add($"[Hook {eventName}] `{resolved}` → {Truncate(output, 1500)}");
-                    await LogAsync(taskId, $"[Hook:{eventName}] failed: {Truncate(output, 300)}", ct);
+                    await LogAsync(taskId, $"[Hook:{eventName}] Пропуск: команда хука не подтверждена пользователем.", ct);
+                    continue;
+                }
+
+                if (result.IsError)
+                {
+                    failureNotes?.Add($"[Hook {eventName}] `{resolved}` → {Truncate(result.Output, 1500)}");
+                    await LogAsync(taskId, $"[Hook:{eventName}] failed: {Truncate(result.Output, 300)}", ct);
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -3764,6 +3797,129 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 failureNotes?.Add($"[Hook {eventName}] `{resolved}` crashed: {UserFacingError.Scrub(ex.Message, 160)}");
             }
         }
+    }
+
+    /// <summary>
+    /// HOOK_TRUST: разрешение на хуки проекта. Файл <c>.conexy/hooks.json</c> приходит из репозитория,
+    /// поэтому по умолчанию он недоверенный: спрашиваем человека один раз на «воркспейс + хэш
+    /// содержимого» и запоминаем ответ (AgentHookTrustStore). Отказ, таймаут или недоступный гейт —
+    /// хуки пропускаются с видимым статусом в ленте. Согласие не обходится «разрешить всё» для bash:
+    /// это отдельное решение о коде из репозитория.
+    /// </summary>
+    private async Task<bool> EnsureHooksApprovedAsync(Guid taskId, Guid chatId, CancellationToken ct)
+    {
+        if (_hooksConsentChecked)
+            return _hooksAllowedByConsent;
+        _hooksConsentChecked = true;
+
+        if (_hooks is null || _hooksService is null)
+            return false;
+
+        // DESKTOP_AGENT: задача запущена из консоли на ПК (UseDevice, без RemoteApprovals). Веб-карточек
+        // в этом сценарии нет, но и тихого запуска нет: каждая команда хука идёт на ПК через device-
+        // подтверждение (ConsoleApprover), то есть человек видит и разрешает её локально. Требовать
+        // здесь ещё и веб-согласие значило бы навсегда отключить хуки для консольных пользователей.
+        if (_job.UseDevice && !_job.RemoteApprovals)
+        {
+            _hooksAllowedByConsent = true;
+            return true;
+        }
+
+        try
+        {
+            if (await _hooksService.IsTrustedAsync(_job.UserId, chatId, _hooks, ct))
+            {
+                _hooksAllowedByConsent = true;
+                return true;
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Состояние доверия не прочиталось — считаем, что согласия нет (fail-closed).
+            _logger.LogWarning(ex, "Could not read hook trust state. task={TaskId}", taskId);
+        }
+
+        // Видимый статус: без него выглядело бы, что хуков в проекте просто нет.
+        await LogAsync(taskId,
+            $"[Hook] В проекте есть {ConexyAgentHooksService.HooksFile}, но команды из него не запускаются без согласия: файл приходит из репозитория.",
+            ct);
+        await SendAgentStatusAsync(taskId, "confirming", "Ожидает подтверждения: хуки проекта", ct: ct);
+
+        if (_pendingActionService is null)
+        {
+            await LogAsync(taskId, "[Hook] Пропуск: канал подтверждений недоступен, автоматические хуки не выполнены.", ct);
+            return false;
+        }
+
+        var preview = string.Join("\n", _hooks.Events
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .SelectMany(pair => pair.Value.Select(command => $"{pair.Key}: {command}"))
+            .Take(10));
+        if (preview.Length > 1500)
+            preview = preview[..1500] + "…";
+
+        bool approved;
+        try
+        {
+            approved = await _pendingActionService.WaitForDecisionAsync(
+                Guid.NewGuid(),
+                _job.UserId,
+                chatId,
+                taskId,
+                preview.Length > 0 ? preview : ConexyAgentHooksService.HooksFile,
+                _workspaceService.GetTaskWorkspacePath(chatId),
+                isDangerous: true,
+                ct,
+                description: $"Проект предлагает автоматические хуки ({ConexyAgentHooksService.HooksFile}), они " +
+                             "выполняются в песочнице на события агента. Разрешить для этого содержимого файла? " +
+                             "Согласие запомнится и сбросится, если файл изменится.",
+                // Не висим 5 минут в фоновых прогонах, где карточку никто не увидит: не дождались —
+                // хуки просто пропускаются (видимо), а сам прогон продолжается.
+                timeout: TimeSpan.FromMinutes(2));
+        }
+        catch (CommandConfirmationException ex)
+        {
+            _logger.LogWarning(ex, "Hook consent gate failed. task={TaskId}", taskId);
+            await LogAsync(taskId, "[Hook] Пропуск: не удалось запросить подтверждение хуков проекта.", ct);
+            return false;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            await LogAsync(taskId, "[Hook] Пропуск: подтверждение хуков проекта не получено (таймаут).", ct);
+            return false;
+        }
+
+        if (!approved)
+        {
+            await LogAsync(taskId, "[Hook] Пропуск: пользователь не подтвердил хуки проекта.", ct);
+            return false;
+        }
+
+        try
+        {
+            await _hooksService.MarkTrustedAsync(_job.UserId, chatId, _hooks, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Не сохранилось — спросим в следующий раз; в этом прогоне согласие уже действует.
+            _logger.LogWarning(ex, "Could not persist hook trust. task={TaskId}", taskId);
+        }
+
+        _hooksAllowedByConsent = true;
+        await LogAsync(taskId, "[Hook] Хуки проекта подтверждены — согласие сохранено для этого содержимого файла.", ct);
+        return true;
     }
 
     private Dictionary<string, string> HookValues(Guid chatId, string eventName) => new(StringComparer.Ordinal)

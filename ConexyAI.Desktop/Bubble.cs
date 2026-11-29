@@ -591,6 +591,10 @@ public static class Bubble
     /// <summary>Поднимает окно консоли клиента (круг попросил показаться).</summary>
     private static void BringConsoleToFront()
     {
+        // VISUAL_DESKTOP: окно терминала и user32/kernel32 есть только в Windows. Событие показа на
+        // macOS/Linux никто не шлёт, но защита нужна на случай гонки при завершении процесса.
+        if (!OperatingSystem.IsWindows())
+            return;
         var hwnd = FindOwnWindow();
         if (hwnd == IntPtr.Zero)
             hwnd = GetConsoleWindow();
@@ -602,6 +606,12 @@ public static class Bubble
     /// <summary>Окно клиента по заголовку: в Windows Terminal GetConsoleWindow — невидимое окно.</summary>
     private static IntPtr FindOwnWindow()
     {
+        // VISUAL_DESKTOP: IsClientWindowForeground вызывается фоновым потоком Attention.Watch на любой
+        // ОС. На macOS/Linux EnumWindows бросает DllNotFoundException в этом потоке и роняет процесс —
+        // `conexy --visual` (обычный запуск чата) закрывался бы через секунду после старта.
+        if (!OperatingSystem.IsWindows())
+            return IntPtr.Zero;
+
         var found = IntPtr.Zero;
         EnumWindows((hwnd, _) =>
         {

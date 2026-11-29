@@ -1,4 +1,4 @@
-﻿using ConexyAI.Contract;
+using ConexyAI.Contract;
 
 namespace ConexyAI.Service;
 
@@ -10,6 +10,11 @@ public interface IConexyWorkspaceService
 
     /// <summary>Returns the workspace directory for a chat without creating it, or <c>null</c> if it does not exist.</summary>
     string? GetTaskWorkspacePathIfExists(Guid chatId);
+
+    // HOOK_TRUST: добавлено 2026-11-29 — серверное хранилище согласий (доверие хукам проекта) должно
+    // лежать рядом с воркспейсами, но ВНЕ папки конкретного чата: её содержимое пишет агент.
+    /// <summary>Real path of the workspaces root, outside any single agent workspace.</summary>
+    string WorkspacesRoot { get; }
 
     // SANDBOX: добавлено 2026-09-17
     /// <summary>Validates an already-resolved workspace path stays inside the workspaces root (Path Jail).</summary>

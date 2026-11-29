@@ -1,6 +1,10 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import { ChevronDownIcon, LightbulbIcon, SearchIcon } from './Icons';
+// I18N_L2: единицы времени берём из общего локализованного помощника, а не пишем «сек» в коде —
+// иначе в английском интерфейсе таймер размышлений оставался русским.
+import { formatDuration } from './StepDuration';
 
 /**
  * REASONING_BLOCK
@@ -31,9 +35,9 @@ interface ThinkingStepProps {
 const STREAM_MAX_HEIGHT = 124;
 const STREAM_MASK = 'linear-gradient(to bottom, transparent 0%, black 20%, black 80%, transparent 100%)';
 
-function formatDuration(ms: number): string {
-  const seconds = Math.max(1, Math.round(ms / 1000));
-  return `${seconds} сек`;
+function formatThinkingDuration(ms: number, t: TFunction): string {
+  // Минимум 1с — как было у прежней локальной версии: «0с» у только что открытого блока выглядит сбоем.
+  return formatDuration(Math.max(1, Math.round(ms / 1000)), t);
 }
 
 export const ThinkingStep = memo(function ThinkingStep({
@@ -85,7 +89,7 @@ export const ThinkingStep = memo(function ThinkingStep({
   const shownMs = running ? elapsed : finalMs;
   const title = running
     ? t('timeline.reasoningActive')
-    : t('timeline.reasonedFor', { duration: formatDuration(shownMs) });
+    : t('timeline.reasonedFor', { duration: formatThinkingDuration(shownMs, t) });
 
   function toggle() {
     setManual(bodyVisible ? false : true);
@@ -103,7 +107,7 @@ export const ThinkingStep = memo(function ThinkingStep({
         <LightbulbIcon size={14} className="think-step__icon" />
         <span className="think-step__title">{title}</span>
         {running && <span className="think-step__pulse" aria-hidden="true" />}
-        {running && <span className="think-step__timer">{formatDuration(shownMs)}</span>}
+        {running && <span className="think-step__timer">{formatThinkingDuration(shownMs, t)}</span>}
         <ChevronDownIcon
           size={14}
           className={`think-step__chevron ${bodyVisible ? 'think-step__chevron--open' : ''}`}

@@ -23,13 +23,14 @@ public class JwtTokenService : ITokenService
     // TOKEN_REVOCATION: добавлено 2026-09-24
     public TokenResponse CreateToken(User user) => CreateToken(user.Id, user.IsAdmin, user.TokenVersion);
 
-    public TokenResponse CreateDeviceToken(User user) =>
-        CreateToken(user.Id, user.IsAdmin, user.TokenVersion, fromDevice: true);
+    // DEVICE_KEY_BINDING: добавлено 2026-11-29 — в токен кладём id ключа, которым он выдан.
+    public TokenResponse CreateDeviceToken(User user, Guid deviceKeyId) =>
+        CreateToken(user.Id, user.IsAdmin, user.TokenVersion, fromDevice: true, deviceKeyId);
 
     public TokenResponse CreateToken(Guid userId, bool isAdmin, int tokenVersion) =>
         CreateToken(userId, isAdmin, tokenVersion, fromDevice: false);
 
-    private TokenResponse CreateToken(Guid userId, bool isAdmin, int tokenVersion, bool fromDevice)
+    private TokenResponse CreateToken(Guid userId, bool isAdmin, int tokenVersion, bool fromDevice, Guid? deviceKeyId = null)
     {
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_options.SigningKey));
         var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
@@ -49,7 +50,13 @@ public class JwtTokenService : ITokenService
                 tokenVersion.ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer32)
         };
         if (fromDevice)
+        {
             claims.Add(new Claim(ITokenService.DeviceSourceClaim, ITokenService.DeviceSourceValue));
+            // DEVICE_KEY_BINDING: токен без dkid — это токен, выданный до привязки к ключу; его
+            // отклоняет DeviceTokenValidator (fail-closed), поэтому выпускать такие больше нельзя.
+            if (deviceKeyId is { } keyId)
+                claims.Add(new Claim(ITokenService.DeviceKeyIdClaim, keyId.ToString()));
+        }
 
         var token = new JwtSecurityToken(
             issuer: _options.Issuer,

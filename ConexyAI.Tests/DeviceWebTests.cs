@@ -20,6 +20,10 @@ internal static class DeviceWebTests
         TestRegistry.Add("web device: turn diff is parsed and stored as a diff block", TurnDiffAsync);
         TestRegistry.Add("web device: local MCP tools of the device are registered and sanitized", DeviceToolsAsync);
         TestRegistry.Add("web device: the window outranks the daemon and a dropped connection falls back", FallbackAsync);
+        TestRegistry.Add("web device: a tool call waits for re-registration instead of polling", ReconnectWaitAsync);
+        TestRegistry.Add("web device: the presence wait has no 5-second deadline", NoDeadlineWaitAsync);
+        TestRegistry.Add("web device: a cancelled presence wait is cleaned up", CancelledWaitAsync);
+        TestRegistry.Add("web device: one registration wakes every waiting call", WaitersWakeAsync);
     }
 
     // WEB_DEVICE: обрыв одного подключения не должен терять ПК, а демон — перехватывать задачи у окна клиента.
@@ -204,5 +208,121 @@ internal static class DeviceWebTests
         Assert(block.Contains(DeviceTurnDiff.Heading) && block.Contains("```diff\n+hi\n-x\n```"), block);
         Assert(DeviceTurnDiff.BuildStoredBlock([]) == string.Empty, "no files — nothing appended");
         return Task.CompletedTask;
+    }
+
+    // DESKTOP_PRESENCE: обрыв между вызовами инструментов не должен ронять задачу. Вызов ждёт присутствия ПК
+    // событием (без опроса и без 5-секундного дедлайна) и уходит уже на переподключённое соединение.
+    private static async Task ReconnectWaitAsync()
+    {
+        var hub = new RecordingHubContext();
+        var bridge = new DeviceToolBridge(hub, NullLogger<DeviceToolBridge>.Instance);
+        var user = Guid.NewGuid();
+
+        bridge.Register(user, "old", "pc");
+        bridge.Unregister("old");
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var call = bridge.ExecuteAsync(user, Guid.NewGuid(), "bash", "{}", timeout.Token);
+        Assert(await WaitUntilAsync(() => bridge.PresenceWaitersForTests(user) == 1), "the call waits for the PC instead of failing");
+        Assert(hub.Sent.IsEmpty, "nothing is sent to the dropped connection");
+
+        bridge.Register(user, "new", "pc");
+        var callId = await WaitForToolCallAsync(hub, "the call is dispatched once the PC re-registers");
+        Assert(!bridge.Complete("old", callId, "stale", false), "the dropped connection cannot complete the call");
+        Assert(bridge.Complete("new", callId, "ok", false), "the re-registered connection completes the call");
+        Assert((await call).Output == "ok", "the waiting call returns the result of the reconnected PC");
+    }
+
+    // DESKTOP_PRESENCE: старый костыль сдавался через 5 секунд, хотя десктоп переподключается бесконечно
+    // (ForeverRetryPolicy). Переподключение дольше 5 секунд больше не роняет задачу.
+    private static async Task NoDeadlineWaitAsync()
+    {
+        var hub = new RecordingHubContext();
+        var bridge = new DeviceToolBridge(hub, NullLogger<DeviceToolBridge>.Instance);
+        var user = Guid.NewGuid();
+
+        bridge.Register(user, "c1", "pc");
+        bridge.Unregister("c1");
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var call = bridge.ExecuteAsync(user, Guid.NewGuid(), "bash", "{}", timeout.Token);
+        await Task.Delay(TimeSpan.FromSeconds(5.5));
+        Assert(!call.IsCompleted, "the wait must not expire on the old 5-second deadline");
+        Assert(hub.Sent.IsEmpty, "nothing was sent while the PC was away");
+
+        bridge.Register(user, "c2", "pc");
+        var callId = await WaitForToolCallAsync(hub, "the call is dispatched after a long reconnect");
+        Assert(bridge.Complete("c2", callId, "ok", false), "result accepted");
+        Assert((await call).Output == "ok", "the call proceeds after the long reconnect");
+    }
+
+    // DESKTOP_PRESENCE: единственный выход из ожидания — отмена. Отменённое ожидание снимается с набора
+    // (не течёт) и не отправляет вызов мёртвому подключению.
+    private static async Task CancelledWaitAsync()
+    {
+        var hub = new RecordingHubContext();
+        var bridge = new DeviceToolBridge(hub, NullLogger<DeviceToolBridge>.Instance);
+        var user = Guid.NewGuid();
+        bridge.Register(user, "c1", "pc");
+        bridge.Unregister("c1");
+
+        using var cts = new CancellationTokenSource();
+        var call = bridge.ExecuteAsync(user, Guid.NewGuid(), "bash", "{}", cts.Token);
+        Assert(await WaitUntilAsync(() => bridge.PresenceWaitersForTests(user) == 1), "the call waits for presence");
+        cts.Cancel();
+        try
+        {
+            await call;
+            Assert(false, "a cancelled presence wait must not return an outcome");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        Assert(await WaitUntilAsync(() => bridge.PresenceWaitersForTests(user) == 0), "the cancelled waiter is removed from the set");
+        Assert(hub.Sent.IsEmpty, "a cancelled wait never sends the tool call");
+
+        bridge.Register(user, "c2", "pc");
+        Assert(bridge.IsOnline(user), "a later registration still works after a cancelled wait");
+    }
+
+    // DESKTOP_PRESENCE: одно подключение будит ВСЕ ожидающие вызовы, а регистрация сразу после начала
+    // ожидания не теряется (проверка активного устройства и подписка идут под одним lock с Register).
+    private static async Task WaitersWakeAsync()
+    {
+        var hub = new RecordingHubContext();
+        var bridge = new DeviceToolBridge(hub, NullLogger<DeviceToolBridge>.Instance);
+        var user = Guid.NewGuid();
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var calls = Enumerable.Range(0, 3)
+            .Select(_ => bridge.ExecuteAsync(user, Guid.NewGuid(), "bash", "{}", timeout.Token))
+            .ToArray();
+        Assert(await WaitUntilAsync(() => bridge.PresenceWaitersForTests(user) == 3), "all three calls wait for the PC");
+
+        bridge.Register(user, "c1", "pc");
+        Assert(await WaitUntilAsync(() => hub.Sent.Count(s => s.Method == "ExecuteTool") == 3),
+            "one registration wakes every waiting call");
+        foreach (var callId in hub.Sent.Where(s => s.Method == "ExecuteTool").Select(s => (Guid)s.Args[0]!))
+            Assert(bridge.Complete("c1", callId, "ok", false), "result accepted");
+        foreach (var call in calls)
+            Assert((await call).Output == "ok", "every waiting call proceeds after the single registration");
+    }
+
+    private static async Task<Guid> WaitForToolCallAsync(RecordingHubContext hub, string message)
+    {
+        Assert(await WaitUntilAsync(() => hub.Sent.Any(s => s.Method == "ExecuteTool")), message);
+        return (Guid)hub.Sent.First(s => s.Method == "ExecuteTool").Args[0]!;
+    }
+
+    private static async Task<bool> WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (!condition())
+        {
+            if (Environment.TickCount64 > deadline)
+                return false;
+            await Task.Delay(10);
+        }
+        return true;
     }
 }

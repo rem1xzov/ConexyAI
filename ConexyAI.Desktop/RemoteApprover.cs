@@ -141,18 +141,23 @@ public sealed class RemoteApprover : ICommandApprover
 ///  • в интерактивном сеансе ВСЕ подтверждения спрашиваются в локальной консоли, даже если сервер
 ///    пометил вызов как удалённый (ToolRemote) — маршрутизация сервера для подтверждений игнорируется;
 ///    на сайт уходят только вопросы ask_user задач с сайта (это не разрешения);
+///    исключение — открытый визуальный десктоп: это единственный интерфейс, который пользователь видит,
+///    поэтому подтверждения и вопросы идут в веб-окно (см. WebApprovals);
 ///  • в режиме демона (консоли нет) подтверждения идут на сайт, но самые опасные категории
 ///    (установка программ, отправка писем, команды с путями вне проекта, сторонние MCP) отклоняются без
 ///    запроса, пока пользователь локально не включит их: `conexy remote full` (ClientConfig.RemoteApprovalLevel).
 /// </summary>
 public sealed class RoutingApprover(ICommandApprover? console, RemoteApprover remote, Func<string>? remoteLevel = null) : ICommandApprover
 {
-    // VISUAL_DESKTOP: пока терминал свёрнут (пользователь работает в визуальном десктопе),
-    // подтверждения задач с сайта спрашиваем в вебе, а не в невидимой консоли. Ход, начатый в самой
-    // консоли (Remote=false), по-прежнему спрашивает в терминале — ConsoleApprover сам вернёт окно.
-    private static bool WebApprovals => ToolCallContext.Current is { Remote: true } && VisualDesktop.ConsoleHiddenByVisual;
+    // VISUAL_APPROVALS: если открыто окно визуального десктопа, ВСЕ подтверждения и вопросы идут в веб,
+    // независимо от того, удалось ли скрыть терминал. В терминале IDE окно консоли не находится,
+    // ConsoleHiddenByVisual остаётся false — со старым условием подтверждение уходило в терминал, который
+    // пользователь не видит, а визуальное окно показывало зависшую задачу. Источник истины — «окно
+    // открыто» (VisualDesktop.IsOpen, наше окно по PID профиля), а не «консоль скрыта»: это разные вещи.
+    private static bool WebApprovals => VisualDesktop.IsOpen;
 
-    // Вопросы (не разрешения) идут туда, откуда пришла задача, с той же поправкой на визуальный режим.
+    // Вопросы (не разрешения) идут туда же, куда и подтверждения: при открытом визуальном окне — в веб
+    // (в терминал, которого пользователь не видит, вопрос уйдёт незамеченным).
     private ICommandApprover QuestionTarget => console is null || WebApprovals ? remote : console;
 
     private string Level => remoteLevel?.Invoke() ?? ClientConfig.LoadRemoteApprovalLevel();

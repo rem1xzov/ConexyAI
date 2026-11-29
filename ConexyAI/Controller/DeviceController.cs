@@ -350,9 +350,17 @@ public class DeviceController : ControllerBase
         if (!_bridge.IsOnline(userId))
             return NotFound(new { error = "DESKTOP_OFFLINE", message = "ConexyAI Desktop сейчас не подключён к серверу." });
 
-        // Новый запрос — прошлый исход больше не актуален; опрос должен ждать именно этот диалог.
-        _workspaceResults.Clear(userId);
+        // WORKSPACE_ADD_DISCONNECT: новый запрос — прошлый исход больше не актуален, опрос должен
+        // ждать именно этот диалог. Явное ожидание нужно, чтобы разрыв связи с ПК завершил запрос
+        // ошибкой (иначе окно навсегда остаётся в «Добавляю…» и не даёт повторить).
+        _workspaceResults.Begin(userId);
         await _bridge.SendEventAsync(userId, "AddWorkspace", new { }, ct);
+
+        // Гонка: ПК мог отключиться между проверкой IsOnline и отправкой события, а OnDisconnectedAsync
+        // уже прошёл и не увидел ожидающего запроса. Вторая проверка закрывает этот разрыв.
+        if (!_bridge.IsOnline(userId))
+            _workspaceResults.FailPending(userId, ConexyAI.Service.Device.DeviceWorkspaceResults.DisconnectedError);
+
         return Ok(new { ok = true });
     }
 

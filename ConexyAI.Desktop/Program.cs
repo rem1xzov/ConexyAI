@@ -76,7 +76,9 @@ static async Task<int> RunAsync(string[] args)
 if (args.Contains("-p") || args.Contains("--print"))
     return await Headless.RunAsync(args);
 
-var command = args.FirstOrDefault(a => !a.StartsWith("--"));
+// ARG_DISPATCH: подкоманда — только известное имя, и только если оно не является значением опции.
+// Иначе `conexy --dir logout` удалял ключ, а папка с именем команды открывала чужую команду.
+var command = CommandLine.FindCommand(args);
 try
 {
     switch (command)
@@ -92,12 +94,23 @@ try
             return await Doctor.RunAsync(args);
 
         case "logout":
+        {
             // VISUAL_DESKTOP: вместе с ключом забываем и вход визуального окна, иначе на общем ПК оно
-            // осталось бы авторизованным под прежним аккаунтом.
-            VisualDesktop.Reset();
+            // осталось бы авторизованным под прежним аккаунтом. Reset возвращает false, если профиль
+            // удалить не удалось (его держит браузер не из этого сеанса) — тогда не врём «Ключ удалён»:
+            // показываем, что делать, и завершаемся с ошибкой.
+            var visualProfileCleared = VisualDesktop.Reset();
             ClientConfig.Delete();
+            if (!visualProfileCleared)
+            {
+                Console.Error.WriteLine("Ключ удалён, но профиль визуального десктопа удалить не удалось: " +
+                                        "окно ConexyAI Desktop могло сохранить вход под прежним аккаунтом.");
+                Console.Error.WriteLine("Закройте окно (и фоновый процесс браузера этого профиля) и повторите: conexy logout");
+                return 1;
+            }
             Console.WriteLine("Ключ удалён.");
             return 0;
+        }
 
         case "proxy":
             return ProxyCommand(args);
@@ -127,7 +140,17 @@ try
             return RemoteCommand(args);
 
         case "updatetest":
-            return Updater.TestSchedule(args[1], args[2]) ?? 1;
+        {
+            // ARG_DISPATCH: позиционные аргументы берём после подкоманды, а не args[1] — перед ней
+            // могут стоять опции (--dir и т.п.), и индексы сместились бы.
+            var rest = CommandLine.ArgsAfter(args, "updatetest");
+            if (rest.Length < 2)
+            {
+                Console.Error.WriteLine("Использование: conexy updatetest <цель> <новый файл>");
+                return 1;
+            }
+            return Updater.TestSchedule(rest[0], rest[1]) ?? 1;
+        }
 
         case "helptest":
             PrintHelp();
@@ -163,34 +186,65 @@ try
             Ui.FlushText();
             return 0;
 
-        case "mailtest" when args.Length >= 2:
+        case "mailtest":
+        {
             // Проверка входа в почту: conexy mailtest name@yandex.ru (пароль приложения — в CONEXY_MAIL_PASSWORD).
-            if (MailProvider.ForAddress(args[1]) is not { } testProvider)
+            var rest = CommandLine.ArgsAfter(args, "mailtest");
+            if (rest.Length < 1)
+            {
+                Console.Error.WriteLine("Использование: conexy mailtest <адрес>");
+                return 1;
+            }
+            var address = rest[0];
+            if (MailProvider.ForAddress(address) is not { } testProvider)
             {
                 Console.WriteLine("FAIL  неизвестный домен");
                 return 1;
             }
             var mailTest = new MailConnector(new ConsoleApprover());
-            var (mailOk, mailMessage) = await mailTest.LoginAsync(testProvider, args[1],
+            var (mailOk, mailMessage) = await mailTest.LoginAsync(testProvider, address,
                 Environment.GetEnvironmentVariable("CONEXY_MAIL_PASSWORD") ?? "wrong-password", CancellationToken.None);
             Console.WriteLine($"{(mailOk ? "PASS" : "FAIL")}  {mailMessage}");
             return mailOk ? 0 : 1;
+        }
 
-        case "capturetest" when args.Length >= 3:
+        case "capturetest":
+        {
             // Проверка снимка окна: conexy capturetest <окно> <файл.png>
+            var rest = CommandLine.ArgsAfter(args, "capturetest");
+            if (rest.Length < 2)
+            {
+                Console.Error.WriteLine("Использование: conexy capturetest <окно> <файл.png>");
+                return 1;
+            }
             var shot = await new WindowTools(new ConsoleApprover { AutoMode = true }, Environment.CurrentDirectory)
-                .CaptureAsync(ToolArgs.Parse(System.Text.Json.JsonSerializer.Serialize(new { window = args[1] })), CancellationToken.None);
+                .CaptureAsync(ToolArgs.Parse(System.Text.Json.JsonSerializer.Serialize(new { window = rest[0] })), CancellationToken.None);
             var lines = shot.Output.Split('\n', 2);
-            File.WriteAllBytes(args[2], Convert.FromBase64String(lines[0]["IMAGE_BASE64:image/png:".Length..]));
+            File.WriteAllBytes(rest[1], Convert.FromBase64String(lines[0]["IMAGE_BASE64:image/png:".Length..]));
             Console.WriteLine(lines.ElementAtOrDefault(1));
             return 0;
+        }
 
         case "mcptest":
-            return await SelfTest.McpAsync(args.Skip(1).Where(a => !a.StartsWith("--args=")).ToArray(),
-                args.FirstOrDefault(a => a.StartsWith("--args="))?[7..]);
+        {
+            // ARG_DISPATCH: --args=... — значение опции; остальные токены — после подкоманды.
+            const string argsPrefix = "--args=";
+            var rest = CommandLine.ArgsAfter(args, "mcptest");
+            return await SelfTest.McpAsync(
+                rest.Where(a => !a.StartsWith(argsPrefix, StringComparison.Ordinal)).ToArray(),
+                rest.FirstOrDefault(a => a.StartsWith(argsPrefix, StringComparison.Ordinal))?[argsPrefix.Length..]);
+        }
 
-        case "downloadtest" when args.Length >= 4:
-            return await Updater.TestDownload(args[1], args[2], args[3]) ? 0 : 1;
+        case "downloadtest":
+        {
+            var rest = CommandLine.ArgsAfter(args, "downloadtest");
+            if (rest.Length < 3)
+            {
+                Console.Error.WriteLine("Использование: conexy downloadtest <url> <файл> <версия>");
+                return 1;
+            }
+            return await Updater.TestDownload(rest[0], rest[1], rest[2]) ? 0 : 1;
+        }
 
         case "timertest":
             // Проверка таймера долгой команды: строка инструмента, таймер после 10 с, итог «за N с».
@@ -412,7 +466,13 @@ static async Task<int> LoginAsync(string[] args)
     if (!string.Equals(previousKey, key.Trim(), StringComparison.Ordinal)
         || !string.Equals(previousServerUrl, config.ServerUrl, StringComparison.OrdinalIgnoreCase))
     {
-        VisualDesktop.Reset();
+        // Reset возвращает false, если профиль не удалось удалить (его держит браузер не из этого
+        // сеанса): говорим об этом явно — иначе старый аккаунт мог остаться вошедшим в окне.
+        if (!VisualDesktop.Reset())
+        {
+            Console.Error.WriteLine("Не удалось удалить профиль визуального десктопа: он мог остаться " +
+                                    "вошедшим под прежним аккаунтом. Закройте окно ConexyAI Desktop и выполните: conexy logout");
+        }
     }
     if (Option(args, "--proxy") is { } proxy)
     {

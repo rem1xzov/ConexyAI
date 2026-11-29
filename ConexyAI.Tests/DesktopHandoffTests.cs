@@ -33,6 +33,10 @@ internal static class DesktopHandoffTests
         TestRegistry.Add(
             "visual desktop: mobile handoff still requires the PKCE verifier",
             MobilePkceStillRequiredAsync);
+        // DESKTOP_HANDOFF_SCOPE: ключ десктопа не должен превращаться в полную сессию сайта.
+        TestRegistry.Add(
+            "visual desktop: a device-scoped caller gets only a device-scoped window session",
+            DeviceScopedHandoffAsync);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -117,13 +121,56 @@ internal static class DesktopHandoffTests
             "the mobile code is still one-time");
     }
 
-    private static AuthController Controller(ITokenService tokens, IUserRepository users, Guid? userId)
+    // DESKTOP_HANDOFF_SCOPE: device-токен (`src=device`, выпущен обменом ключа) не должен выходить за
+    // границу device-scope: код окна обменивается только на device-токен, привязанный к тому же ключу.
+    // Иначе утёкший ключ десктопа один раз менялся на полную сессию пользователя (настройки, MCP, админка).
+    private static async Task DeviceScopedHandoffAsync()
+    {
+        var userId = Guid.NewGuid();
+        var deviceKeyId = Guid.NewGuid();
+        var user = new User { Id = userId, Email = "device@example.com" };
+        var full = new TokenResponse("full-jwt", DateTime.UtcNow.AddHours(1), 60);
+        var device = new TokenResponse("device-jwt", DateTime.UtcNow.AddHours(1), 60);
+        var tokens = new FakeTokenService(full, device);
+
+        var controller = Controller(tokens, new FakeUserRepository(user), userId, new[]
+        {
+            new Claim(ITokenService.DeviceSourceClaim, ITokenService.DeviceSourceValue),
+            new Claim(ITokenService.DeviceKeyIdClaim, deviceKeyId.ToString()),
+        });
+
+        var minted = await controller.DesktopHandoff(CancellationToken.None);
+        var code = ReadString(minted, "code");
+        Assert(minted is OkObjectResult && code is { Length: 32 }, "a device session still gets a handoff code");
+
+        var exchanged = controller.ExchangeHandoff(new MobileHandoffRequest(code, null));
+        Assert(exchanged is OkObjectResult { Value: TokenResponse token } && token == device,
+            "the window session must stay device-scoped, not become a full user session");
+        Assert(tokens.LastDeviceKeyId == deviceKeyId,
+            "the handoff token is bound to the same device key, so revoking the key also kills it");
+
+        // Device-токен без привязки к ключу (выпущен до релиза) не должен открывать даже окно:
+        // конвейер аутентификации такие токены отклоняет, но контроллер тоже обязан отказать.
+        var legacy = Controller(tokens, new FakeUserRepository(user), userId, new[]
+        {
+            new Claim(ITokenService.DeviceSourceClaim, ITokenService.DeviceSourceValue),
+        });
+        var refused = await legacy.DesktopHandoff(CancellationToken.None);
+        Assert(refused is ObjectResult { StatusCode: StatusCodes.Status403Forbidden }
+               && ErrorCode(refused) == "DEVICE_SCOPE_FORBIDDEN",
+            "a device token without a key binding is refused instead of escalating");
+    }
+
+    private static AuthController Controller(
+        ITokenService tokens, IUserRepository users, Guid? userId, IEnumerable<Claim>? extraClaims = null)
     {
         var http = new DefaultHttpContext();
         if (userId is { } id)
         {
-            http.User = new ClaimsPrincipal(new ClaimsIdentity(
-                new[] { new Claim(ClaimTypes.NameIdentifier, id.ToString()) }, "test"));
+            var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, id.ToString()) };
+            if (extraClaims is not null)
+                claims.AddRange(extraClaims);
+            http.User = new ClaimsPrincipal(new ClaimsIdentity(claims, "test"));
         }
 
         // Неиспользуемые в этих тестах зависимости контроллера не нужны: методы handoff их не трогают.
@@ -162,13 +209,19 @@ internal static class DesktopHandoffTests
     private static string Base64Url(byte[] bytes) =>
         Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    private sealed class FakeTokenService(TokenResponse token) : ITokenService
+    private sealed class FakeTokenService(TokenResponse token, TokenResponse? deviceToken = null) : ITokenService
     {
+        public Guid? LastDeviceKeyId { get; private set; }
+
         public TokenResponse CreateToken(Guid userId, bool isAdmin, int tokenVersion) => token;
 
         public TokenResponse CreateToken(User user) => token;
 
-        public TokenResponse CreateDeviceToken(User user) => token;
+        public TokenResponse CreateDeviceToken(User user, Guid deviceKeyId)
+        {
+            LastDeviceKeyId = deviceKeyId;
+            return deviceToken ?? token;
+        }
 
         public ValidatedToken? ValidateToken(string token) => null;
     }

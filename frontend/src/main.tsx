@@ -10,7 +10,12 @@ import { checkMobileUpdate, listenForMobileAuth, showUpdateBanner } from './util
 import { startPhoneAgent } from './services/phoneAgent';
 import { installMotionVars } from './motion/motionConfig';
 // VISUAL_DESKTOP: окно визуального десктопа ищем по уникальному заголовку документа.
-import { isVisualDesktopPath, VISUAL_DESKTOP_TITLE } from './utils/desktopMode';
+import {
+  isVisualDesktopDocument,
+  isVisualDesktopPath,
+  rememberVisualDesktopWindow,
+  VISUAL_DESKTOP_TITLE,
+} from './utils/desktopMode';
 import './styles/index.css';
 
 installMotionVars();
@@ -34,7 +39,10 @@ void checkMobileUpdate().then((update) => {
 
 // VISUAL_DESKTOP: консольный клиент открывает этот же SPA по `/desktop` в своём окне Chromium
 // app-mode и находит это окно по заголовку, поэтому заголовок ставим до первого рендера.
-if (isVisualDesktopPath(window.location.pathname)) {
+// VISUAL_DESKTOP_RETURN: запоминаем окно в sessionStorage — после внешнего редиректа (OAuth,
+// оплата) корень сайта в этой же вкладке должен снова выглядеть как визуальный десктоп.
+if (isVisualDesktopPath(window.location.pathname)) rememberVisualDesktopWindow();
+if (isVisualDesktopDocument(window.location.pathname)) {
   document.title = VISUAL_DESKTOP_TITLE;
   // VISUAL_DESKTOP: атрибут включает «плотную» тему окна (без стеклянных размытий и цветных
   // пятен) — визуально как референс DeepSeek Harness; обычный сайт и приложение его не видят.

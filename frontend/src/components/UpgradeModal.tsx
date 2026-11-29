@@ -120,6 +120,9 @@ interface UpgradeModalProps {
 export function UpgradeModal({ limitInfo, onClose, onBuy, busy = false, usage, onReset }: UpgradeModalProps) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? i18n.language;
+  // TIER_CURRENT: тариф, который реально действует по снимку расхода. Пусто (usage ещё не приехал) —
+  // ни один план не помечается текущим, чтобы не подписывать Free как действующий по ошибке.
+  const currentTier = (usage?.tier ?? '').toLowerCase();
 
   // COWORK_BUDGET: «нужен платный тариф» — не то же самое, что «бюджет кончился», и баннер должен
   // говорить именно это, иначе пользователь пойдёт ждать сброса лимита вместо смены тарифа.
@@ -157,46 +160,52 @@ export function UpgradeModal({ limitInfo, onClose, onBuy, busy = false, usage, o
         )}
 
         <div className="upgrade-modal__plans">
-          {PLANS.map((plan) => (
-            <div key={plan.id} className={`upgrade-plan ${plan.highlight ? 'upgrade-plan--highlight' : ''}`}>
-              <div className="upgrade-plan__name">{plan.name}</div>
-              <div className="upgrade-plan__price">
-                {plan.priceRub > 0
-                  ? t('upgrade.perMonth', { price: formatRub(plan.priceRub, lang) })
-                  : formatRub(0, lang)}
-              </div>
-              <ul className="upgrade-plan__features">
-                {plan.featureKeys.map((key) => (
-                  <li key={key} className="upgrade-plan__feature">
-                    <CheckIcon size={14} /> {t(key)}
+          {PLANS.map((plan) => {
+            // TIER_CURRENT: текущий тариф берём из снимка расхода (`usage.tier`), а не из ctaKey.
+            // Раньше «Текущий план» висел на Free всегда, а купленный тариф всё равно предлагал
+            // купить себя же. Сравнение без учёта регистра: сервер отдаёт имена SubscriptionTier.
+            const isCurrent = currentTier !== '' && plan.id.toLowerCase() === currentTier;
+            return (
+              <div key={plan.id} className={`upgrade-plan ${plan.highlight ? 'upgrade-plan--highlight' : ''}`}>
+                <div className="upgrade-plan__name">{plan.name}</div>
+                <div className="upgrade-plan__price">
+                  {plan.priceRub > 0
+                    ? t('upgrade.perMonth', { price: formatRub(plan.priceRub, lang) })
+                    : formatRub(0, lang)}
+                </div>
+                <ul className="upgrade-plan__features">
+                  {plan.featureKeys.map((key) => (
+                    <li key={key} className="upgrade-plan__feature">
+                      <CheckIcon size={14} /> {t(key)}
+                    </li>
+                  ))}
+                  <li
+                    className={`upgrade-plan__feature ${plan.coworkLocked ? 'upgrade-plan__feature--locked' : ''}`}
+                  >
+                    {plan.coworkLocked ? <LockMark /> : <CheckIcon size={14} />} {t(plan.coworkKey)}
                   </li>
-                ))}
-                <li
-                  className={`upgrade-plan__feature ${plan.coworkLocked ? 'upgrade-plan__feature--locked' : ''}`}
-                >
-                  {plan.coworkLocked ? <LockMark /> : <CheckIcon size={14} />} {t(plan.coworkKey)}
-                </li>
-                <li
-                  className={`upgrade-plan__feature ${plan.orchestraLocked ? 'upgrade-plan__feature--locked' : ''}`}
-                >
-                  {plan.orchestraLocked ? <LockMark /> : <CheckIcon size={14} />}{' '}
-                  {t(plan.orchestraLocked ? 'upgrade.features.orchestraLocked' : 'upgrade.features.orchestra')}
-                </li>
-              </ul>
-              {plan.ctaKey ? (
-                <button
-                  className="dialog-btn dialog-btn--primary upgrade-plan__cta"
-                  onClick={() => onBuy(plan.id)}
-                  disabled={busy}
-                  type="button"
-                >
-                  {t(plan.ctaKey)}
-                </button>
-              ) : (
-                <div className="upgrade-plan__current">{t('upgrade.currentPlan')}</div>
-              )}
-            </div>
-          ))}
+                  <li
+                    className={`upgrade-plan__feature ${plan.orchestraLocked ? 'upgrade-plan__feature--locked' : ''}`}
+                  >
+                    {plan.orchestraLocked ? <LockMark /> : <CheckIcon size={14} />}{' '}
+                    {t(plan.orchestraLocked ? 'upgrade.features.orchestraLocked' : 'upgrade.features.orchestra')}
+                  </li>
+                </ul>
+                {isCurrent ? (
+                  <div className="upgrade-plan__current">{t('upgrade.currentPlan')}</div>
+                ) : plan.ctaKey ? (
+                  <button
+                    className="dialog-btn dialog-btn--primary upgrade-plan__cta"
+                    onClick={() => onBuy(plan.id)}
+                    disabled={busy}
+                    type="button"
+                  >
+                    {t(plan.ctaKey)}
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
 
         {/* TOKEN_TOPUP: добавлено 2026-10-06 — разовая докупка токенов. Годового тарифа больше нет:

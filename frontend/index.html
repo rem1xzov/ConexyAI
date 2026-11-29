@@ -2,9 +2,13 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
+    <!-- viewport-fit=cover: без него iOS отдаёт env(safe-area-inset-*) = 0, и токены
+         --safe-*-effective не работают. interactive-widget=resizes-content сохраняем:
+         от него зависит высота .app при открытой клавиатуре. maximum-scale/user-scalable
+         убраны намеренно — это ломало доступность (зум) и не нужно, раз поля >= 16px. -->
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
     />
 
     <!-- BRAND_SEO: название пишется одним словом — ConexyAI. Оно одинаково в title, og:*, JSON-LD
