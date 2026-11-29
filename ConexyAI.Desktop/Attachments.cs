@@ -19,13 +19,19 @@ public static partial class Attachments
     private const long MaxFileBytes = 20L * 1024 * 1024;
     private const long MaxTotalBytes = 30L * 1024 * 1024; // запрос на сервере ограничен ~55 МБ вместе с base64
 
-    public static List<PendingAttachment> Pending { get; } = [];
+    // DESKTOP_SESSION_STATE: вложения и хеши вставок — состояние текущего сеанса (DesktopSessionState),
+    // а не общий на процесс список: иначе демон/параллельный сеанс видел бы чужие вложения.
+    public static List<PendingAttachment> Pending => DesktopSessionScope.Current.Pending;
 
-    private static int _clipCounter;
+    private static int ClipCounter
+    {
+        get => DesktopSessionScope.Current.ClipCounter;
+        set => DesktopSessionScope.Current.ClipCounter = value;
+    }
 
     // PASTE_DEDUP: одна и та же картинка приходит дважды (опрос буфера + Ctrl+V терминала). Помним
     // недавние хеши: дубликат в пределах пары секунд отбрасывается, а через время ту же картинку можно вставить снова.
-    private static readonly List<(string Hash, DateTime At)> RecentClipImages = new();
+    private static List<(string Hash, DateTime At)> RecentClipImages => DesktopSessionScope.Current.RecentClipImages;
     private static readonly TimeSpan ClipDedupWindow = TimeSpan.FromSeconds(3);
 
     private static readonly Dictionary<string, string> Types = new(StringComparer.OrdinalIgnoreCase)
@@ -105,6 +111,21 @@ public static partial class Attachments
     };
 
     public static void Clear() => Pending.Clear();
+
+    /// <summary>
+    /// DESKTOP_SESSION_STATE: --attach и файлы, брошенные на ярлык, прикрепляются до подключения, когда
+    /// сеанса ещё нет (они легли в консольное состояние). Переносим их в состояние первого сеанса.
+    /// </summary>
+    internal static void AdoptConsolePending()
+    {
+        var target = DesktopSessionScope.Current;
+        var source = DesktopSessionScope.DefaultState;
+        if (ReferenceEquals(target, source) || source.Pending.Count == 0)
+            return;
+        foreach (var attachment in source.Pending.Take(Math.Max(0, MaxFiles - target.Pending.Count)))
+            target.Pending.Add(attachment);
+        source.Pending.Clear();
+    }
 
     public static bool Remove(int number)
     {
@@ -275,7 +296,7 @@ public static partial class Attachments
                     if (RecentClipImages.Any(r => r.Hash == hash))
                         continue;
                     RecentClipImages.Add((hash, now));
-                    var name = $"clipboard-{++_clipCounter}.png";
+                    var name = $"clipboard-{++ClipCounter}.png";
                     if (Pending.Count >= MaxFiles || TotalBytes + bytes.Length > MaxTotalBytes)
                         errors = "Вложений слишком много или они слишком большие.";
                     else
@@ -324,13 +345,17 @@ public static partial class Attachments
     [DllImport("user32.dll")]
     private static extern bool IsClipboardFormatAvailable(uint format);
 
-    private static uint _clipboardSequence;
+    private static uint ClipboardSequence
+    {
+        get => DesktopSessionScope.Current.ClipboardSequence;
+        set => DesktopSessionScope.Current.ClipboardSequence = value;
+    }
 
     /// <summary>Запоминает текущее состояние буфера: уже скопированное до ввода не приклеиваем.</summary>
     public static void WatchClipboardFromNow()
     {
         if (OperatingSystem.IsWindows())
-            _clipboardSequence = GetClipboardSequenceNumber();
+            ClipboardSequence = GetClipboardSequenceNumber();
     }
 
     /// <summary>
@@ -344,9 +369,9 @@ public static partial class Attachments
             return false;
 
         var sequence = GetClipboardSequenceNumber();
-        if (sequence == _clipboardSequence)
+        if (sequence == ClipboardSequence)
             return false;
-        _clipboardSequence = sequence;
+        ClipboardSequence = sequence;
 
         // Только картинка или список файлов: обычный текст — не наше дело.
         if (!IsClipboardFormatAvailable(CfDib) && !IsClipboardFormatAvailable(CfBitmap) &&
@@ -356,7 +381,7 @@ public static partial class Attachments
         var before = Pending.Count;
         var (text, note) = PasteFromClipboard();
         // Вставка той же картинки через Ctrl+V меняет номер буфера — запоминаем новый, чтобы не ловить её снова.
-        _clipboardSequence = GetClipboardSequenceNumber();
+        ClipboardSequence = GetClipboardSequenceNumber();
         if (text is not null || Pending.Count == before)
         {
             // Дубликат: файл уже прикреплён раньше — сообщаем, но второй раз не добавляем.

@@ -19,6 +19,14 @@ public sealed class AgentSession : IAsyncDisposable
     private readonly CancellationTokenSource _lifetime = new();
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    // DESKTOP_SESSION_STATE: режимы, вложения и лента курсоров принадлежат ЭТОМУ сеансу. Статические
+    // помощники Ui/Attachments/CursorFeed читают его через ambient-скоуп (см. DesktopSessionScope);
+    // два сеанса в одном процессе (демон + интерактивный, параллельные тесты) больше не делят состояние.
+    private readonly DesktopSessionState _state = new();
+
+    /// <summary>Состояние этого сеанса (режимы, вложения композера, курсоры, тариф, приписка к сообщению).</summary>
+    public DesktopSessionState State => _state;
+
     // WEB_DEVICE: сервер до ExecuteTool сообщает проект вызова (ToolProject) и что он с сайта (ToolRemote).
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, string> _callProjects = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, bool> _callRemote = new();
@@ -39,10 +47,18 @@ public sealed class AgentSession : IAsyncDisposable
     private volatile bool _needBullet;
 
     /// <summary>Оркестр агентов (субагенты): сервер сам решает, разрешён ли он на тарифе.</summary>
-    public bool Orchestra { get; set; }
+    public bool Orchestra
+    {
+        get => _state.TeamMode;
+        set => _state.TeamMode = value;
+    }
 
     /// <summary>Агент чата: "coder" (код, терминал) или "cowork" (исследования, документы, почта).</summary>
-    public string Mode { get; set; } = "coder";
+    public string Mode
+    {
+        get => _state.AgentMode;
+        set => _state.AgentMode = value;
+    }
 
     /// <summary>Инструменты ПК сверх файлов: Google и локальные MCP-серверы.</summary>
     public Mcp.LocalTools? Local { get; set; }
@@ -82,15 +98,25 @@ public sealed class AgentSession : IAsyncDisposable
 
     /// <summary>
     /// Приписка к следующему сообщению (служебный контекст для агента): «пользователь откатил файлы», пересказ
-    /// прошлого чата после /compact. Статическая, чтобы пережить смену чата.
+    /// прошлого чата после /compact. Живёт в состоянии сеанса, поэтому переживает смену чата и не утекает
+    /// в другой сеанс (демон/параллельный интерактивный).
     /// </summary>
-    public static string? PendingNote { get; set; }
+    public string? PendingNote
+    {
+        get => _state.PendingNote;
+        set => _state.PendingNote = value;
+    }
 
     /// <summary>Режим плана: к сообщению добавляется инструкция, а клиент блокирует правки.</summary>
     public bool PlanMode
     {
-        get => _tools?.PlanMode ?? false;
-        set { if (_tools is not null) _tools.PlanMode = value; }
+        get => _tools?.PlanMode ?? _state.PlanMode;
+        set
+        {
+            if (_tools is not null)
+                _tools.PlanMode = value;
+            _state.PlanMode = value;
+        }
     }
 
     public const string PlanPrefix =
@@ -139,12 +165,9 @@ public sealed class AgentSession : IAsyncDisposable
             return Task.CompletedTask;
         });
         _hub.On<Guid, Guid, string, string>(HubEvents.ExecuteTool, (callId, taskId, tool, args) =>
-        {
-            _ = Task.Run(() => OnExecuteToolAsync(callId, taskId, tool, args));
-            return Task.CompletedTask;
-        });
+            InScope(() => { _ = Task.Run(() => OnExecuteToolAsync(callId, taskId, tool, args)); }));
         // Последний аргумент событий группы — id группы (scopeId); он нам не нужен.
-        _hub.On<string, string?>(HubEvents.OnContentToken, (delta, _) =>
+        _hub.On<string, string?>(HubEvents.OnContentToken, (delta, _) => InScope(() =>
         {
             if (!_inTurn)
                 return;
@@ -162,7 +185,7 @@ public sealed class AgentSession : IAsyncDisposable
                 Ui.AssistantStart();
             }
             Ui.Md.Feed(delta);
-        });
+        }));
         // VISUAL_DESKTOP: кнопка «В консоль» в визуальном окне просит клиент свернуть окно и вернуть
         // терминал. Событие приходит от сервера на активное устройство пользователя.
         _hub.On<JsonElement>(HubEvents.SwitchToConsole, _ =>
@@ -175,22 +198,21 @@ public sealed class AgentSession : IAsyncDisposable
         // WORKSPACE_ADD_REQUEST: сервер присылает requestId своего запроса. Он возвращается в
         // WorkspaceAddResult, чтобы исход попал ровно в ту вкладку, которая открыла диалог (несколько
         // вкладок и повторные клики не перетирают друг друга).
-        _hub.On<JsonElement>(HubEvents.AddWorkspace, payload =>
+        _hub.On<JsonElement>(HubEvents.AddWorkspace, payload => InScope(() =>
         {
             if (!TryReadRequestId(payload, out var requestId))
             {
                 // Старый сервер/битое событие: без id ответ не сопоставить с запросом — диалог не
                 // открываем, иначе пользователь добавит папку, а веб об этом не узнает.
                 Ui.Error("  ◦ не удалось добавить рабочую область: сервер не передал id запроса (обновите Conexy на ПК и сервер)");
-                return Task.CompletedTask;
+                return;
             }
 
             _ = Task.Run(() => AddWorkspaceFromDialogAsync(requestId));
-            return Task.CompletedTask;
-        });
+        }));
         // VISUAL_DESKTOP: пилюля режима доступа в окне — «Запись в рабочей области» / «Полный доступ».
         // Настройка хранится локально на ПК (как /control) и сразу уходит на сервер.
-        _hub.On<JsonElement>(HubEvents.SetDeviceControl, payload =>
+        _hub.On<JsonElement>(HubEvents.SetDeviceControl, payload => InScope(() =>
         {
             var full = payload.ValueKind == JsonValueKind.Object
                        && payload.TryGetProperty("fullControl", out var value)
@@ -204,14 +226,13 @@ public sealed class AgentSession : IAsyncDisposable
             Ui.Info(full
                 ? "  ◦ полный доступ к ПК включён из визуального десктопа (как /control on)"
                 : "  ◦ доступ к ПК: запись в рабочей области с подтверждениями");
-            return Task.CompletedTask;
-        });
+        }));
         // DESKTOP_DEFAULT: «открывать консоль/окно по умолчанию» из визуального окна. Регистрация обязана
         // быть на верхнем уровне, рядом с остальными _hub.On: раньше она лежала ВНУТРИ обработчика
         // SetDeviceControl, поэтому до первого переключения режима доступа этого обработчика не
         // существовало вовсе — выбор из веба молча не сохранялся (а повторный SetDeviceControl
         // регистрировал его ещё раз). Сохраняем настройку локально и сразу сообщаем её серверу.
-        _hub.On<JsonElement>(HubEvents.SetDesktopDefault, payload =>
+        _hub.On<JsonElement>(HubEvents.SetDesktopDefault, payload => InScope(() =>
         {
             var visual = payload.ValueKind == JsonValueKind.Object
                          && payload.TryGetProperty("visual", out var value)
@@ -225,26 +246,39 @@ public sealed class AgentSession : IAsyncDisposable
             Ui.Info(visual
                 ? "  ◦ по умолчанию будет открываться визуальный десктоп"
                 : "  ◦ по умолчанию будет открываться консоль");
-            return Task.CompletedTask;
-        });
-        _hub.On<JsonElement, string?>(HubEvents.ToolAction, (payload, _) => OnServerToolAction(payload));
-        _hub.On<JsonElement, string?>(HubEvents.AgentTeam, (payload, _) => OnTeam(payload));
-        _hub.On<JsonElement, string?>(HubEvents.OnAgentStatus, (payload, _) => OnAgentStatus(payload));
+        }));
+        _hub.On<JsonElement, string?>(HubEvents.ToolAction, (payload, _) => InScope(() => OnServerToolAction(payload)));
+        _hub.On<JsonElement, string?>(HubEvents.AgentTeam, (payload, _) => InScope(() => OnTeam(payload)));
+        _hub.On<JsonElement, string?>(HubEvents.OnAgentStatus, (payload, _) => InScope(() => OnAgentStatus(payload)));
         // AGENT_CURSOR: где каждый агент действует на экране — оверлей рисует разноцветные курсоры.
-        _hub.On<JsonElement, string?>(HubEvents.AgentCursor, (payload, _) => OnAgentCursor(payload));
-        _hub.On<JsonElement, string?>(HubEvents.OnCompleted, (payload, _) =>
+        _hub.On<JsonElement, string?>(HubEvents.AgentCursor, (payload, _) => InScope(() => OnAgentCursor(payload)));
+        _hub.On<JsonElement, string?>(HubEvents.OnCompleted, (payload, _) => InScope(() =>
         {
             FeedReportTail(payload);
             _turn?.TrySetResult(null);
-        });
+        }));
         _hub.On<string, string?>(HubEvents.OnError, (message, _) => _turn?.TrySetResult(message));
         _hub.On<Guid, string?>(HubEvents.OnStopped, (_, _) => _turn?.TrySetResult("Остановлено."));
 
         _hub.Reconnected += async _ => await RegisterAsync();
     }
 
+    // DESKTOP_SESSION_STATE: обработчики событий исполняются в цикле приёма SignalR, а не в контексте
+    // хода, поэтому ambient-скоуп сеанса входит в каждый из них явно: Ui/Attachments/CursorFeed должны
+    // видеть состояние ИМЕННО этого сеанса, даже если в процессе есть демон или другой сеанс.
+    // Вложенные Task.Run наследуют ExecutionContext, поэтому запущенные внутри тела работы тоже в скоупе.
+    private Task InScope(Action body)
+    {
+        using var _ = DesktopSessionScope.Enter(_state);
+        body();
+        return Task.CompletedTask;
+    }
+
     public async Task ConnectAsync(CancellationToken ct)
     {
+        // Цикл приёма SignalR наследует ExecutionContext, поэтому входит в скоуп сеанса и сам — события,
+        // которые он обрабатывает, тоже видят состояние этого сеанса.
+        using var scope = DesktopSessionScope.Enter(_state);
         await _hub.StartAsync(ct);
         await RegisterAsync();
         if (_chatId is { } chatId)
@@ -343,6 +377,9 @@ public sealed class AgentSession : IAsyncDisposable
     /// <summary>Один ход агента. Возвращает текст ошибки или null при успехе.</summary>
     public async Task<string?> AskAsync(string prompt, CancellationToken ct)
     {
+        // Ход (и его отмена) целиком входит в скоуп своего сеанса: Ui.Busy/TeamEnd/Attachments видят
+        // состояние этого сеанса, даже если процесс обслуживает ещё и демона или параллельные тесты.
+        using var scope = DesktopSessionScope.Enter(_state);
         _turn = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         _inTurn = true;
         _turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -826,7 +863,7 @@ public sealed class AgentSession : IAsyncDisposable
         }
 
         (string Id, string Role)? agent = _callAgents.TryRemove(callId, out var a) ? a : null;
-        Ui.CurrentAgent.Value = agent;
+        Ui.CurrentAgent = agent;
         Event?.Invoke(new AgentTool(tool, "started", ShortArguments(argumentsJson), false));
 
         // WEB_DEVICE: добавлено 2026-10-18 — выбор проекта и того, кто подтверждает (консоль или сайт).
@@ -967,11 +1004,24 @@ public sealed class AgentSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        _lifetime.Cancel();
-        _device.Remote.CancelAll();
-        _turnCts?.Dispose();
-        await _hub.DisposeAsync();
-        _lifetime.Dispose();
+        try
+        {
+            _lifetime.Cancel();
+            _device.Remote.CancelAll();
+            _turnCts?.Dispose();
+            await _hub.DisposeAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Соединение могло уже умереть само (обработчики хаба это учли) — закрытие сеанса из-за
+            // этого падать не должно, а состояние всё равно очищаем.
+        }
+        finally
+        {
+            // Сеанс закрыт/отменён: вложения, курсоры и буфер ответа не должны пережить его.
+            _state.Clear();
+            _lifetime.Dispose();
+        }
     }
 }
 

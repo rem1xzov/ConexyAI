@@ -3,6 +3,8 @@ namespace ConexyAI.Desktop.Tools;
 // AGENT_CURSOR: добавлено 2026-11-19 — лента «где сейчас работает каждый агент». Сервер присылает
 // событие AgentCursor (координаты, цвет, инструмент); клиент складывает последние точки в файл,
 // который читает оверлей с разноцветными курсорами, и отдаёт их TUI/снимкам как текстовую легенду.
+// DESKTOP_SESSION_STATE: сами точки теперь принадлежат сеансу (DesktopSessionState.CursorEntries),
+// а не статическому словарю процесса — демон и интерактивный сеанс не смешивают агентов.
 /// <summary>Last known screen action of one agent on this PC.</summary>
 public sealed record AgentCursorEntry(
     string AgentId,
@@ -18,8 +20,8 @@ public sealed record AgentCursorEntry(
 
 public static class CursorFeed
 {
-    private static readonly object Sync = new();
-    private static readonly Dictionary<string, AgentCursorEntry> Entries = new(StringComparer.Ordinal);
+    private static Dictionary<string, AgentCursorEntry> Entries => DesktopSessionScope.Current.CursorEntries;
+    private static object Sync => DesktopSessionScope.Current.CursorSync;
 
     /// <summary>File the overlay sidecar polls (same folder as the bubble IPC files).</summary>
     public static string FilePath => Path.Combine(ProjectStore.ConfigDir, "cursors.txt");
@@ -78,6 +80,7 @@ public static class CursorFeed
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
             // Простой построчный формат: оверлей — отдельный powershell.exe, и ему не нужен JSON-парсер.
+            // Файл один на ПК (оверлей тоже один): в него попадают курсоры сеанса, который сейчас действует.
             var lines = Snapshot()
                 .Where(entry => entry.X is not null && entry.Y is not null)
                 .Select(entry =>

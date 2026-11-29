@@ -695,12 +695,16 @@ static async Task<int> ChatAsync(string[] args)
     if (store.ModeOf(previousChat) is var previousMode && previousMode != "coder")
         store.SetMode(chatId, previousMode);
     var firstBanner = true;
+    // DESKTOP_SESSION_STATE: /compact продолжает работу в НОВОМ чате (новом сеансе) — пересказ
+    // передаём явно, а не через общее статическое поле, как раньше.
+    string? carriedNote = null;
     while (true)
     {
-        var next = await ChatInFolderAsync(server, approver, store, local, root, chatId, firstBanner);
+        var next = await ChatInFolderAsync(server, approver, store, local, root, chatId, firstBanner, carriedNote);
+        carriedNote = null;
         if (next is null)
             return 0;
-        (root, chatId) = next.Value;
+        (root, chatId, carriedNote) = next.Value;
         firstBanner = false;
     }
 }
@@ -1060,13 +1064,13 @@ static void PrintHelp()
     }
 }
 
-// Возвращает новую пару (папка, чат), если пользователь переключился, или null для выхода.
-static async Task<(string Root, Guid ChatId)?> ChatInFolderAsync(
-    ServerClient server, ConsoleApprover approver, ChatStore store, LocalTools local, string root, Guid chatId, bool firstBanner)
+// Возвращает новую пару (папка, чат) и приписку для следующего сеанса (пересказ /compact), или null для выхода.
+static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolderAsync(
+    ServerClient server, ConsoleApprover approver, ChatStore store, LocalTools local, string root, Guid chatId, bool firstBanner,
+    string? carriedNote = null)
 {
     store.Bind(chatId, root);
     approver.ProjectRoot = root;
-    Ui.PlanMode = false;
     // WEB_DEVICE: изменено 2026-10-18 — подтверждения задач с сайта уходят на сайт, своих ходов — в консоль.
     var device = new DeviceTools(daemon: false, approver,
         line => { if (ToolCallContext.Current is not { Remote: true }) Ui.ToolCall(line); },
@@ -1077,6 +1081,14 @@ static async Task<(string Root, Guid ChatId)?> ChatInFolderAsync(
         Local = local,
         Effort = ClientConfig.LoadEffort(),
     };
+    // DESKTOP_SESSION_STATE: интерактивный сеанс целиком работает в своём скоупе — ввод, вложения,
+    // режимы, баннер и подсказки читают состояние session.State, а не общее на процесс.
+    using var sessionScope = DesktopSessionScope.Enter(session.State);
+    // Стартовые вложения (--attach и файлы, брошенные на ярлык) прикрепились до подключения — забираем их.
+    Attachments.AdoptConsolePending();
+    // Пересказ /compact относится к следующему сеансу в новом чате — переносим его сюда.
+    if (!string.IsNullOrEmpty(carriedNote))
+        session.PendingNote = carriedNote;
     try
     {
         await session.ConnectAsync(CancellationToken.None);
@@ -1087,7 +1099,7 @@ static async Task<(string Root, Guid ChatId)?> ChatInFolderAsync(
         store.Folders.Remove(chatId);
         store.Save();
         Ui.Info("Этот чат недоступен (удалён или чужой). Создаю новый.");
-        return (root, Guid.NewGuid());
+        return (root, Guid.NewGuid(), null);
     }
 
     Ui.Banner(root, server.BaseUrl.Replace("https://", string.Empty));
@@ -1186,7 +1198,7 @@ static async Task<(string Root, Guid ChatId)?> ChatInFolderAsync(
                     break;
                 case "/chats":
                     if (await PickChatAsync(server, store, root, chatId) is { } picked)
-                        return picked;
+                        return (picked.Root, picked.ChatId, null);
                     break;
                 // SHARE_TO_ADMIN: добавлено 2026-11-19 — /share: отчёт админам по текущему чату.
                 case "/share":
@@ -1263,7 +1275,7 @@ static async Task<(string Root, Guid ChatId)?> ChatInFolderAsync(
                     await SkillCommandAsync(server, root, arg);
                     break;
                 case "/rewind":
-                    await RewindCommandAsync(tools, arg);
+                    await RewindCommandAsync(session, tools, arg);
                     break;
                 case "/permissions":
                     PermissionsCommand(approver, root, arg);
@@ -1426,7 +1438,7 @@ static async Task<(string Root, Guid ChatId)?> ChatInFolderAsync(
                 }
                 case "/compact":
                     if (await CompactCommandAsync(session, arg) is { } fresh)
-                        return (root, fresh);
+                        return (root, fresh, session.PendingNote);
                     break;
                 case "/team":
                     bool wantTeam;
@@ -1544,7 +1556,7 @@ static async Task<(string Root, Guid ChatId)?> ChatInFolderAsync(
                     if (Directory.Exists(target))
                     {
                         var full = Path.GetFullPath(target);
-                        return (full, store.ChatFor(full, ChatIdFor(full)));
+                        return (full, store.ChatFor(full, ChatIdFor(full)), null);
                     }
                     Console.Error.WriteLine($"Папка не найдена: {target}");
                     break;
@@ -2238,7 +2250,7 @@ static async Task SkillCommandAsync(ServerClient server, string root, string arg
 }
 
 // /rewind [N]: откат файлов проекта к состоянию до последних ходов агента.
-static async Task RewindCommandAsync(ToolRunner tools, string arg)
+static async Task RewindCommandAsync(AgentSession session, ToolRunner tools, string arg)
 {
     var turns = tools.Checkpoints.Turns;
     if (turns.Count == 0)
@@ -2277,8 +2289,8 @@ static async Task RewindCommandAsync(ToolRunner tools, string arg)
     if (untracked.Count > 0)
         Ui.Info("  " + Ui.Muted("Слишком большие для снимка и не откачены: " + string.Join(", ", untracked.Select(Path.GetFileName))));
     // Агент помнит свои правки — предупреждаем его в следующем сообщении, иначе он будет считать их на месте.
-    AgentSession.PendingNote = "[Пользователь откатил (/rewind) все твои правки файлов из ходов: "
-                               + string.Join("; ", undone.Select(p => $"«{p}»")) + ". Файлы снова в состоянии до них — перечитай их, прежде чем снова править.]";
+    session.PendingNote = "[Пользователь откатил (/rewind) все твои правки файлов из ходов: "
+                          + string.Join("; ", undone.Select(p => $"«{p}»")) + ". Файлы снова в состоянии до них — перечитай их, прежде чем снова править.]";
 }
 
 // /permissions: постоянные разрешения команд для текущего проекта.
@@ -2342,8 +2354,8 @@ static async Task<Guid?> CompactCommandAsync(AgentSession session, string focus)
             session.PlanMode = wasPlan;
             return null;
         }
-        AgentSession.PendingNote = "[Продолжение прошлого чата. Сжатый пересказ всего, что было сделано и решено:]\n"
-                                   + session.LastAnswer.Trim() + "\n[Конец пересказа.]";
+        session.PendingNote = "[Продолжение прошлого чата. Сжатый пересказ всего, что было сделано и решено:]\n"
+                              + session.LastAnswer.Trim() + "\n[Конец пересказа.]";
         Ui.Info("  " + Ui.Green_("Чат сжат.") + " Пересказ уйдёт агенту вместе с вашим следующим сообщением. Старый чат остался в /chats.");
         return Guid.NewGuid();
     }

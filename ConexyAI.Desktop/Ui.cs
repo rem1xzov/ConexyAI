@@ -19,16 +19,34 @@ public static partial class Ui
     private static readonly object Gate = new();
     private static CancellationTokenSource? _spin;
 
+    // Ansi — свойство самого терминала (и определяется один раз в Init), а не сеанса: все сеансы
+    // процесса пишут в одну консоль, поэтому это намеренно оставлено статическим.
+
     public static bool Ansi { get; private set; }
 
-    /// <summary>Включён ли оркестр агентов (для подсказки под вводом).</summary>
-    public static bool TeamMode { get; set; }
+    // Состояние сеанса приходит из ambient-скоупа. У каждого AgentSession свой объект, поэтому
+    // демон и интерактивный сеанс в одном процессе больше не переключают режимы друг другу.
 
-    /// <summary>Агент чата (для подсказки под вводом): coder или cowork.</summary>
-    public static string AgentMode { get; set; } = "coder";
+    /// <summary>Включён ли оркестр агентов в текущем сеансе (для подсказки под вводом).</summary>
+    public static bool TeamMode
+    {
+        get => DesktopSessionScope.Current.TeamMode;
+        set => DesktopSessionScope.Current.TeamMode = value;
+    }
 
-    /// <summary>Режим плана (для подсказки под вводом).</summary>
-    public static bool PlanMode { get; set; }
+    /// <summary>Агент чата текущего сеанса (для подсказки под вводом): coder или cowork.</summary>
+    public static string AgentMode
+    {
+        get => DesktopSessionScope.Current.AgentMode;
+        set => DesktopSessionScope.Current.AgentMode = value;
+    }
+
+    /// <summary>Режим плана текущего сеанса (для подсказки под вводом).</summary>
+    public static bool PlanMode
+    {
+        get => DesktopSessionScope.Current.PlanMode;
+        set => DesktopSessionScope.Current.PlanMode = value;
+    }
 
     public static string Version =>
         typeof(Ui).Assembly.GetName().Version is { } v ? $"{v.Major}.{v.Minor}.{v.Build}" : "0";
@@ -89,8 +107,8 @@ public static partial class Ui
     public static string Muted(string text) => C(Dim, text);
     public static string Bold(string text) => Ansi ? $"\x1b[1m{text}\x1b[0m" : text;
 
-    /// <summary>Ответ агента в виде оформленного markdown.</summary>
-    public static readonly MarkdownWriter Md = new();
+    /// <summary>Ответ агента в виде оформленного markdown (буфер текущего сеанса).</summary>
+    public static MarkdownWriter Md => DesktopSessionScope.Current.Md;
 
     public static void FlushText() => Md.Flush();
 
@@ -192,8 +210,6 @@ public static partial class Ui
 
     // ── Тариф и токены (строка состояния под вводом) ───────────────────────────────────────
 
-    private static UsageInfo? _usage;
-
     /// <summary>
     /// Строка расхода для ТЕКУЩЕГО агента: у Cowork свой пул. Раньше в Cowork показывался пул Coder, и цифра
     /// «не сходилась» с сайтом.
@@ -202,7 +218,7 @@ public static partial class Ui
     {
         get
         {
-            if (_usage is not { } u)
+            if (DesktopSessionScope.Current.Usage is not { } u)
                 return string.Empty;
             var cowork = AgentMode == "cowork";
             var (used, limit, resets) = cowork ? (u.CoworkUsed, u.CoworkLimit, u.CoworkResetsAt) : (u.AgentUsed, u.AgentLimit, u.AgentResetsAt);
@@ -222,17 +238,17 @@ public static partial class Ui
     public static void SetUsage(UsageInfo? usage)
     {
         if (usage is not null)
-            _usage = usage;
+            DesktopSessionScope.Current.Usage = usage;
     }
 
     public static void PrintStatus()
     {
-        if (_status.Length == 0)
+        if (DesktopSessionScope.Current.Usage is not { } usage || _status.Length == 0)
             return;
         Console.WriteLine("  " + C(Cyan, _status));
-        var cached = AgentMode == "cowork" ? _usage!.CoworkCachedTokens : _usage!.AgentCachedTokens;
+        var cached = AgentMode == "cowork" ? usage.CoworkCachedTokens : usage.AgentCachedTokens;
         Console.WriteLine("  " + Muted("Учитывается по цене: повторно отправленный контекст берётся из кэша со скидкой"
-            + (_usage.CacheHitDiscountPercent > 0 ? $" {_usage.CacheHitDiscountPercent}%" : string.Empty)
+            + (usage.CacheHitDiscountPercent > 0 ? $" {usage.CacheHitDiscountPercent}%" : string.Empty)
             + (cached > 0 ? $" (из кэша прочитано {FormatTokens(cached)} — они почти не тратят лимит)" : string.Empty)
             + ", ответ модели дороже входа."));
     }
@@ -247,7 +263,7 @@ public static partial class Ui
     private const string LeadColor = "38;5;209";
     private const int MaxBoxLines = 6;
 
-    private sealed class AgentBox(string id, string role, string label, string color)
+    internal sealed class AgentBox(string id, string role, string label, string color)
     {
         public string Id { get; } = id;
         public string Role { get; set; } = role;
@@ -271,21 +287,46 @@ public static partial class Ui
         }
     }
 
-    private sealed class TeamState
+    internal sealed class TeamState
     {
         public AgentBox Lead { get; } = new("lead", "ведущий", "orchestrator", LeadColor);
         public List<AgentBox> Workers { get; } = [];
         public DateTime Started { get; } = DateTime.UtcNow;
     }
 
-    private static TeamState? _team;
     private static int _drawn; // сколько строк занимает нарисованная панель (0 — не нарисована)
-    private static string _project = string.Empty;
 
-    /// <summary>Субагент, чей инструмент сейчас выполняется на ПК (null — ведущий).</summary>
-    public static readonly AsyncLocal<(string Id, string Role)?> CurrentAgent = new();
+    // Панель оркестра, подпись спиннера и таймер инструмента — тоже состояние сеанса: демон/второй
+    // сеанс не должен перетирать карточки и таймеры интерактивного. _drawn остаётся общим: это факт
+    // о САМОМ терминале (сколько строк панели на экране), а консоль в процессе одна.
+    private static TeamState? Team
+    {
+        get => DesktopSessionScope.Current.Team;
+        set => DesktopSessionScope.Current.Team = value;
+    }
 
-    public static void SetProject(string root) => _project = Path.GetFileName(root.TrimEnd('\\', '/'));
+    private static string Label
+    {
+        get => DesktopSessionScope.Current.Label;
+        set => DesktopSessionScope.Current.Label = value;
+    }
+
+    private static DateTime? ToolSince
+    {
+        get => DesktopSessionScope.Current.ToolSince;
+        set => DesktopSessionScope.Current.ToolSince = value;
+    }
+
+    // ORCHESTRA: какой субагент сейчас действует, — свойство async-потока внутри состояния сеанса.
+    // Параллельные вызовы субагентов не перетирают друг друга, а два сеанса не видят чужих значений.
+    public static (string Id, string Role)? CurrentAgent
+    {
+        get => DesktopSessionScope.Current.CurrentAgent;
+        set => DesktopSessionScope.Current.CurrentAgent = value;
+    }
+
+    public static void SetProject(string root) =>
+        DesktopSessionScope.Current.Project = Path.GetFileName(root.TrimEnd('\\', '/'));
 
     private static AgentBox Worker(TeamState team, string id, string role)
     {
@@ -312,7 +353,7 @@ public static partial class Ui
         Console.WriteLine(C(Orange, "● ") + Bold($"Оркестр: ведущий + {agents.Count} субагента(ов)"));
         lock (Gate)
         {
-            var team = _team ??= new TeamState();
+            var team = Team ??= new TeamState();
             foreach (var a in agents)
             {
                 var box = Worker(team, a.Id, a.Role);
@@ -336,7 +377,7 @@ public static partial class Ui
         var finishedAll = false;
         lock (Gate)
         {
-            var team = _team ??= new TeamState();
+            var team = Team ??= new TeamState();
             var box = Worker(team, id, role);
             if (stage == "idle")
             {
@@ -359,7 +400,7 @@ public static partial class Ui
         var first = result.Output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
         lock (Gate)
         {
-            var box = Worker(_team ??= new TeamState(), id, role);
+            var box = Worker(Team ??= new TeamState(), id, role);
             var took = box.ToolSince is { } since ? Took(DateTime.UtcNow - since) : string.Empty;
             box.ToolSince = null;
             box.Push((first ?? (result.IsError ? "ошибка" : "готово")) + took, result.IsError ? "error" : "result");
@@ -374,16 +415,16 @@ public static partial class Ui
     {
         lock (Gate)
         {
-            if (_team is null)
+            if (Team is not { } team)
                 return;
-            if (Ansi && _team.Workers.Count > 0)
+            if (Ansi && team.Workers.Count > 0)
             {
                 DrawTeam(frame: 0, final: true);
                 Console.WriteLine();
             }
             _drawn = 0;
-            _team = null;
-            _label = "Думаю";
+            Team = null;
+            Label = "Думаю";
         }
     }
 
@@ -454,7 +495,7 @@ public static partial class Ui
     // Вызывается под lock(Gate). Перерисовывает панель на месте предыдущей (без мерцания).
     private static void DrawTeam(int frame, bool final = false)
     {
-        var team = _team!;
+        var team = Team!;
         var width = Width();
         var cols = width >= 72 && team.Workers.Count > 1 ? 2 : 1;
         var colWidth = cols == 2 ? (width - 1) / 2 : width;
@@ -487,9 +528,10 @@ public static partial class Ui
 
         var working = team.Workers.Count(w => w.Finished is null);
         var dot = working > 0 && !final ? C(Green, "●") : C(Dim, "●");
+        var project = DesktopSessionScope.Current.Project;
         var footer = final
-            ? $" {team.Workers.Count - working}/{team.Workers.Count} готово · {_project} · {Clock(DateTime.UtcNow - team.Started)}"
-            : $" {working}/{team.Workers.Count} работают · {_project} · {Clock(DateTime.UtcNow - team.Started)}";
+            ? $" {team.Workers.Count - working}/{team.Workers.Count} готово · {project} · {Clock(DateTime.UtcNow - team.Started)}"
+            : $" {working}/{team.Workers.Count} работают · {project} · {Clock(DateTime.UtcNow - team.Started)}";
         lines.Add(dot + Muted(footer + (final ? string.Empty : " · Ctrl+C — остановить")));
 
         var sb = new StringBuilder();
@@ -787,8 +829,6 @@ public static partial class Ui
 
     // ── Спиннер ─────────────────────────────────────────────────────────────
 
-    private static string _label = "Думаю";
-
     // PROMPT_GUARD: пока на экране рамка ввода, спиннер не рисуется вообще. После остановки агента приходили
     // запоздалые статусы, Busy() заново запускал спиннер, и его строка «Думаю…» затирала строку ввода —
     // написать что-либо было невозможно до перезапуска окна.
@@ -808,7 +848,7 @@ public static partial class Ui
         lock (Gate)
         {
             if (label is not null)
-                _label = label;
+                Label = label;
             if (_spin is not null || _confirming)
                 return;
             cts = _spin = new CancellationTokenSource();
@@ -835,12 +875,12 @@ public static partial class Ui
                     if (cts.IsCancellationRequested || _confirming || _prompting)
                         break;
                     // Пока работает команда — вместо строки спиннера живая панель агентов.
-                    if (_team is { Workers.Count: > 0 })
+                    if (Team is { Workers.Count: > 0 })
                     {
                         teamMode = true;
                         DrawTeam(i++);
                     }
-                    else if (_toolSince is { } toolSince)
+                    else if (ToolSince is { } toolSince)
                     {
                         // Идёт инструмент: первые 10 с — только точка, дальше таймер рядом с командой.
                         var running = RunningFor(toolSince);
@@ -850,7 +890,7 @@ public static partial class Ui
                     }
                     else
                     {
-                        Console.Write($"\r\x1b[2K{C(Orange, frames[i++ % frames.Length])} {C(Dim, $"{_label}… ({(int)watch.Elapsed.TotalSeconds} с · Ctrl+C — остановить)")}");
+                        Console.Write($"\r\x1b[2K{C(Orange, frames[i++ % frames.Length])} {C(Dim, $"{Label}… ({(int)watch.Elapsed.TotalSeconds} с · Ctrl+C — остановить)")}");
                     }
                 }
                 await Task.Delay(teamMode ? 250 : 120);
@@ -921,11 +961,11 @@ public static partial class Ui
     public static void ToolCall(string described)
     {
         // Инструмент субагента — в его карточку, общую ленту ведущего не засоряем.
-        if (CurrentAgent.Value is { } worker)
+        if (CurrentAgent is { } worker)
         {
             lock (Gate)
             {
-                var box = Worker(_team ??= new TeamState(), worker.Id, worker.Role);
+                var box = Worker(Team ??= new TeamState(), worker.Id, worker.Role);
                 box.Actions++;
                 box.Push(ToolLabel(described));
                 box.ToolSince = DateTime.UtcNow;
@@ -935,11 +975,11 @@ public static partial class Ui
 
         lock (Gate)
         {
-            if (_team is not null)
+            if (Team is { } lead)
             {
-                _team.Lead.Actions++;
-                _team.Lead.Push(ToolLabel(described));
-                _team.Lead.ToolSince = DateTime.UtcNow;
+                lead.Lead.Actions++;
+                lead.Lead.Push(ToolLabel(described));
+                lead.Lead.ToolSince = DateTime.UtcNow;
             }
         }
 
@@ -952,12 +992,9 @@ public static partial class Ui
 
         // Пока инструмент выполняется — строка под ним с таймером (после 10 с), иначе долгая сборка выглядит как зависание.
         lock (Gate)
-            _toolSince = DateTime.UtcNow;
+            ToolSince = DateTime.UtcNow;
         Busy();
     }
-
-    // Инструмент ведущего, который сейчас выполняется на ПК (null — ничего).
-    private static DateTime? _toolSince;
 
     /// <summary>Таймер показываем только для команд длиннее 10 с — быстрые не мелькают.</summary>
     private static string? RunningFor(DateTime? since) =>
@@ -1027,10 +1064,10 @@ public static partial class Ui
         string took;
         lock (Gate)
         {
-            took = _toolSince is { } since ? Took(DateTime.UtcNow - since) : string.Empty;
-            _toolSince = null;
-            if (_team is not null)
-                _team.Lead.ToolSince = null;
+            took = ToolSince is { } since ? Took(DateTime.UtcNow - since) : string.Empty;
+            ToolSince = null;
+            if (Team is { } team)
+                team.Lead.ToolSince = null;
         }
         var lines = result.Output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var color = result.IsError ? Red : Dim;
@@ -1068,10 +1105,10 @@ public static partial class Ui
             lock (Gate)
             {
                 _confirming = false;
-                if (_toolSince is not null)
-                    _toolSince = DateTime.UtcNow;
-                if (CurrentAgent.Value is { } asker && _team is not null)
-                    Worker(_team, asker.Id, asker.Role).ToolSince = DateTime.UtcNow;
+                if (ToolSince is not null)
+                    ToolSince = DateTime.UtcNow;
+                if (CurrentAgent is { } asker && Team is { } team)
+                    Worker(team, asker.Id, asker.Role).ToolSince = DateTime.UtcNow;
             }
         }
     }
@@ -1084,7 +1121,7 @@ public static partial class Ui
         while (Console.KeyAvailable)
             Console.ReadKey(intercept: true);
         // Команду просит субагент — пишем какой, чтобы было понятно, кому разрешаем.
-        if (CurrentAgent.Value is { } asker)
+        if (CurrentAgent is { } asker)
             title = $"{title} · {asker.Role}";
         var width = Width();
         Console.WriteLine();

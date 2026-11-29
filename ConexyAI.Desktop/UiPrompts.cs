@@ -177,7 +177,7 @@ public static partial class Ui
             FlushText();
             while (Console.KeyAvailable)
                 Console.ReadKey(intercept: true);
-            var title = CurrentAgent.Value is { } asker ? $"Вопрос агента · {asker.Role}" : "Вопрос агента";
+            var title = CurrentAgent is { } asker ? $"Вопрос агента · {asker.Role}" : "Вопрос агента";
             DrawBox(title, question, Cyan);
 
             string? answer;
@@ -204,8 +204,8 @@ public static partial class Ui
             lock (Gate)
             {
                 _confirming = false;
-                if (_toolSince is not null)
-                    _toolSince = DateTime.UtcNow;
+                if (ToolSince is not null)
+                    ToolSince = DateTime.UtcNow;
             }
         }
     }
