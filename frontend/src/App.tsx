@@ -110,7 +110,7 @@ import { DeviceTargetBar } from './components/DeviceTargetBar';
 import { WorkspaceChip, WorkspaceSection } from './components/WorkspacePicker';
 import { DeviceTurnContext, type DeviceTurnActions } from './components/DeviceTurnExtras';
 import { useDeviceStatus } from './hooks/useDeviceStatus';
-import { addWorkspace, cancelQueuedTask, runQueuedTaskInSandbox, setDesktopDefault, setDeviceFullControl, type DeviceStatus } from './api/deviceApi';
+import { addWorkspace, cancelQueuedTask, getWorkspaceAddResult, runQueuedTaskInSandbox, setDesktopDefault, setDeviceFullControl, type DeviceStatus } from './api/deviceApi';
 import {
   readDeviceProject,
   readExecutionTarget,
@@ -2088,23 +2088,17 @@ export default function App() {
   // появляется только в GET /device/status, поэтому после запроса опрашиваем статус ~60 с и, когда
   // список вырос, сразу переключаемся на новую папку и сообщаем об успехе.
   const [addingWorkspace, setAddingWorkspace] = useState(false);
-  // VISUAL_DESKTOP: клиент на ПК присылает результат диалога выбора папки (OnWorkspaceAddResult),
-  // поэтому «Добавляю…» снимается сразу и при отмене, и при ошибке, а не висит до таймаута.
+  // VISUAL_DESKTOP: результат диалога выбора папки на ПК. Пока диалог открыт — состояние «добавляю»,
+  // после выбора/отмены клиент присылает исход событием, а веб дополнительно опрашивает
+  // /device/workspace/result. Никаких таймаутов: окно выбора может быть открыто сколько угодно.
   const workspaceAddResolverRef = useRef<((payload: WorkspaceAddResultPayload) => void) | null>(null);
-  const workspaceAddTimerRef = useRef<number | null>(null);
-
-  useEffect(
-    () => () => {
-      workspaceAddResolverRef.current = null;
-      if (workspaceAddTimerRef.current) window.clearTimeout(workspaceAddTimerRef.current);
-    },
-    [],
-  );
+  const workspaceAddRunRef = useRef(0);
 
   async function handleAddWorkspace() {
-    // Действие имеет смысл только в окне визуального десктопа на вкладке агента.
     if (!visualDesktopAgent || addingWorkspace) return;
+    const run = ++workspaceAddRunRef.current;
     setAddingWorkspace(true);
+
     try {
       await addWorkspace();
     } catch (e) {
@@ -2116,27 +2110,47 @@ export default function App() {
     }
 
     showToast(t('device.workspaceDialogOpened'));
-    const result = await new Promise<WorkspaceAddResultPayload>((resolve) => {
+    const eventPromise = new Promise<WorkspaceAddResultPayload>((resolve) => {
       workspaceAddResolverRef.current = resolve;
-      // Новый клиент ответит событием; старый сервер/клиент — таймаут, чтобы состояние не зависло.
-      workspaceAddTimerRef.current = window.setTimeout(
-        () => resolve({ cancelled: false, error: '__timeout__' }),
-        10_000,
-      );
     });
-    if (workspaceAddTimerRef.current) {
-      window.clearTimeout(workspaceAddTimerRef.current);
-      workspaceAddTimerRef.current = null;
-    }
-    workspaceAddResolverRef.current = null;
-    setAddingWorkspace(false);
 
+    let result: WorkspaceAddResultPayload | null = null;
+    try {
+      while (workspaceAddRunRef.current === run) {
+        // Событие с ПК приходит мгновенно; опрос — страховка, пока диалог открыт (pending).
+        const fromEvent = await Promise.race<WorkspaceAddResultPayload | null>([
+          eventPromise,
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 700)),
+        ]);
+        if (fromEvent) {
+          result = fromEvent;
+          break;
+        }
+        const state = await getWorkspaceAddResult();
+        if (!state.pending) {
+          result = {
+            projectId: state.projectId ?? null,
+            projectName: state.projectName ?? null,
+            cancelled: Boolean(state.cancelled),
+            error: state.error ?? null,
+          };
+          break;
+        }
+      }
+    } catch {
+      result = { cancelled: false, error: '__error__' };
+    } finally {
+      workspaceAddResolverRef.current = null;
+      setAddingWorkspace(false);
+    }
+
+    if (!result) return;
     if (result.cancelled) {
       showToast(t('device.workspaceAddCancelled'));
       return;
     }
     if (result.error) {
-      showToast(result.error === '__timeout__' ? t('device.workspaceAddFailed') : result.error);
+      showToast(result.error === '__error__' ? t('device.workspaceAddFailed') : result.error);
       return;
     }
 

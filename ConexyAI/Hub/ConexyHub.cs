@@ -25,6 +25,8 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
     // WEB_DEVICE: добавлено 2026-10-18
     private readonly ConexyAI.Service.Device.IDeviceTaskQueue _deviceQueue;
     private readonly ConexyAI.Service.Device.IDeviceRemoteInteractionService _deviceRemote;
+    // VISUAL_DESKTOP: исход диалога добавления рабочей области (опрос из веб-окна).
+    private readonly ConexyAI.Service.Device.IDeviceWorkspaceResults _workspaceResults;
     // PHONE_AGENT: добавлено 2026-10-29
     private readonly ConexyAI.Service.Phone.IPhoneToolBridge _phones;
     private readonly ConexyAI.Service.Phone.IPhoneApprovalService _phoneApprovals;
@@ -41,6 +43,7 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
         ConexyAI.Service.Device.IDeviceToolBridge devices,
         ConexyAI.Service.Device.IDeviceTaskQueue deviceQueue,
         ConexyAI.Service.Device.IDeviceRemoteInteractionService deviceRemote,
+        ConexyAI.Service.Device.IDeviceWorkspaceResults workspaceResults,
         ConexyAI.Service.Phone.IPhoneToolBridge phones,
         ConexyAI.Service.Phone.IPhoneApprovalService phoneApprovals)
     {
@@ -49,6 +52,7 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
         _devices = devices;
         _deviceQueue = deviceQueue;
         _deviceRemote = deviceRemote;
+        _workspaceResults = workspaceResults;
         _terminalService = terminalService;
         _cancellations = cancellations;
         _pendingActions = pendingActions;
@@ -271,9 +275,14 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
     // добавлено, отменено в диалоге или ошибка. Веб-окно получает событие и сразу снимает
     // состояние «Добавляю…», не дожидаясь таймаута.
     /// <summary>Результат добавления рабочей области: проект, отмена или ошибка.</summary>
-    public Task WorkspaceAddResult(string? projectId, string? projectName, bool cancelled, string? error) =>
-        Clients.User(CallerId().ToString()).SendAsync(
+    public Task WorkspaceAddResult(string? projectId, string? projectName, bool cancelled, string? error)
+    {
+        var userId = CallerId();
+        // Сохраняем исход для HTTP-опроса: он работает, даже если broadcast до веб-соединения не дошёл.
+        _workspaceResults.Report(userId, projectId, projectName, cancelled, error);
+        return Clients.User(userId.ToString()).SendAsync(
             "OnWorkspaceAddResult", new { projectId, projectName, cancelled, error }, Context.ConnectionAborted);
+    }
 
     // ---- WEB_DEVICE: добавлено 2026-10-18 — запуск из веба «на моём ПК» ----
 

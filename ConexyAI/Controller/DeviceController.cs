@@ -32,6 +32,8 @@ public class DeviceController : ControllerBase
     private readonly IDeviceToolBridge _bridge;
     private readonly Microsoft.Extensions.Options.IOptions<ConexyAI.Configuration.AgentProxyOptions> _proxy;
     private readonly IDeviceTaskQueue _deviceQueue;
+    // VISUAL_DESKTOP: исход диалога добавления рабочей области из веб-окна.
+    private readonly IDeviceWorkspaceResults _workspaceResults;
 
     // Кэш номеров последних релизов: GitHub API не дёргаем на каждый запрос.
     private static readonly SemaphoreSlim VersionLock = new(1, 1);
@@ -63,11 +65,13 @@ public class DeviceController : ControllerBase
         IHttpClientFactory httpFactory,
         IDeviceToolBridge bridge,
         IDeviceTaskQueue deviceQueue,
+        IDeviceWorkspaceResults workspaceResults,
         Microsoft.Extensions.Options.IOptions<ConexyAI.Configuration.AgentProxyOptions> proxy)
     {
         _proxy = proxy;
         _bridge = bridge;
         _deviceQueue = deviceQueue;
+        _workspaceResults = workspaceResults;
         _httpFactory = httpFactory;
         _keys = keys;
         _integrations = integrations;
@@ -305,6 +309,26 @@ public class DeviceController : ControllerBase
         return Ok(new { ok = true });
     }
 
+    // VISUAL_DESKTOP: опрос исхода диалога добавления рабочей области. Пока диалог на ПК открыт —
+    // pending=true (сколько угодно долго, без таймаутов); после выбора/отмены — готовый исход.
+    /// <summary>Исход последнего запроса «Добавить рабочую область».</summary>
+    [HttpGet("workspace/result")]
+    [Authorize]
+    public IActionResult WorkspaceResult()
+    {
+        var outcome = _workspaceResults.Get(User.GetUserId());
+        if (outcome is null)
+            return Ok(new { pending = true });
+
+        return Ok(new
+        {
+            pending = false,
+            projectId = outcome.ProjectId,
+            projectName = outcome.ProjectName,
+            cancelled = outcome.Cancelled,
+            error = outcome.Error,
+        });
+    }
     /// <summary>Задаёт, что клиент на ПК открывает при обычном запуске: окно или консоль.</summary>
     [HttpPost("desktop-default")]
     [Authorize]
@@ -326,6 +350,8 @@ public class DeviceController : ControllerBase
         if (!_bridge.IsOnline(userId))
             return NotFound(new { error = "DESKTOP_OFFLINE", message = "ConexyAI Desktop сейчас не подключён к серверу." });
 
+        // Новый запрос — прошлый исход больше не актуален; опрос должен ждать именно этот диалог.
+        _workspaceResults.Clear(userId);
         await _bridge.SendEventAsync(userId, "AddWorkspace", new { }, ct);
         return Ok(new { ok = true });
     }

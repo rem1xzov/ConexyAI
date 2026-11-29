@@ -117,6 +117,20 @@ export async function getDeviceStatus(): Promise<DeviceStatus> {
 /** Runs a task that is waiting for the PC in the server sandbox instead. */
 // VISUAL_DESKTOP: переключение режима доступа из композера окна («Запись в рабочей области» / «Полный доступ»).
 // Сервер передаёт событие клиенту на ПК; клиент сохраняет настройку и перерегистрируется.
+// VISUAL_DESKTOP: исход диалога «Добавить рабочую область» на ПК для опроса из веб-окна.
+export interface WorkspaceAddResultState {
+  pending: boolean;
+  projectId?: string | null;
+  projectName?: string | null;
+  cancelled?: boolean;
+  error?: string | null;
+}
+
+/** Пока диалог выбора папки открыт — pending=true; после выбора/отмены приходит исход. */
+export async function getWorkspaceAddResult(): Promise<WorkspaceAddResultState> {
+  const { data } = await http.get<WorkspaceAddResultState>('/device/workspace/result');
+  return data;
+}
 // VISUAL_DESKTOP: выбор режима запуска клиента по умолчанию из окна (окно или консоль).
 export async function setDesktopDefault(visual: boolean): Promise<void> {
   await http.post('/device/desktop-default', { visual });

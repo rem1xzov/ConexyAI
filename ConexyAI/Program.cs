@@ -255,6 +255,8 @@ builder.Services.AddSingleton<ConexyAI.Service.Device.IDeviceToolBridge, ConexyA
 // WEB_DEVICE: добавлено 2026-10-18 — очередь задач до подключения ПК и подтверждения/вопросы устройства через веб.
 builder.Services.AddSingleton<ConexyAI.Service.Device.IDeviceTaskQueue, ConexyAI.Service.Device.DeviceTaskQueue>();
 builder.Services.AddSingleton<ConexyAI.Service.Device.IDeviceRemoteInteractionService, ConexyAI.Service.Device.DeviceRemoteInteractionService>();
+// VISUAL_DESKTOP: исход диалога добавления рабочей области с ПК (опрос из веб-окна без таймаутов).
+builder.Services.AddSingleton<ConexyAI.Service.Device.IDeviceWorkspaceResults, ConexyAI.Service.Device.DeviceWorkspaceResults>();
 // PHONE_AGENT: добавлено 2026-10-29 — агент телефона: мост к приложению, подтверждения, push (FCM; без конфига — no-op).
 builder.Services.Configure<ConexyAI.Configuration.PushOptions>(builder.Configuration.GetSection(ConexyAI.Configuration.PushOptions.SectionName));
 builder.Services.AddHttpClient(ConexyAI.Service.Push.FcmPushService.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(20));
