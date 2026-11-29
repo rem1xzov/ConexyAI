@@ -179,8 +179,11 @@ export interface SignalrCallbacks {
   onWorkspaceAddResult?: (payload: WorkspaceAddResultPayload) => void;
 }
 
-// VISUAL_DESKTOP: клиент на ПК закрыл диалог выбора папки — веб снимает «Добавляю…».
+// VISUAL_DESKTOP: клиент на ПК закрыл диалог выбора папки — веб снимает «Добавляю…» для этого запроса.
+// WORKSPACE_ADD_REQUEST: requestId связывает событие с конкретным POST /device/workspace; события
+// других вкладок/прошлых кликов с другим id игнорируются.
 export interface WorkspaceAddResultPayload {
+  requestId: string;
   projectId?: string | null;
   projectName?: string | null;
   cancelled: boolean;

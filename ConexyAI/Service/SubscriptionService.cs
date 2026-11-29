@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using System.Threading;
 using ConexyAI.Configuration;
 using ConexyAI.Contract;
 using ConexyAI.Entity;
@@ -40,34 +38,22 @@ public class SubscriptionService : ISubscriptionService
     // DAILY_CAP: отдельный код причины, чтобы UI объяснил «дневной потолок», а не «купи тариф».
     private const string AgentDailyLimit = "agent_daily";
 
+    // LIMIT_ATOMIC: сколько раз пересчитывать сплит «тариф/докупа», если параллельный ход успел
+    // изменить счётчик между чтением и атомарной записью. Практически хватает 1–2 повторов.
+    private const int ChargeRetries = 64;
+
     private readonly IUsageRepository _repository;
     // ADMIN_UNLIMITED: добавлено 2026-09-19
     private readonly IUserRepository _userRepository;
     private readonly IOptions<SubscriptionLimitsOptions> _options;
 
-    // LIMIT_RACE: счётчик лимитов — это read-modify-write по строке UserUsageCounter. Воркер запускает
-    // ходы ПАРАЛЛЕЛЬНО (ConexyBackgroundWorker: SemaphoreSlim + Task.Run), поэтому два одновременных
-    // хода ОДНОГО пользователя читали одну и ту же строку и затирали апдейт друг друга: счётчик Pro
-    // «переливался» за лимит (20 → 40), а токены агента недосчитывались и казались бесконечными.
-    // Бэкенд — один процесс, поэтому достаточно сериализовать изменения счётчика по пользователю.
-    private static readonly ConcurrentDictionary<Guid, SemaphoreSlim> _userLocks = new();
-
-    private sealed class Releaser(SemaphoreSlim gate) : IDisposable
-    {
-        private int _released;
-
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _released, 1) == 0) gate.Release();
-        }
-    }
-
-    private static async Task<IDisposable> LockUserAsync(Guid userId, CancellationToken ct)
-    {
-        var gate = _userLocks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct);
-        return new Releaser(gate);
-    }
+    // LIMIT_ATOMIC: изменено 2026-11-29 — процессный лок вокруг счётчика убран. Воркер запускает
+    // ходы ПАРАЛЛЕЛЬНО (ConexyBackgroundWorker: SemaphoreSlim + Task.Run), а воркеров/реплик может
+    // быть несколько, поэтому «сериализация в одном процессе» не спасала: два одновременных хода
+    // одного пользователя читали одну строку UserUsageCounter и затирали апдейт друг друга.
+    // Теперь каждая мутация — атомарная UPDATE с условием в WHERE (см. UsageRepository):
+    // инкремент запросов не переливается за лимит, токены не теряются, окна сбрасываются в той же
+    // инструкции. Статический словарь семафоров (не чистился и не работал между репликами) удалён.
 
     public SubscriptionService(IUsageRepository repository, IUserRepository userRepository, IOptions<SubscriptionLimitsOptions> options)
     {
@@ -118,8 +104,9 @@ public class SubscriptionService : ISubscriptionService
     // LIMIT_RESET: добавлено 2026-10-07 — сброс всех лимитов за текущий период.
     public async Task<SubscriptionUsageDto> ResetLimitsAsync(Guid userId, CancellationToken ct = default)
     {
-        // LIMIT_RACE: сериализуем с записями расхода, чтобы сброс и параллельный ход не гоняли одну строку.
-        using var gate = await LockUserAsync(userId, ct);
+        // LIMIT_ATOMIC: сброс — одна атомарная UPDATE, которая обнуляет все пулы строки разом,
+        // поэтому сериализовать его с начислениями процессным локом больше не нужно: начисление,
+        // пришедшее до сброса, сбрасывается вместе со старым расходом, а после — остаётся в новом окне.
         var user = await _userRepository.GetByIdAsync(userId, ct);
         if (user is null)
             throw new AuthException("user_not_found", "Пользователь не найден.", 404);
@@ -134,21 +121,12 @@ public class SubscriptionService : ISubscriptionService
             throw new AuthException("reset_unavailable", "Сброс лимитов недоступен.", 409);
 
         var limits = GetTierLimits(counter.Tier);
-        counter.FlashRequestsUsed = 0;
-        counter.ProRequestsUsed = 0;
-        counter.CoworkRequestsUsed = 0;
-        counter.AgentTokensUsed = 0;
-        counter.AgentTokensToday = 0;
-        counter.CoworkTokensUsed = 0;
-        counter.FlashWindowResetAt = now.AddDays(limits.FlashWindowDays);
-        counter.ProWindowResetAt = now.AddDays(limits.ProWindowDays);
-        counter.AgentWindowResetAt = now.AddDays(limits.AgentWindowDays);
-        counter.AgentDailyResetAt = now.AddDays(1);
-        counter.CoworkWindowResetAt = now.AddDays(limits.CoworkWindowDays);
-        // Показные счётчики кэша — тоже часть «расхода за период».
-        counter.CoderCachedTokens = 0;
-        counter.CoworkCachedTokens = 0;
-        await _repository.UpsertAsync(counter, ct);
+        await _repository.ResetAllCountersAsync(userId, now,
+            now.AddDays(limits.FlashWindowDays),
+            now.AddDays(limits.ProWindowDays),
+            now.AddDays(limits.AgentWindowDays),
+            now.AddDays(1),
+            now.AddDays(limits.CoworkWindowDays), ct);
 
         // Купленный сброс — одноразовый: гасим и запоминаем время. У админа флага оплаты нет —
         // запоминаем только время, чтобы следующий сброс был доступен через месяц.
@@ -230,25 +208,59 @@ public class SubscriptionService : ISubscriptionService
 
     public async Task RecordRequestAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default)
     {
-        // LIMIT_RACE: изменения счётчика сериализуем по пользователю, иначе параллельные ходы теряют апдейты.
-        using var gate = await LockUserAsync(userId, ct);
+        // LIMIT_ATOMIC: инкремент уходит одной атомарной UPDATE вместе с ленивым поворотом окна, а
+        // лимит проверяется в её WHERE (UsageRepository.TryChargeRequestAsync). Процессный лок больше
+        // не нужен: параллельные ходы одного пользователя и другие реплики бэкенда не теряют и не
+        // «переливают» счётчик за лимит. Отказ по лимиту здесь молчаливый — решение 429/limit-name
+        // по-прежнему принимает CheckBeforeRunAsync (её форма и коды не изменились).
         // ADMIN_UNLIMITED: изменено 2026-10-01 — расход админа теперь учитывается (для кружка),
         // но ни на что не влияет: CheckBeforeRunAsync для админа всегда разрешает запуск.
         var user = await _userRepository.GetByIdAsync(userId, ct);
         var counter = await GetOrCreateAsync(userId, user, ct);
-        if (modelType == ConexyModelType.ConexyV1Pro)
-            counter.ProRequestsUsed++;
-        else if (modelType == ConexyModelType.ConexyV1Flash)
-            counter.FlashRequestsUsed++;
-        else if (modelType == ConexyModelType.ConexyCowork)
-            counter.CoworkRequestsUsed++;
-        await _repository.UpsertAsync(counter, ct);
+
+        var now = DateTime.UtcNow;
+        var limits = GetTierLimits(counter.Tier);
+        // ADMIN_UNLIMITED: 0 = «лимита нет», так админ пишет расход, но никогда не упирается в него.
+        var unlimited = user?.IsAdmin == true;
+
+        UsageRequestPool pool;
+        int limit;
+        DateTime newWindowResetAt;
+        switch (modelType)
+        {
+            case ConexyModelType.ConexyV1Pro:
+                pool = UsageRequestPool.Pro;
+                limit = unlimited ? 0 : limits.ProRequestsPerWindow;
+                newWindowResetAt = now.AddDays(limits.ProWindowDays);
+                break;
+
+            case ConexyModelType.ConexyV1Flash:
+                pool = UsageRequestPool.Flash;
+                limit = unlimited ? 0 : limits.FlashRequestsPerWindow;
+                newWindowResetAt = now.AddDays(limits.FlashWindowDays);
+                break;
+
+            case ConexyModelType.ConexyCowork:
+                pool = UsageRequestPool.Cowork;
+                // COWORK_REQUESTS: лимит запросов действует только когда он задан и режим идёт по
+                // тарифу. Legacy-путь (купленные токены при CoworkEnabled=false) лимита запросов не
+                // имеет — счётчик там только для показа, поэтому инкремент без guard'а, как раньше.
+                limit = unlimited || !limits.CoworkEnabled ? 0 : limits.CoworkRequestsPerWindow;
+                newWindowResetAt = now.AddDays(limits.CoworkWindowDays);
+                break;
+
+            default:
+                // Coder и прочие агентские модели считаются токенами (RecordAgentTokensAsync), не
+                // запросами. Строку счётчика всё равно надо было создать/освежить — это уже сделал
+                // GetOrCreateAsync выше; отдельной записи, как у старого UpsertAsync, не требуется.
+                return;
+        }
+
+        await _repository.TryChargeRequestAsync(userId, pool, limit, now, newWindowResetAt, ct);
     }
 
     public async Task<long> RecordAgentTokensAsync(Guid userId, ConexyModelType modelType, LlmTokenUsage usage, CancellationToken ct = default)
     {
-        // LIMIT_RACE: то же — параллельные прогоны (в т.ч. помощники оркестра) не должны терять расход.
-        using var gate = await LockUserAsync(userId, ct);
         // PRICED_BILLING: в бюджет идёт взвешенная сумма, а не сырой total_tokens: у DeepSeek кэш-хит
         // стоит ~2% от обычного входа, а выход ~4× — без веса пользователь платил бы за кэшированное
         // как за новое (85% его «расхода» — именно кэш-хиты).
@@ -263,32 +275,58 @@ public class SubscriptionService : ISubscriptionService
         // достигал бюджета Ultra (5.5M): «использовано» навсегда застревало. Админу пишем расход целиком,
         // без потолка: его лимиты всё равно не проверяются (CheckBeforeRunAsync).
         var unlimited = user?.IsAdmin == true;
+        var pool = modelType == ConexyModelType.ConexyCowork ? UsageTokenPool.Cowork : UsageTokenPool.Agent;
 
-        // TOKEN_TOPUP: billed сначала закрывает бюджет тарифа (окно), а его перелив — купленные токены
-        // (бессрочные). Так купленное действительно расходуется один раз, а не возобновляется каждую неделю.
-        // COWORK_BUDGET: Cowork платит из своего пула, Coder — из агентского.
-        if (modelType == ConexyModelType.ConexyCowork)
+        // LIMIT_ATOMIC: сплит «тариф/докупа» считается по снапшоту счётчика, но запись — одна атомарная
+        // UPDATE с оптимистичной проверкой снапшота в WHERE. Параллельный ход, успевший записать
+        // расход, делает UPDATE no-op (0 строк) — перечитываем счётчик и пересчитываем сплит. Поэтому
+        // бюджет не переполняется, купленное не тратится дважды и расход не теряется; процессный
+        // лок (не работавший между репликами) для этого больше не нужен.
+        for (var attempt = 0; ; attempt++)
         {
-            // COWORK_REQUESTS: лимит теперь по запросам, поэтому токены Cowork считаем только
-            // для показа (кэш и сырой расход) — на доступ они больше не влияют.
-            var (toTier, toTopUp) = unlimited ? (billed, 0L) : Split(billed, limits.CoworkTokenBudget, counter.CoworkTokensUsed,
-                user?.CoworkTokenTopUp ?? 0L, counter.CoworkTopUpUsed);
-            counter.CoworkTokensUsed += toTier;
-            counter.CoworkTopUpUsed += toTopUp;
-            counter.CoworkCachedTokens += usage.CachedInput;
-        }
-        else
-        {
-            var (toTier, toTopUp) = unlimited ? (billed, 0L) : Split(billed, limits.AgentTokenBudget, counter.AgentTokensUsed,
-                user?.CoderTokenTopUp ?? 0L, counter.CoderTopUpUsed);
-            counter.AgentTokensUsed += toTier;
-            counter.CoderTopUpUsed += toTopUp;
-            counter.CoderCachedTokens += usage.CachedInput;
-            // DAILY_CAP: дневной потолок считает только расход по тарифу — купленные токены его не держат.
-            counter.AgentTokensToday += toTier;
+            // TOKEN_TOPUP: billed сначала закрывает бюджет тарифа (окно), а его перелив — купленные
+            // токены (бессрочные). Так купленное действительно расходуется один раз, а не
+            // возобновляется каждую неделю.
+            long toTier;
+            long toTopUp;
+            if (pool == UsageTokenPool.Cowork)
+            {
+                // COWORK_REQUESTS: лимит теперь по запросам, поэтому токены Cowork считаем только
+                // для показа (кэш и сырой расход) — на доступ они больше не влияют.
+                if (unlimited)
+                {
+                    toTier = billed;
+                    toTopUp = 0L;
+                }
+                else
+                {
+                    (toTier, toTopUp) = Split(billed, limits.CoworkTokenBudget, counter.CoworkTokensUsed,
+                        user?.CoworkTokenTopUp ?? 0L, counter.CoworkTopUpUsed);
+                }
+            }
+            else
+            {
+                if (unlimited)
+                {
+                    toTier = billed;
+                    toTopUp = 0L;
+                }
+                else
+                {
+                    (toTier, toTopUp) = Split(billed, limits.AgentTokenBudget, counter.AgentTokensUsed,
+                        user?.CoderTokenTopUp ?? 0L, counter.CoderTopUpUsed);
+                }
+            }
+
+            if (await _repository.TryChargeTokenPoolAsync(userId, pool, counter, toTier, toTopUp, usage.CachedInput, DateTime.UtcNow, ct))
+                break;
+
+            if (attempt >= ChargeRetries)
+                throw new InvalidOperationException("usage counter did not settle under concurrent charges");
+
+            counter = await GetOrCreateAsync(userId, user, ct);
         }
 
-        await _repository.UpsertAsync(counter, ct);
         // Токен-брейкеру отдаём ПОЛНую взвешенную сумму: он сторожит перерасход внутри прогона
         // и должен видеть реальный расход даже когда обе части лимита уже закрыты.
         return billed;
@@ -335,21 +373,15 @@ public class SubscriptionService : ISubscriptionService
         var tier = EffectiveTier(user, now);
 
         var counter = await _repository.GetAsync(userId, ct);
-        var limits = GetTierLimits(tier);
 
-        if (counter is null)
-        {
-            counter = NewCounter(userId, tier, now);
-            await _repository.UpsertAsync(counter, ct);
-            return counter;
-        }
-
-        var changed = false;
-
-        if (counter.Tier != tier)
+        if (counter is not null && counter.Tier != tier)
         {
             // Смена тарифа: счётчики обнуляем и окна открываем заново — лимиты нового тарифа должны
-            // быть доступны сразу, а не после остатка чужого периода.
+            // быть доступны сразу, а не после остатка чужого периода. Событие редкое и приходит из
+            // оплаты/истечения подписки; для начислений это не горячий путь, поэтому здесь остаётся
+            // запись всей строки (атомарные начисления уже могли её опередить — их расход сбрасывается
+            // вместе с расходом старого тарифа, как и раньше).
+            var limits = GetTierLimits(tier);
             counter.Tier = tier;
             counter.FlashRequestsUsed = 0;
             counter.ProRequestsUsed = 0;
@@ -369,48 +401,42 @@ public class SubscriptionService : ISubscriptionService
             return counter;
         }
 
-        // Lazy window resets — only persist when something actually changed.
-        if (now >= counter.FlashWindowResetAt)
+        if (counter is null)
         {
-            counter.FlashRequestsUsed = 0;
-            counter.FlashWindowResetAt = now.AddDays(limits.FlashWindowDays);
-            changed = true;
-        }
-        if (now >= counter.ProWindowResetAt)
-        {
-            counter.ProRequestsUsed = 0;
-            counter.ProWindowResetAt = now.AddDays(limits.ProWindowDays);
-            changed = true;
-        }
-        if (now >= counter.AgentWindowResetAt)
-        {
-            counter.AgentTokensUsed = 0;
-            counter.CoderCachedTokens = 0;
-            counter.AgentWindowResetAt = now.AddDays(limits.AgentWindowDays);
-            changed = true;
-        }
-        // DAILY_CAP: суточное окно тикает независимо от недельного — оно короткое.
-        if (now >= counter.AgentDailyResetAt)
-        {
-            counter.AgentTokensToday = 0;
-            counter.AgentDailyResetAt = now.AddDays(1);
-            changed = true;
-        }
-        // COWORK_REQUESTS: своё окно у Cowork.
-        if (now >= counter.CoworkWindowResetAt)
-        {
-            counter.CoworkRequestsUsed = 0;
-            counter.CoworkTokensUsed = 0;
-            counter.CoworkCachedTokens = 0;
-            counter.CoworkWindowResetAt = now.AddDays(limits.CoworkWindowDays);
-            changed = true;
+            var created = NewCounter(userId, tier, now);
+            // LIMIT_ATOMIC: вставка без UPDATE-фолбэка. Если строку успела создать другая реплика,
+            // возвращаем её (с уже возможным начислением), а не затираем своей нулевой копией.
+            counter = await _repository.TryCreateAsync(created, ct)
+                ? created
+                : await _repository.GetAsync(userId, ct) ?? created;
+            return counter;
         }
 
-        if (changed)
-            await _repository.UpsertAsync(counter, ct);
+        // Lazy window resets — только когда что-то реально истекло. Сброс атомарный (guard по метке
+        // самого окна), после него перечитываем строку: параллельный ход мог успеть начислить
+        // расход в новое окно, и отдавать вызывающему устаревший снапшот нельзя.
+        if (AnyWindowExpired(counter, now))
+        {
+            var limits = GetTierLimits(counter.Tier);
+            await _repository.ResetExpiredWindowsAsync(userId, now,
+                now.AddDays(limits.FlashWindowDays),
+                now.AddDays(limits.ProWindowDays),
+                now.AddDays(limits.AgentWindowDays),
+                now.AddDays(1),
+                now.AddDays(limits.CoworkWindowDays), ct);
+            counter = await _repository.GetAsync(userId, ct) ?? counter;
+        }
 
         return counter;
     }
+
+    /// <summary>Есть ли хотя бы одно окно, метка сброса которого уже прошла.</summary>
+    private static bool AnyWindowExpired(UserUsageCounterEntity counter, DateTime now) =>
+        now >= counter.FlashWindowResetAt
+        || now >= counter.ProWindowResetAt
+        || now >= counter.AgentWindowResetAt
+        || now >= counter.AgentDailyResetAt
+        || now >= counter.CoworkWindowResetAt;
 
     private UserUsageCounterEntity NewCounter(Guid userId, SubscriptionTier tier, DateTime now)
     {

@@ -6,12 +6,12 @@ namespace ConexyAI.Service.Device;
 // открыт сколько угодно долго, поэтому веб не угадывает по таймауту, а опрашивает это состояние:
 // пока диалог открыт — Pending, после выбора/отмены — готовый исход (проект/отмена/ошибка).
 //
-// WORKSPACE_ADD_DISCONNECT: добавлено 2026-11-29 — «ожидание» теперь явное состояние запроса, а не
-// просто отсутствие результата. Раньше, если клиент на ПК умирал или терял соединение с открытым
-// диалогом, исхода не приходило никогда: GET /api/device/workspace/result вечно отвечал pending, а
-// окно навсегда оставалось в состоянии «Добавляю…» и не давало повторить. Теперь OnDisconnectedAsync
-// хаба завершает незавершённый запрос ошибкой «связь с ПК потеряна» (FailPending), и опрос сразу
-// получает готовый исход. Исход, пришедший раньше отключения, не перетирается.
+// WORKSPACE_ADD_REQUEST: изменено 2026-11-29 — запрос стал адресным. Раньше на пользователя хранился
+// один «последний» исход: две вкладки или повторный клик перетирали друг друга, POST не возвращал id,
+// поэтому веб гонял setTimeout против события, а при потере события мог прочитать чужой/старый исход.
+// Теперь у каждого запроса свой Guid: POST возвращает его браузеру, событие на ПК несёт его же, а
+// Report/Get работают только с ним. «Ожидание» — явное состояние конкретного запроса, поэтому разрыв
+// связи с ПК может завершить именно его (FailPending), и поздний ответ уже не перетирает исход.
 public sealed record WorkspaceAddOutcome(
     bool Pending,
     string? ProjectId,
@@ -23,29 +23,29 @@ public sealed record WorkspaceAddOutcome(
 public interface IDeviceWorkspaceResults
 {
     /// <summary>
-    /// Начинает новый запрос: прошлый исход забывается, опрос снова видит «ожидание». Возвращает
-    /// идентификатор запроса — по нему отключение ПК завершает именно текущий запрос.
+    /// Создаёт новый запрос и возвращает его уникальный id. Прошлые запросы не трогает: у каждой
+    /// вкладки/повторного клика свой id, поэтому их исходы не смешиваются.
     /// </summary>
-    long Begin(Guid userId);
+    Guid Begin(Guid userId);
 
     /// <summary>
-    /// Клиент на ПК закрыл диалог и сообщил исход. Если запрос уже был завершён ошибкой отключения
-    /// (<see cref="FailPending"/>), успешный исход всё равно принимается: он мог прийти раньше, чем
-    /// сервер обработал разрыв, и не должен теряться.
+    /// Клиент на ПК закрыл диалог и сообщил исход. Принимается только для ещё ждущего запроса этого
+    /// пользователя: поздний/повторный ответ (после разрыва или уже принятого исхода) возвращает false
+    /// и ничего не меняет.
     /// </summary>
-    void Report(Guid userId, string? projectId, string? projectName, bool cancelled, string? error);
+    bool Report(Guid userId, Guid requestId, string? projectId, string? projectName, bool cancelled, string? error);
 
     /// <summary>
-    /// ПК отключился: если запрос ещё ждёт исхода — завершает его ошибкой и возвращает true.
-    /// Завершённый запрос (успех/отмена/ошибка) не трогает: исход, пришедший раньше, важнее.
+    /// ПК отключился: завершает ошибкой ВСЕ ещё ждущие запросы пользователя (несколько вкладок) и
+    /// возвращает их id, чтобы хаб разослал исход по каждому. Завершённые запросы не трогает.
     /// </summary>
-    bool FailPending(Guid userId, string error);
+    IReadOnlyList<Guid> FailPending(Guid userId, string error);
 
-    /// <summary>Последний исход (null — запрос ещё ждёт исхода, не было запроса или исход истёк).</summary>
-    WorkspaceAddOutcome? Get(Guid userId);
-
-    /// <summary>Сбрасывает прошлый исход и ожидание (совместимость со старым вызовом).</summary>
-    void Clear(Guid userId);
+    /// <summary>
+    /// Состояние конкретного запроса: Pending=true — ещё ждёт, Pending=false — готовый исход;
+    /// null — чужой, неизвестный или уже истёкший id.
+    /// </summary>
+    WorkspaceAddOutcome? Get(Guid userId, Guid requestId);
 }
 
 public sealed class DeviceWorkspaceResults : IDeviceWorkspaceResults
@@ -55,101 +55,171 @@ public sealed class DeviceWorkspaceResults : IDeviceWorkspaceResults
     public const string DisconnectedError =
         "Связь с ПК потеряна: диалог выбора папки закрылся. Проверь клиент Conexy на ПК (он мог перезапуститься или потерять интернет) и попробуй снова.";
 
-    // Исход живёт недолго: веб забирает его сразу после закрытия диалога. Ожидание под TTL не
-    // попадает — диалог может быть открыт сколько угодно, а завершает его либо ПК, либо разрыв.
-    private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(10);
+    // Исход живёт недолго: веб забирает его сразу после закрытия диалога и только по своему requestId.
+    // Ожидание под TTL не попадает — диалог может быть открыт сколько угодно, а завершает его либо ПК,
+    // либо разрыв соединения.
+    public static readonly TimeSpan Ttl = TimeSpan.FromMinutes(10);
 
-    private sealed class State
+    private sealed class Request
     {
+        public Request(Guid userId) => UserId = userId;
+
+        // Поля ниже меняются только под Sync: так Report и FailPending соревнуются честно — побеждает
+        // первый, а второй видит уже завершённый запрос и ничего не перетирает.
         public readonly object Sync = new();
-        public long Request;
+        public Guid UserId { get; }
         public bool Pending;
         public WorkspaceAddOutcome? Outcome;
+        public DateTime StartedAtUtc;
     }
 
-    private readonly ConcurrentDictionary<Guid, State> _states = new();
-
-    public long Begin(Guid userId)
+    // Ожидания по пользователю нужны для FailPending: при разрыве активного подключения гасим все
+    // незавершённые запросы (у пользователя может быть открыто несколько вкладок). Набор не удаляется
+    // при опустошении намеренно: Begin мог получить ссылку на него и добавить запрос уже после проверки
+    // «пусто», и такой запрос выпал бы из учёта, оставшись вечно ожидающим.
+    private sealed class UserPending
     {
-        var state = _states.GetOrAdd(userId, _ => new State());
-        lock (state.Sync)
-        {
-            state.Request++;
-            state.Pending = true;
-            state.Outcome = null;
-            return state.Request;
-        }
+        public readonly object Sync = new();
+        public readonly HashSet<Guid> Requests = new();
     }
 
-    public void Report(Guid userId, string? projectId, string? projectName, bool cancelled, string? error)
+    private readonly ConcurrentDictionary<Guid, Request> _requests = new();
+    private readonly ConcurrentDictionary<Guid, UserPending> _pendingByUser = new();
+    private readonly TimeProvider _time;
+
+    public DeviceWorkspaceResults(TimeProvider time) => _time = time;
+
+    private DateTime UtcNow => _time.GetUtcNow().UtcDateTime;
+
+    public Guid Begin(Guid userId)
     {
-        var state = _states.GetOrAdd(userId, _ => new State());
-        lock (state.Sync)
-        {
-            state.Pending = false;
-            state.Outcome = new WorkspaceAddOutcome(false, projectId, projectName, cancelled, error, DateTime.UtcNow);
-        }
+        var requestId = Guid.NewGuid();
+        _requests[requestId] = new Request(userId) { Pending = true, StartedAtUtc = UtcNow };
+        var pending = _pendingByUser.GetOrAdd(userId, static _ => new UserPending());
+        lock (pending.Sync)
+            pending.Requests.Add(requestId);
         Prune();
+        return requestId;
     }
 
-    public bool FailPending(Guid userId, string error)
+    public bool Report(Guid userId, Guid requestId, string? projectId, string? projectName, bool cancelled, string? error)
     {
-        if (!_states.TryGetValue(userId, out var state))
+        if (!_requests.TryGetValue(requestId, out var request))
             return false;
 
-        lock (state.Sync)
+        lock (request.Sync)
         {
-            if (!state.Pending)
+            // Чужой или уже завершённый запрос не трогаем: поздний/повторный ответ не перетирает исход.
+            if (!request.Pending || request.UserId != userId)
                 return false;
-            state.Pending = false;
-            state.Outcome = new WorkspaceAddOutcome(false, null, null, false, error, DateTime.UtcNow);
-            return true;
+
+            request.Pending = false;
+            request.Outcome = new WorkspaceAddOutcome(false, projectId, projectName, cancelled, error, UtcNow);
         }
+
+        // Запись из набора ожиданий — уже без блокировки Request, чтобы не было обратного порядка
+        // захвата (FailPending держит набор и заходит в Request).
+        ForgetPending(userId, requestId);
+        Prune();
+        return true;
     }
 
-    public WorkspaceAddOutcome? Get(Guid userId)
+    public IReadOnlyList<Guid> FailPending(Guid userId, string error)
     {
-        if (!_states.TryGetValue(userId, out var state))
+        if (!_pendingByUser.TryGetValue(userId, out var pending))
+            return Array.Empty<Guid>();
+
+        var failed = new List<Guid>();
+        lock (pending.Sync)
+        {
+            foreach (var requestId in pending.Requests.ToArray())
+            {
+                if (!_requests.TryGetValue(requestId, out var request))
+                {
+                    pending.Requests.Remove(requestId);
+                    continue;
+                }
+
+                lock (request.Sync)
+                {
+                    if (!request.Pending)
+                    {
+                        // Исход пришёл раньше разрыва — он важнее, ошибку не подставляем.
+                        pending.Requests.Remove(requestId);
+                        continue;
+                    }
+
+                    request.Pending = false;
+                    request.Outcome = new WorkspaceAddOutcome(false, null, null, false, error, UtcNow);
+                    failed.Add(requestId);
+                }
+
+                pending.Requests.Remove(requestId);
+            }
+        }
+
+        if (failed.Count > 0)
+            Prune();
+        return failed;
+    }
+
+    public WorkspaceAddOutcome? Get(Guid userId, Guid requestId)
+    {
+        if (!_requests.TryGetValue(requestId, out var request))
             return null;
 
-        lock (state.Sync)
+        WorkspaceAddOutcome? result;
+        lock (request.Sync)
         {
-            if (state.Pending)
+            // Чужой id неотличим от неизвестного: сервер не подтверждает существование чужих запросов.
+            if (request.UserId != userId)
                 return null;
-            if (state.Outcome is null)
+
+            if (request.Pending)
+                return new WorkspaceAddOutcome(true, null, null, false, null, request.StartedAtUtc);
+
+            if (request.Outcome is not { } outcome)
                 return null;
-            if (DateTime.UtcNow - state.Outcome.AtUtc > Ttl)
+
+            if (UtcNow - outcome.AtUtc > Ttl)
             {
-                state.Outcome = null;
-                return null;
+                request.Outcome = null;
+                result = null;
             }
-            return state.Outcome;
+            else
+            {
+                result = outcome;
+            }
         }
+
+        if (result is null)
+            _requests.TryRemove(requestId, out _);
+        return result;
     }
 
-    public void Clear(Guid userId)
+    private void ForgetPending(Guid userId, Guid requestId)
     {
-        if (!_states.TryGetValue(userId, out var state))
+        if (!_pendingByUser.TryGetValue(userId, out var pending))
             return;
-        lock (state.Sync)
-        {
-            state.Request++;
-            state.Pending = false;
-            state.Outcome = null;
-        }
+
+        lock (pending.Sync)
+            pending.Requests.Remove(requestId);
     }
 
     private void Prune()
     {
-        var cutoff = DateTime.UtcNow - Ttl;
-        foreach (var pair in _states)
+        var cutoff = UtcNow - Ttl;
+        foreach (var pair in _requests)
         {
             lock (pair.Value.Sync)
             {
-                // Ожидающие запросы не убираем: диалог может быть открыт долго, а завершит его ПК
-                // или разрыв соединения. Чистим только давно истёкшие исходы.
-                if (!pair.Value.Pending && pair.Value.Outcome is { } outcome && outcome.AtUtc < cutoff)
-                    _states.TryRemove(pair.Key, out _);
+                // Ожидающие запросы не убираем: диалог может быть открыт долго, а завершит его ПК или
+                // разрыв соединения. Чистим только давно истёкшие исходы.
+                if (pair.Value.Pending || pair.Value.Outcome is not { } outcome || outcome.AtUtc >= cutoff)
+                    continue;
+
+                pair.Value.Outcome = null;
+                _requests.TryRemove(pair.Key, out _);
             }
         }
     }

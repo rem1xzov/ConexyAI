@@ -110,7 +110,7 @@ import { DeviceTargetBar } from './components/DeviceTargetBar';
 import { WorkspaceChip, WorkspaceSection } from './components/WorkspacePicker';
 import { DeviceTurnContext, type DeviceTurnActions } from './components/DeviceTurnExtras';
 import { useDeviceStatus } from './hooks/useDeviceStatus';
-import { addWorkspace, cancelQueuedTask, getWorkspaceAddResult, runQueuedTaskInSandbox, setDesktopDefault, setDeviceFullControl, type DeviceStatus } from './api/deviceApi';
+import { addWorkspace, cancelQueuedTask, getWorkspaceAddResult, runQueuedTaskInSandbox, setDesktopDefault, setDeviceFullControl, type DeviceStatus, type WorkspaceAddResultState } from './api/deviceApi';
 import {
   readDeviceProject,
   readExecutionTarget,
@@ -1652,7 +1652,12 @@ export default function App() {
       onDeviceDiff: (payload, scopeId) => ev().onDeviceDiff?.(payload, scopeId),
       onReconnected: () => ev().onReconnected?.(),
       onJoinForbidden: (id) => ev().onJoinForbidden?.(id),
-      onWorkspaceAddResult: (payload) => workspaceAddResolverRef.current?.(payload),
+      // WORKSPACE_ADD_REQUEST: событие относится к конкретному запросу. Чужой/устаревший requestId
+      // (другая вкладка, прошлый клик) игнорируем, чтобы не закрыть не тот запрос.
+      onWorkspaceAddResult: (payload) => {
+        if (!payload.requestId || payload.requestId !== workspaceAddRequestRef.current) return;
+        workspaceAddResolverRef.current?.(payload);
+      },
     });
 
     return () => {
@@ -2105,22 +2110,24 @@ export default function App() {
   // WORKSPACE_MENU: добавлено 2026-11-27 — «+ Добавить рабочее пространство…» в окне `/desktop`.
   // Веб не имеет доступа к файловой системе: кнопка просит подключённый ПК открыть нативный диалог
   // выбора папки, после чего клиент добавляет папку в свой список и перерегистрируется. Новый проект
-  // появляется только в GET /device/status, поэтому после запроса опрашиваем статус ~60 с и, когда
-  // список вырос, сразу переключаемся на новую папку и сообщаем об успехе.
+  // появляется только в GET /device/status, поэтому после успеха обновляем статус и переключаемся
+  // на новую папку.
   const [addingWorkspace, setAddingWorkspace] = useState(false);
-  // VISUAL_DESKTOP: результат диалога выбора папки на ПК. Пока диалог открыт — состояние «добавляю»,
-  // после выбора/отмены клиент присылает исход событием, а веб дополнительно опрашивает
-  // /device/workspace/result. Никаких таймаутов: окно выбора может быть открыто сколько угодно.
+  // WORKSPACE_ADD_REQUEST: запрос адресный — сервер возвращает requestId, и событие SignalR, и опрос
+  // относятся только к нему. Раньше веб гонял setTimeout против события и читал «последний» исход на
+  // пользователя: две вкладки/повторный клик путались, а потерянное событие давало старый результат.
+  const workspaceAddRequestRef = useRef<string | null>(null);
   const workspaceAddResolverRef = useRef<((payload: WorkspaceAddResultPayload) => void) | null>(null);
-  const workspaceAddRunRef = useRef(0);
 
   async function handleAddWorkspace() {
     if (!visualDesktopAgent || addingWorkspace) return;
-    const run = ++workspaceAddRunRef.current;
     setAddingWorkspace(true);
+    workspaceAddRequestRef.current = null;
+    workspaceAddResolverRef.current = null;
 
+    let requestId: string;
     try {
-      await addWorkspace();
+      requestId = await addWorkspace();
     } catch (e) {
       setAddingWorkspace(false);
       const body = (e as { response?: { data?: unknown } } | null)?.response?.data;
@@ -2129,6 +2136,8 @@ export default function App() {
       return;
     }
 
+    // Теперь известно, какой именно запрос наш: событие с другим requestId это состояние не трогает.
+    workspaceAddRequestRef.current = requestId;
     showToast(t('device.workspaceDialogOpened'));
     const eventPromise = new Promise<WorkspaceAddResultPayload>((resolve) => {
       workspaceAddResolverRef.current = resolve;
@@ -2136,19 +2145,25 @@ export default function App() {
 
     let result: WorkspaceAddResultPayload | null = null;
     try {
-      while (workspaceAddRunRef.current === run) {
-        // Событие с ПК приходит мгновенно; опрос — страховка, пока диалог открыт (pending).
-        const fromEvent = await Promise.race<WorkspaceAddResultPayload | null>([
-          eventPromise,
-          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 700)),
-        ]);
-        if (fromEvent) {
-          result = fromEvent;
+      while (workspaceAddRequestRef.current === requestId) {
+        // Это запрос состояния, а не дедлайн: если исход уже записан сервером, забираем его сразу —
+        // даже когда событие SignalR потерялось. Пока диалог открыт, повторяем раз в секунду.
+        let state: WorkspaceAddResultState | null = null;
+        try {
+          state = await getWorkspaceAddResult(requestId);
+        } catch {
+          // 404 (запрос неизвестен/истёк, например после перезапуска сервера) или сеть — показываем
+          // ошибку и снимаем «Добавляю…», а не ждём вечно.
+          state = null;
+        }
+        if (workspaceAddRequestRef.current !== requestId) return;
+        if (!state) {
+          result = { requestId, cancelled: false, error: '__error__' };
           break;
         }
-        const state = await getWorkspaceAddResult();
         if (!state.pending) {
           result = {
+            requestId,
             projectId: state.projectId ?? null,
             projectName: state.projectName ?? null,
             cancelled: Boolean(state.cancelled),
@@ -2156,12 +2171,23 @@ export default function App() {
           };
           break;
         }
+
+        // Предпочитаем событие: оно приходит сразу по закрытию диалога. Запрос состояния выше — страховка.
+        const fromEvent = await Promise.race<WorkspaceAddResultPayload | null>([
+          eventPromise,
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1000)),
+        ]);
+        if (fromEvent) {
+          result = fromEvent;
+          break;
+        }
       }
-    } catch {
-      result = { cancelled: false, error: '__error__' };
     } finally {
-      workspaceAddResolverRef.current = null;
-      setAddingWorkspace(false);
+      if (workspaceAddRequestRef.current === requestId) {
+        workspaceAddRequestRef.current = null;
+        workspaceAddResolverRef.current = null;
+        setAddingWorkspace(false);
+      }
     }
 
     if (!result) return;

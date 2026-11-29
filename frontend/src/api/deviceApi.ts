@@ -118,17 +118,25 @@ export async function getDeviceStatus(): Promise<DeviceStatus> {
 // VISUAL_DESKTOP: переключение режима доступа из композера окна («Запись в рабочей области» / «Полный доступ»).
 // Сервер передаёт событие клиенту на ПК; клиент сохраняет настройку и перерегистрируется.
 // VISUAL_DESKTOP: исход диалога «Добавить рабочую область» на ПК для опроса из веб-окна.
+// WORKSPACE_ADD_REQUEST: исход относится к конкретному запросу (requestId), а не к «последнему» на
+// пользователя, поэтому вкладки и повторные клики не перетирают состояние друг друга.
 export interface WorkspaceAddResultState {
   pending: boolean;
+  requestId?: string;
   projectId?: string | null;
   projectName?: string | null;
   cancelled?: boolean;
   error?: string | null;
 }
 
-/** Пока диалог выбора папки открыт — pending=true; после выбора/отмены приходит исход. */
-export async function getWorkspaceAddResult(): Promise<WorkspaceAddResultState> {
-  const { data } = await http.get<WorkspaceAddResultState>('/device/workspace/result');
+/**
+ * Состояние конкретного запроса: пока диалог выбора папки открыт — pending=true; после выбора/отмены
+ * приходит готовый исход. Чужой/неизвестный id сервер не раскрывает (404).
+ */
+export async function getWorkspaceAddResult(requestId: string): Promise<WorkspaceAddResultState> {
+  const { data } = await http.get<WorkspaceAddResultState>('/device/workspace/result', {
+    params: { requestId },
+  });
   return data;
 }
 // VISUAL_DESKTOP: выбор режима запуска клиента по умолчанию из окна (окно или консоль).
@@ -154,11 +162,18 @@ export async function cancelQueuedTask(taskId: string): Promise<void> {
 // projects.json и перерегистрировать список — новый проект виден после `device.refresh()`.
 /**
  * Asks the connected PC to open its native folder picker and register the chosen folder.
- * Resolves when the event was delivered to the PC; `404 { error: 'DESKTOP_OFFLINE' }` when no PC is
- * connected. The new project appears in `getDeviceStatus()` after the desktop re-registers.
+ * Returns the requestId of this exact request; the result comes for that id only (SignalR event
+ * `OnWorkspaceAddResult` or `getWorkspaceAddResult(requestId)`).
+ * Rejects with `404 { error: 'DESKTOP_OFFLINE' }` when no PC is connected.
  */
-export async function addWorkspace(): Promise<void> {
-  await http.post('/device/workspace');
+export async function addWorkspace(): Promise<string> {
+  const { data } = await http.post<{ requestId?: string }>('/device/workspace');
+  const requestId = typeof data?.requestId === 'string' ? data.requestId : '';
+  if (!requestId) {
+    // Старый сервер: без id исход не сопоставить с запросом — честно падаем, а не угадываем.
+    throw new Error('Сервер не вернул идентификатор запроса добавления рабочей области.');
+  }
+  return requestId;
 }
 
 // MOBILE_APP: приложение для Android. Версия и ссылка на APK приходят из последнего релиза

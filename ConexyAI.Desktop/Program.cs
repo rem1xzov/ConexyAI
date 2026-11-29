@@ -59,6 +59,11 @@ static string? Option(string[] args, string name)
     return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
 }
 
+// INTERNAL_UPDATE_HANDOFF: скрытая команда самообновления обрабатывается раньше Ui.Init, конфига и входа —
+// child запускается без окна (CreateNoWindow) и ему не нужны ни ключ, ни сервер. В справку команда не входит.
+if (Updater.IsApplyUpdateCommand(args))
+    return await Updater.RunApplyUpdateAsync(args);
+
 Ui.Init();
 
 var exitCode = await RunAsync(args);
@@ -146,10 +151,10 @@ try
             var rest = CommandLine.ArgsAfter(args, "updatetest");
             if (rest.Length < 2)
             {
-                Console.Error.WriteLine("Использование: conexy updatetest <цель> <новый файл>");
+                Console.Error.WriteLine("Использование: conexy updatetest <цель> <новый файл> (файл должен лежать рядом с целью)");
                 return 1;
             }
-            return Updater.TestSchedule(rest[0], rest[1]) ?? 1;
+            return await Updater.TestScheduleAsync(rest[0], rest[1]) ?? 1;
         }
 
         case "helptest":

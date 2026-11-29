@@ -15152,3 +15152,34 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
     min-height: var(--tap-min);
   }
 }
+
+/* MOBILE_INPUT_FONT: 16px — порог iOS, ниже которого Safari зумит страницу при фокусе.
+   Все компактные поля (поиск, переименование, палитры, админка, GitHub-токен) берут общий токен,
+   чтобы поздние блоки не могли незаметно вернуть 12-14px. */
+@media (max-width: 820px) {
+  .search-pill input,
+  .chats__rename input,
+  .palette__input,
+  .quick-palette__search input,
+  .admin-input,
+  .settings-github__input,
+  .search__input,
+  .file-tree__rename {
+    font-size: var(--font-input);
+  }
+}
+
+/* NARROW_VISUAL_HEADER: в узком окне визуального десктопа две служебные пилюли («Открывать …» и
+   «В консоль») оставляют только иконки — иначе они съедают всю ширину и заголовок сессии
+   сжимается до нуля. Полные подписи остаются в title/aria-label. */
+@media (max-width: 420px) {
+  .desktop-default > span:not(:last-child),
+  .visual-console-btn > span:not([aria-hidden='true']) {
+    display: none;
+  }
+  .desktop-default,
+  .visual-console-btn {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}

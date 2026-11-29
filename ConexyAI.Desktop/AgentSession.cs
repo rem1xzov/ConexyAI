@@ -172,9 +172,20 @@ public sealed class AgentSession : IAsyncDisposable
         });
         // VISUAL_DESKTOP: «+ Добавить рабочее пространство…» в окне — папку выбирают на этом ПК,
         // потому что браузер не имеет доступа к файловой системе.
+        // WORKSPACE_ADD_REQUEST: сервер присылает requestId своего запроса. Он возвращается в
+        // WorkspaceAddResult, чтобы исход попал ровно в ту вкладку, которая открыла диалог (несколько
+        // вкладок и повторные клики не перетирают друг друга).
         _hub.On<JsonElement>("AddWorkspace", payload =>
         {
-            _ = Task.Run(AddWorkspaceFromDialogAsync);
+            if (!TryReadRequestId(payload, out var requestId))
+            {
+                // Старый сервер/битое событие: без id ответ не сопоставить с запросом — диалог не
+                // открываем, иначе пользователь добавит папку, а веб об этом не узнает.
+                Ui.Error("  ◦ не удалось добавить рабочую область: сервер не передал id запроса (обновите Conexy на ПК и сервер)");
+                return Task.CompletedTask;
+            }
+
+            _ = Task.Run(() => AddWorkspaceFromDialogAsync(requestId));
             return Task.CompletedTask;
         });
         // VISUAL_DESKTOP: пилюля режима доступа в окне — «Запись в рабочей области» / «Полный доступ».
@@ -639,15 +650,17 @@ public sealed class AgentSession : IAsyncDisposable
     /// VISUAL_DESKTOP: добавить рабочую область из веб-окна. Диалог выбора папки показывается на этом
     /// ПК (браузер не может выбрать папку), затем папка попадает в projects.json и список проектов
     /// перерегистрируется на сервере — веб после refresh() видит новую рабочую область.
+    /// <paramref name="requestId"/> — id запроса с сервера: возвращается в WorkspaceAddResult, чтобы
+    /// исход попал именно в ту вкладку, которая его открыла.
     /// </summary>
-    private async Task AddWorkspaceFromDialogAsync()
+    private async Task AddWorkspaceFromDialogAsync(Guid requestId)
     {
         if (!OperatingSystem.IsWindows())
         {
             // VISUAL_DESKTOP: диалог выбора папки — Windows-only (PowerShell + WinForms). Веб-окну всё
             // равно отвечаем: иначе после клика «+ Добавить рабочую область…» оно навсегда останется
             // в состоянии «Добавляю…» (раньше здесь был молчаливый return).
-            await ReportWorkspaceAddAsync(null, null, cancelled: false,
+            await ReportWorkspaceAddAsync(requestId, null, null, cancelled: false,
                 "Добавление рабочей области доступно только на Windows.");
             return;
         }
@@ -707,23 +720,45 @@ public sealed class AgentSession : IAsyncDisposable
 
         // Веб-окно должно сразу узнать, чем закончился диалог (в том числе отменой), иначе у него
         // навсегда остаётся «Добавляю…».
-        await ReportWorkspaceAddAsync(projectId, projectName, cancelled, error);
+        await ReportWorkspaceAddAsync(requestId, projectId, projectName, cancelled, error);
     }
 
     /// <summary>
     /// VISUAL_DESKTOP: единый ответ веб-окну на запрос добавления рабочей области — и для отмены, и для
-    /// ошибки, и для не-Windows платформы, где диалога нет.
+    /// ошибки, и для не-Windows платформы, где диалога нет. requestId обязателен: сервер принимает
+    /// исход только для ещё ждущего запроса и игнорирует поздний/повторный.
     /// </summary>
-    private async Task ReportWorkspaceAddAsync(string? projectId, string? projectName, bool cancelled, string? error)
+    private async Task ReportWorkspaceAddAsync(Guid requestId, string? projectId, string? projectName, bool cancelled, string? error)
     {
         try
         {
-            await _hub.InvokeAsync("WorkspaceAddResult", projectId, projectName, cancelled, error);
+            await _hub.InvokeAsync("WorkspaceAddResult", requestId, projectId, projectName, cancelled, error);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Старый сервер без метода — не повод ронять клиент; веб отвалится по таймауту.
+            // Старый сервер без requestId в методе — не повод ронять клиент: запрос на сервере
+            // завершится при разрыве связи, а пользователь увидит ошибку в веб-окне.
         }
+    }
+
+    /// <summary>
+    /// WORKSPACE_ADD_REQUEST: достаёт requestId из payload события <c>AddWorkspace</c>
+    /// (<c>{ "requestId": "guid" }</c>). False — сервер старый или событие битое.
+    /// </summary>
+    private static bool TryReadRequestId(JsonElement payload, out Guid requestId)
+    {
+        requestId = Guid.Empty;
+        if (payload.ValueKind != JsonValueKind.Object
+            || !payload.TryGetProperty("requestId", out var value)
+            || value.ValueKind != JsonValueKind.String
+            || !Guid.TryParse(value.GetString(), out var parsed)
+            || parsed == Guid.Empty)
+        {
+            return false;
+        }
+
+        requestId = parsed;
+        return true;
     }
     /// <summary>Нативный диалог выбора папки Windows (через PowerShell, чтобы не тащить WinForms в TFM).</summary>
     private static string? PickWorkspaceFolder()

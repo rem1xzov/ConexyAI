@@ -9,6 +9,7 @@ using ConexyAI.Service;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 // TIER_GO / COWORK_BUDGET: добавлено 2026-09-26
 /// <summary>
@@ -28,21 +29,41 @@ internal static class SubscriptionTests
         TestRegistry.Add("subs ADMIN: admins are unlimited but their usage is tracked", AdminAsync);
         TestRegistry.Add("subs BILLING: cache hits are cheap and output is priced up (weighted tokens)", BillingAsync);
         TestRegistry.Add("subs LIMIT_RESET: Pro+ resets every pool once, others cannot", LimitResetAsync);
+        // LIMIT_ATOMIC: счётчик меняется атомарной UPDATE вместо read-modify-write под процессным локом.
+        TestRegistry.Add("subs LIMIT_ATOMIC: the request charge stops exactly at the pool limit", RequestChargeGuardAsync);
+        TestRegistry.Add("subs LIMIT_ATOMIC: tokens cap at the tier budget and spill into the purchased pool", TokenChargeCapAsync);
+        TestRegistry.Add("subs LIMIT_ATOMIC: an expired window rotates before the charge lands", WindowRotationAsync);
+        // Настоящая параллельность проверяется только на реляционном провайдере (InMemory не умеет
+        // ExecuteUpdate), поэтому тест пропускается, когда Postgres из docker-compose недоступен.
+        TestRegistry.Add(
+            "subs LIMIT_ATOMIC: parallel charges on Postgres never exceed the limit and lose nothing",
+            PostgresParallelChargingAsync,
+            PostgresSkipReason);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
 
-    /// <summary>Лимиты ровно так, как их собирает Program.cs, на InMemory-базе.</summary>
-    private static ServiceProvider BuildServices()
+    /// <summary>
+    /// Лимиты ровно так, как их собирает Program.cs. По умолчанию — на InMemory-базе; с именем
+    /// базы — на реальном Postgres (для теста настоящей параллельности LIMIT_ATOMIC).
+    /// </summary>
+    private static ServiceProvider BuildServices(string? postgresDatabaseName = null)
     {
-        // Имя базы и корень считаются ЗАРАНЕЕ: внутри лямбды-настройки они пересоздавались бы на
-        // каждый scope, и второй scope видел бы пустую базу (тест ловил бы «пользователь исчез»).
-        var dbName = "subs_" + Guid.NewGuid().ToString("N");
-        var root = new InMemoryDatabaseRoot();
-
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddDbContext<DbConexy>(o => o.UseTestDatabase(dbName, root));
+        if (postgresDatabaseName is null)
+        {
+            // Имя базы и корень считаются ЗАРАНЕЕ: внутри лямбды-настройки они пересоздавались бы на
+            // каждый scope, и второй scope видел бы пустую базу (тест ловил бы «пользователь исчез»).
+            var dbName = "subs_" + Guid.NewGuid().ToString("N");
+            var root = new InMemoryDatabaseRoot();
+            services.AddDbContext<DbConexy>(o => o.UseTestDatabase(dbName, root));
+        }
+        else
+        {
+            services.AddDbContext<DbConexy>(o => o.UseNpgsql(TestConnectionString(postgresDatabaseName)));
+        }
+
         services.AddScoped<IUsageRepository, UsageRepository>();
         services.AddScoped<IUserRepository, UserRepository>();
         services.Configure<SubscriptionLimitsOptions>(o =>
@@ -333,5 +354,284 @@ internal static class SubscriptionTests
         try { await subs.ResetLimitsAsync(admin.Id); }
         catch (AuthException) { adminSecondRefused = true; }
         Assert(adminSecondRefused, "a second admin reset within the month must be refused");
+    }
+
+    // LIMIT_ATOMIC: начисление запроса — атомарный инкремент с проверкой лимита в WHERE, поэтому
+    // счётчик останавливается ровно на лимите и не переливается (старый read-modify-write умел 20 → 40).
+    private static async Task RequestChargeGuardAsync()
+    {
+        await using var provider = BuildServices();
+        await using var scope = provider.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var subs = sp.GetRequiredService<ISubscriptionService>();
+        var db = sp.GetRequiredService<DbConexy>();
+
+        var userId = await AddUserAsync(sp, SubscriptionTier.Pro);
+        // В тестовом конфиге у Pro лимит Cowork — 2 запроса.
+        for (var i = 0; i < 5; i++)
+            await subs.RecordRequestAsync(userId, ConexyModelType.ConexyCowork);
+
+        var counter = await db.UserUsageCounters.FirstAsync(x => x.UserId == userId);
+        Assert(counter.CoworkRequestsUsed == 2,
+            $"the request counter must stop at the limit, got {counter.CoworkRequestsUsed}");
+
+        // Отказ по лимиту по-прежнему приходит из CheckBeforeRunAsync с тем же кодом/датой сброса.
+        var denied = await subs.CheckBeforeRunAsync(userId, ConexyModelType.ConexyCowork);
+        Assert(denied.Kind == UsageDecisionKind.LimitExceeded && denied.LimitName == "cowork" && denied.ResetsAt is not null,
+            $"the over-limit decision must stay the same, got {denied.Kind}/{denied.LimitName}");
+    }
+
+    // LIMIT_ATOMIC: токены, как и раньше, сначала закрывают окно тарифа, перелив уходит в купленное;
+    // атомарная запись не даёт переполнить бюджет и не теряет расход.
+    private static async Task TokenChargeCapAsync()
+    {
+        await using var provider = BuildServices();
+        await using var scope = provider.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var subs = sp.GetRequiredService<ISubscriptionService>();
+        var users = sp.GetRequiredService<IUserRepository>();
+        var db = sp.GetRequiredService<DbConexy>();
+
+        var userId = await AddUserAsync(sp, SubscriptionTier.Pro);
+        var row = (await users.GetByIdAsync(userId))!;
+        row.CoderTokenTopUp = 1_000 * K; // куплено 1M сверх тарифных 3M
+        await users.UpdateAsync(row);
+
+        // 4M одним пулом: 3M — в окно тарифа, 1M — в купленный.
+        for (var i = 0; i < 4; i++)
+            await subs.RecordAgentTokensAsync(userId, ConexyModelType.ConexyCoder,
+                new LlmTokenUsage(UncachedInput: 1_000 * K));
+
+        var counter = await db.UserUsageCounters.FirstAsync(x => x.UserId == userId);
+        Assert(counter.AgentTokensUsed == 3_000 * K,
+            $"the tier window must be capped at its budget, got {counter.AgentTokensUsed}");
+        Assert(counter.CoderTopUpUsed == 1_000 * K,
+            $"the overflow must land in the purchased pool, got {counter.CoderTopUpUsed}");
+        // DAILY_CAP: суточный счётчик считает только расход по тарифу, купленное его не двигает.
+        Assert(counter.AgentTokensToday == 3_000 * K,
+            $"the daily counter must count tier usage only, got {counter.AgentTokensToday}");
+
+        var usage = await subs.GetUsageAsync(userId);
+        Assert(usage.AgentUsed == 4_000 * K && usage.AgentLimit == 4_000 * K,
+            "usage must report tier + purchased spend against the extended budget");
+
+        // Оба пула закрыты: следующий расход не пишется никуда (старое поведение «перелив никуда»).
+        await subs.RecordAgentTokensAsync(userId, ConexyModelType.ConexyCoder,
+            new LlmTokenUsage(UncachedInput: 1_000 * K));
+        var afterFull = await db.UserUsageCounters.FirstAsync(x => x.UserId == userId);
+        Assert(afterFull.AgentTokensUsed == 3_000 * K && afterFull.CoderTopUpUsed == 1_000 * K,
+            "tokens over both pools must be dropped, not overdrawn");
+    }
+
+    // LIMIT_ATOMIC: ленивый сброс окна выполняется в одной инструкции с guard'ом по метке окна, а не
+    // записью всей строки из устаревшего снапшота — поэтому начисление не теряется на сбросе.
+    private static async Task WindowRotationAsync()
+    {
+        await using var provider = BuildServices();
+        await using var scope = provider.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var subs = sp.GetRequiredService<ISubscriptionService>();
+        var db = sp.GetRequiredService<DbConexy>();
+
+        var userId = await AddUserAsync(sp, SubscriptionTier.Pro);
+        await subs.RecordRequestAsync(userId, ConexyModelType.ConexyV1Flash);
+        await subs.RecordAgentTokensAsync(userId, ConexyModelType.ConexyCoder, new LlmTokenUsage(UncachedInput: 1_000));
+
+        // Просрочиваем окна ровно так, как это случилось бы по времени.
+        var expiredAt = DateTime.UtcNow.AddHours(-1);
+        var counter = await db.UserUsageCounters.FirstAsync(x => x.UserId == userId);
+        counter.FlashWindowResetAt = expiredAt;
+        counter.AgentWindowResetAt = expiredAt;
+        counter.AgentDailyResetAt = expiredAt;
+        await db.SaveChangesAsync();
+
+        await subs.RecordRequestAsync(userId, ConexyModelType.ConexyV1Flash);
+        await subs.RecordAgentTokensAsync(userId, ConexyModelType.ConexyCoder, new LlmTokenUsage(UncachedInput: 1_000));
+
+        var fresh = await db.UserUsageCounters.FirstAsync(x => x.UserId == userId);
+        Assert(fresh.FlashRequestsUsed == 1,
+            $"the expired flash window must rotate before the charge, got {fresh.FlashRequestsUsed}");
+        Assert(fresh.AgentTokensUsed == 1_000 && fresh.AgentTokensToday == 1_000,
+            $"the expired agent window must rotate before the charge, got {fresh.AgentTokensUsed}/{fresh.AgentTokensToday}");
+        Assert(fresh.FlashWindowResetAt > DateTime.UtcNow && fresh.AgentWindowResetAt > DateTime.UtcNow,
+            "the rotated windows must be open again");
+    }
+
+    // LIMIT_ATOMIC: настоящая параллельность. Несколько контекстов (как несколько реплик бэкенда)
+    // одновременно начисляют расход одному пользователю; счётчик обязан быть точным до лимита и не
+    // потерять ни одного начисления ниже лимита. InMemory-база не умеет ExecuteUpdate, поэтому тест
+    // идёт на Postgres и пропускается, когда его нет (skip-причина в реестре).
+    private static async Task PostgresParallelChargingAsync()
+    {
+        var databaseName = "subs_atomic_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await using (var admin = new NpgsqlConnection(AdminConnectionString()))
+            {
+                await admin.OpenAsync();
+                await using var create = admin.CreateCommand();
+                create.CommandText = $"CREATE DATABASE {databaseName}";
+                await create.ExecuteNonQueryAsync();
+            }
+
+            await using var provider = BuildServices(databaseName);
+            await using (var schema = provider.CreateAsyncScope())
+                await schema.ServiceProvider.GetRequiredService<DbConexy>().Database.EnsureCreatedAsync();
+
+            var userId = await AddUserInNewScopeAsync(provider, SubscriptionTier.Pro);
+            await using (var setup = provider.CreateAsyncScope())
+            {
+                // Строку счётчика создаём заранее: проверяем гонку начисления, а не гонку вставки.
+                _ = await setup.ServiceProvider.GetRequiredService<ISubscriptionService>().GetUsageAsync(userId);
+            }
+
+            // Фаза 1: 40 параллельных начислений ниже лимита — все обязаны дойти до счётчика.
+            await RunParallelAsync(provider, 40,
+                subscription => subscription.RecordRequestAsync(userId, ConexyModelType.ConexyV1Flash));
+            var afterAllowed = await ReadCounterAsync(provider, userId);
+            Assert(afterAllowed.FlashRequestsUsed == 40,
+                $"parallel charges below the limit must not lose usage, got {afterAllowed.FlashRequestsUsed}");
+
+            // Фаза 2: ещё 230 попыток при остатке 210 — счётчик встаёт ровно на 250, лишние 20
+            // отбиваются guard'ом (лимит ни при каком порядке выполнения не переполняется).
+            await RunParallelAsync(provider, 230,
+                subscription => subscription.RecordRequestAsync(userId, ConexyModelType.ConexyV1Flash));
+            var afterLimit = await ReadCounterAsync(provider, userId);
+            Assert(afterLimit.FlashRequestsUsed == 250,
+                $"parallel charges must never exceed the flash limit, got {afterLimit.FlashRequestsUsed}");
+
+            // Фаза 2б: просроченное окно под параллельными начислениями — сброс/поворот атомарный,
+            // все 7 запросов обязаны попасть в новое окно (никто не обнулил уже начисленное).
+            await using (var expire = provider.CreateAsyncScope())
+            {
+                var db = expire.ServiceProvider.GetRequiredService<DbConexy>();
+                var row = await db.UserUsageCounters.SingleAsync(x => x.UserId == userId);
+                row.FlashWindowResetAt = DateTime.UtcNow.AddHours(-1);
+                await db.SaveChangesAsync();
+            }
+            await RunParallelAsync(provider, 7,
+                subscription => subscription.RecordRequestAsync(userId, ConexyModelType.ConexyV1Flash));
+            var afterRotation = await ReadCounterAsync(provider, userId);
+            Assert(afterRotation.FlashRequestsUsed == 7,
+                $"an expired window must rotate atomically before parallel charges, got {afterRotation.FlashRequestsUsed}");
+            Assert(afterRotation.FlashWindowResetAt > DateTime.UtcNow, "the flash window must be open again");
+
+            // Фаза 3: 20 параллельных ходов по 100k = 2M при бюджете 3M — ни один токен не теряется.
+            await RunParallelAsync(provider, 20,
+                subscription => subscription.RecordAgentTokensAsync(userId, ConexyModelType.ConexyCoder,
+                    new LlmTokenUsage(UncachedInput: 100 * K)));
+            var afterTokens = await ReadCounterAsync(provider, userId);
+            Assert(afterTokens.AgentTokensUsed == 2_000 * K,
+                $"parallel token charges below the budget must not lose usage, got {afterTokens.AgentTokensUsed}");
+
+            // Докупленные 1M: следующие 2M billed должны закрыть остаток тарифа (1M) и перелиться
+            // в купленное (1M) — и ни один из двух счётчиков не переполняется под параллелью.
+            await using (var topUp = provider.CreateAsyncScope())
+            {
+                var users = topUp.ServiceProvider.GetRequiredService<IUserRepository>();
+                var user = (await users.GetByIdAsync(userId))!;
+                user.CoderTokenTopUp = 1_000 * K;
+                await users.UpdateAsync(user);
+            }
+            await RunParallelAsync(provider, 20,
+                subscription => subscription.RecordAgentTokensAsync(userId, ConexyModelType.ConexyCoder,
+                    new LlmTokenUsage(UncachedInput: 100 * K)));
+            var afterCap = await ReadCounterAsync(provider, userId);
+            Assert(afterCap.AgentTokensUsed == 3_000 * K && afterCap.CoderTopUpUsed == 1_000 * K,
+                $"parallel token charges must cap the tier budget and spill into the purchased pool, " +
+                $"got {afterCap.AgentTokensUsed} (top-up {afterCap.CoderTopUpUsed})");
+
+            // Фаза 4: полный сброс — одна атомарная UPDATE на все пулы (LIMIT_RESET-путь).
+            await using (var flag = provider.CreateAsyncScope())
+            {
+                var users = flag.ServiceProvider.GetRequiredService<IUserRepository>();
+                var user = (await users.GetByIdAsync(userId))!;
+                user.LimitResetAvailable = true;
+                await users.UpdateAsync(user);
+            }
+            await using (var reset = provider.CreateAsyncScope())
+                _ = await reset.ServiceProvider.GetRequiredService<ISubscriptionService>().ResetLimitsAsync(userId);
+            var afterReset = await ReadCounterAsync(provider, userId);
+            Assert(afterReset.AgentTokensUsed == 0 && afterReset.CoderTopUpUsed == 0
+                && afterReset.FlashRequestsUsed == 0 && afterReset.CoworkRequestsUsed == 0,
+                "the reset must clear every pool atomically");
+
+            // Фаза 5: у нового пользователя строки счётчика ещё нет — параллельные первые начисления
+            // гоняются не только за инкремент, но и за вставку строки. Проигравший вставку не имеет
+            // права затирать уже начисленное на строке победителя, поэтому все 12 обязаны досчитаться.
+            var freshUserId = await AddUserInNewScopeAsync(provider, SubscriptionTier.Pro);
+            await RunParallelAsync(provider, 12,
+                subscription => subscription.RecordRequestAsync(freshUserId, ConexyModelType.ConexyV1Flash));
+            var freshCounter = await ReadCounterAsync(provider, freshUserId);
+            Assert(freshCounter.FlashRequestsUsed == 12,
+                $"parallel first charges on a brand-new row must not lose usage, got {freshCounter.FlashRequestsUsed}");
+        }
+        finally
+        {
+            try
+            {
+                await using var admin = new NpgsqlConnection(AdminConnectionString());
+                await admin.OpenAsync();
+                await using var drop = admin.CreateCommand();
+                drop.CommandText = $"DROP DATABASE IF EXISTS {databaseName} WITH (FORCE)";
+                await drop.ExecuteNonQueryAsync();
+            }
+            catch
+            {
+                // Best-effort cleanup; never mask the original test result.
+            }
+        }
+    }
+
+    private static string AdminConnectionString() =>
+        "Host=localhost;Port=5433;Database=postgres;Username=postgres;Password=postgres";
+
+    private static string TestConnectionString(string databaseName) =>
+        $"Host=localhost;Port=5433;Database={databaseName};Username=postgres;Password=postgres";
+
+    /// <summary>Skip-причина для тестов, которым нужен реальный Postgres из docker-compose.</summary>
+    private static string? PostgresSkipReason()
+    {
+        try
+        {
+            using var connection = new NpgsqlConnection(AdminConnectionString());
+            connection.Open();
+            return null;
+        }
+        catch
+        {
+            return "requires Postgres on localhost:5433 (docker compose up)";
+        }
+    }
+
+    private static async Task<Guid> AddUserInNewScopeAsync(ServiceProvider provider, SubscriptionTier tier)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        return await AddUserAsync(scope.ServiceProvider, tier);
+    }
+
+    private static async Task RunParallelAsync(
+        ServiceProvider provider,
+        int count,
+        Func<ISubscriptionService, Task> charge)
+    {
+        var tasks = new Task[count];
+        for (var i = 0; i < count; i++)
+        {
+            tasks[i] = Task.Run(async () =>
+            {
+                await using var scope = provider.CreateAsyncScope();
+                await charge(scope.ServiceProvider.GetRequiredService<ISubscriptionService>());
+            });
+        }
+
+        await Task.WhenAll(tasks);
+    }
+
+    private static async Task<UserUsageCounterEntity> ReadCounterAsync(ServiceProvider provider, Guid userId)
+    {
+        await using var scope = provider.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<DbConexy>();
+        return await db.UserUsageCounters.AsNoTracking().SingleAsync(x => x.UserId == userId);
     }
 }

@@ -309,24 +309,38 @@ public class DeviceController : ControllerBase
         return Ok(new { ok = true });
     }
 
-    // VISUAL_DESKTOP: опрос исхода диалога добавления рабочей области. Пока диалог на ПК открыт —
-    // pending=true (сколько угодно долго, без таймаутов); после выбора/отмены — готовый исход.
-    /// <summary>Исход последнего запроса «Добавить рабочую область».</summary>
+    // VISUAL_DESKTOP: состояние конкретного запроса добавления рабочей области. requestId вернул
+    // POST /device/workspace, и опрос идёт только по нему: исход другой вкладки/прошлого клика сюда
+    // попасть не может. Пока диалог на ПК открыт — pending=true (сколько угодно долго, без таймаутов).
+    // Чужой id неотличим от неизвестного (404), некорректный формат — 400.
+    /// <summary>Состояние запроса «Добавить рабочую область» по его requestId.</summary>
     [HttpGet("workspace/result")]
     [Authorize]
-    public IActionResult WorkspaceResult()
+    public IActionResult WorkspaceResult([FromQuery] string? requestId)
     {
-        var outcome = _workspaceResults.Get(User.GetUserId());
-        if (outcome is null)
-            return Ok(new { pending = true });
+        var userId = User.GetUserId();
+        if (!Guid.TryParse(requestId, out var id))
+            return BadRequest(new { error = "INVALID_REQUEST_ID", message = "Некорректный идентификатор запроса." });
+
+        var state = _workspaceResults.Get(userId, id);
+        if (state is null)
+            return NotFound(new
+            {
+                error = "WORKSPACE_REQUEST_NOT_FOUND",
+                message = "Запрос не найден или уже истёк. Начните добавление рабочей области заново.",
+            });
+
+        if (state.Pending)
+            return Ok(new { requestId = id, pending = true });
 
         return Ok(new
         {
+            requestId = id,
             pending = false,
-            projectId = outcome.ProjectId,
-            projectName = outcome.ProjectName,
-            cancelled = outcome.Cancelled,
-            error = outcome.Error,
+            projectId = state.ProjectId,
+            projectName = state.ProjectName,
+            cancelled = state.Cancelled,
+            error = state.Error,
         });
     }
     /// <summary>Задаёт, что клиент на ПК открывает при обычном запуске: окно или консоль.</summary>
@@ -350,18 +364,22 @@ public class DeviceController : ControllerBase
         if (!_bridge.IsOnline(userId))
             return NotFound(new { error = "DESKTOP_OFFLINE", message = "ConexyAI Desktop сейчас не подключён к серверу." });
 
-        // WORKSPACE_ADD_DISCONNECT: новый запрос — прошлый исход больше не актуален, опрос должен
-        // ждать именно этот диалог. Явное ожидание нужно, чтобы разрыв связи с ПК завершил запрос
-        // ошибкой (иначе окно навсегда остаётся в «Добавляю…» и не даёт повторить).
-        _workspaceResults.Begin(userId);
-        await _bridge.SendEventAsync(userId, "AddWorkspace", new { }, ct);
+        // WORKSPACE_ADD_REQUEST: запрос адресный — Begin выдаёт уникальный id, событие несёт его на ПК,
+        // ответ ПК возвращает его же. Поэтому две вкладки и повторный клик не перетирают исходы друг
+        // друга, а веб не угадывает свой результат по очереди запросов или таймауту.
+        var requestId = _workspaceResults.Begin(userId);
+        await _bridge.SendEventAsync(userId, "AddWorkspace", new { requestId }, ct);
 
         // Гонка: ПК мог отключиться между проверкой IsOnline и отправкой события, а OnDisconnectedAsync
-        // уже прошёл и не увидел ожидающего запроса. Вторая проверка закрывает этот разрыв.
+        // уже прошёл и не увидел ожидающего запроса. Вторая проверка гасит запрос ошибкой, чтобы веб не
+        // ждал вечно, и честно сообщает, что доставить команду не удалось.
         if (!_bridge.IsOnline(userId))
-            _workspaceResults.FailPending(userId, ConexyAI.Service.Device.DeviceWorkspaceResults.DisconnectedError);
+        {
+            _workspaceResults.FailPending(userId, DeviceWorkspaceResults.DisconnectedError);
+            return NotFound(new { error = "DESKTOP_OFFLINE", message = DeviceWorkspaceResults.DisconnectedError });
+        }
 
-        return Ok(new { ok = true });
+        return Ok(new { requestId });
     }
 
     /// <summary>Отменить ждущую ПК задачу.</summary>

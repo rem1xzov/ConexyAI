@@ -20,7 +20,8 @@ using Microsoft.Extensions.Options;
 
 // SECURITY_HARDENING: добавлено 2026-11-29 — регрессионные тесты к подтверждённым уязвимостям:
 // привязка десктопного токена к ключу (отзыв ключа гасит токен), постоянное согласие на хуки проекта,
-// белый список целей computer_open и завершение «зависшего» добавления рабочей области при разрыве ПК.
+// белый список целей computer_open. Добавление рабочей области вынесено в WorkspaceAddTests:
+// запрос стал адресным (requestId), и его жизненный цикл проверяется там.
 internal static class SecurityHardeningTests
 {
     private const string SigningKey = "test-signing-key-that-is-long-enough-for-hmac-sha256";
@@ -31,7 +32,6 @@ internal static class SecurityHardeningTests
         TestRegistry.Add("device tokens are bound to their key and die when the key is revoked", DeviceTokenBindingAsync);
         TestRegistry.Add("hook consent is per user + workspace + content hash and survives a restart", HookTrustPersistenceAsync);
         TestRegistry.Add("computer_open only allows safe targets and always confirms code execution", ComputerOpenGuardAsync);
-        TestRegistry.Add("workspace add pending request is failed when the PC connection drops", WorkspaceAddDisconnectAsync);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -207,43 +207,5 @@ internal static class SecurityHardeningTests
         {
             try { Directory.Delete(root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
-    }
-
-    // ── WORKSPACE_ADD_DISCONNECT ────────────────────────────────────────────
-
-    private static Task WorkspaceAddDisconnectAsync()
-    {
-        var results = new DeviceWorkspaceResults();
-        var userId = Guid.NewGuid();
-
-        results.Begin(userId);
-        Assert(results.Get(userId) is null, "a started request is pending, not finished");
-
-        Assert(results.FailPending(userId, "нет связи"), "a dropped PC connection finishes the pending request");
-        var failed = results.Get(userId);
-        Assert(failed is not null && !failed.Pending && !failed.Cancelled && failed.Error == "нет связи",
-            "the poll sees an error with the disconnect reason");
-
-        // Успешный исход, пришедший раньше разрыва, не перетирается.
-        results.Begin(userId);
-        results.Report(userId, "proj-1", "Project", cancelled: false, error: null);
-        Assert(!results.FailPending(userId, "нет связи"), "a finished request is not overwritten by a disconnect");
-        var success = results.Get(userId);
-        Assert(success is not null && success.ProjectId == "proj-1" && success.Error is null,
-            "the earlier success is kept");
-
-        // Новый запрос начинается с чистого листа.
-        results.Begin(userId);
-        Assert(results.Get(userId) is null, "Begin resets the previous outcome");
-        Assert(results.FailPending(userId, "нет связи"), "the new pending request can be failed");
-
-        // Исход без явного Begin (старый клиент) всё равно принимается.
-        var legacyUser = Guid.NewGuid();
-        results.Report(legacyUser, "proj-2", "Legacy", cancelled: false, error: null);
-        var legacyOutcome = results.Get(legacyUser);
-        Assert(legacyOutcome is not null && legacyOutcome.ProjectId == "proj-2", "a result without Begin is accepted");
-        Assert(!results.FailPending(legacyUser, "нет связи"), "and it is not pending any more");
-
-        return Task.CompletedTask;
     }
 }

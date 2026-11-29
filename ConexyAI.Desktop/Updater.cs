@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -7,8 +8,9 @@ namespace ConexyAI.Desktop;
 
 /// <summary>
 /// Самообновление: версию берём с сервера (он знает последний релиз), exe скачиваем по ссылке с сервера.
-/// Запущенный exe Windows переименовать можно, а перезаписать нельзя — поэтому старый уходит в .old,
-/// а новый встаёт на его место и запускается с теми же аргументами.
+/// На Windows занятый exe не перезаписывается «на месте»: скачанный файл передаётся скрытой команде
+/// <see cref="ApplyUpdateFlag"/> того же exe. Она дожидается выхода текущего процесса, атомарно подменяет
+/// файл, проверяет размер/SHA-256, пишет журнал рядом с exe и запускает новую версию.
 /// </summary>
 public static class Updater
 {
@@ -184,55 +186,612 @@ public static class Updater
     /// <summary>Служебный вход для проверки докачки: conexy downloadtest &lt;url&gt; &lt;файл&gt; &lt;версия&gt;.</summary>
     public static Task<bool> TestDownload(string url, string target, string version) => DownloadResumableAsync(url, target, version);
 
-    /// <summary>Служебный вход для проверки скрипта замены: conexy updatetest &lt;цель&gt; &lt;новый файл&gt;.</summary>
-    public static int? TestSchedule(string target, string fresh) => ScheduleReplace(target, fresh, [], "test");
+    // INTERNAL_UPDATE_HANDOFF: скрытая команда того же exe. В справку не входит и подкомандой не считается —
+    // её запускает только ApplyAsync, чтобы подменить занятый exe после выхода текущего процесса.
+    // Это не граница безопасности: команда делает ровно то, что пользователь и так может сделать сам —
+    // подменить принадлежащий ему файл и запустить его от своего имени.
+    internal const string ApplyUpdateFlag = "--apply-update";
+    private const string Sha256Option = "--sha256";
+    private const string RelaunchOption = "--relaunch";
 
-    private static int? ScheduleReplace(string exe, string fresh, string[] args, string? version)
+    // Коды выхода скрытой команды: по ним журнал и ручной запуск понимают, чем закончилась замена.
+    internal const int ApplyExitOk = 0;
+    internal const int ApplyExitUnexpected = 1;
+    internal const int ApplyExitInvalidArguments = 2;
+    internal const int ApplyExitParentStillRunning = 3;
+    internal const int ApplyExitReplaceFailed = 4;
+    internal const int ApplyExitVerifyFailed = 5;
+    internal const int ApplyExitRelaunchFailed = 6;
+
+    /// <summary>
+    /// Аргументы скрытой команды: <c>--apply-update &lt;parentPid&gt; &lt;source&gt; &lt;target&gt;
+    /// [--sha256 &lt;hex&gt;] [--relaunch &lt;аргументы новой версии...&gt;]</c>.
+    /// Пустой <see cref="RelaunchArgs"/> — не перезапускать приложение (режим updatetest).
+    /// </summary>
+    internal sealed record ApplyUpdateCommand(
+        int ParentPid, string SourcePath, string TargetPath, string? ExpectedSha256, string[] RelaunchArgs);
+
+    private static readonly TimeSpan HandoffStartupProbe = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ParentExitTimeout = TimeSpan.FromSeconds(30);
+    private const long MaxUpdateLogBytes = 256 * 1024;
+    // Бэкофф на случай, если exe ещё подерживают антивирус или проводник: попытки ограничены ~6 секундами.
+    private static readonly TimeSpan[] ReplaceRetryDelays =
+        [TimeSpan.FromMilliseconds(50), TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(250),
+         TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2)];
+
+    /// <summary>Служебный вход для проверки замены: conexy updatetest &lt;цель&gt; &lt;новый файл&gt;.</summary>
+    public static async Task<int?> TestScheduleAsync(string target, string fresh)
     {
-        if (!OperatingSystem.IsWindows())
+        var runner = ExePath;
+        if (runner is null)
         {
-            Ui.Error($"Не удалось заменить файл. Новая версия лежит рядом: {fresh}");
+            Ui.Error("updatetest работает только из собранного conexy.exe.");
+            return null;
+        }
+        target = Path.GetFullPath(target);
+        fresh = Path.GetFullPath(fresh);
+        if (!File.Exists(fresh))
+        {
+            Ui.Error("Нет нового файла: " + fresh);
+            return null;
+        }
+        if (!string.Equals(Path.GetDirectoryName(target), Path.GetDirectoryName(fresh), PathComparison))
+        {
+            Ui.Error("Новый файл должен лежать в той же папке, что и заменяемый: " + target);
+            return null;
+        }
+        // Проверяем только замену, без перезапуска цели: запускать произвольный файл из теста не нужно.
+        var error = await HandoffAsync(runner, target, fresh, expectedSha256: null, launchArgs: []);
+        if (error is not null)
+        {
+            Ui.Error("Не удалось запустить замену: " + error);
+            return null;
+        }
+        Console.WriteLine("Замена файла запущена отдельным процессом и выполнится после выхода текущего. " +
+                          "Итог — в журнале: " + target + ".update.log");
+        return 0;
+    }
+
+    private static StringComparison PathComparison =>
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    internal static bool IsApplyUpdateCommand(string[] args) =>
+        args.Length > 0 && args[0].Equals(ApplyUpdateFlag, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Разбор аргументов скрытой команды. Проверяется только форма (pid, абсолютные пути, SHA-256):
+    /// существование файлов и права проверяет уже сам процесс замены, поэтому разбор тестируется без ФС.
+    /// </summary>
+    internal static ApplyUpdateCommand? ParseApplyUpdateArgs(string[] args, out string error)
+    {
+        error = string.Empty;
+        if (!IsApplyUpdateCommand(args))
+        {
+            error = "ожидалась команда " + ApplyUpdateFlag;
+            return null;
+        }
+        if (args.Length < 4)
+        {
+            error = $"нужны три аргумента: {ApplyUpdateFlag} <parentPid> <source> <target>";
+            return null;
+        }
+        if (!int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out var parentPid) || parentPid <= 0)
+        {
+            error = "parentPid должен быть положительным целым числом";
+            return null;
+        }
+        if (!Path.IsPathFullyQualified(args[2]) || !Path.IsPathFullyQualified(args[3]))
+        {
+            error = "пути source и target должны быть абсолютными";
+            return null;
+        }
+        string source;
+        string target;
+        try
+        {
+            source = Path.GetFullPath(args[2]);
+            target = Path.GetFullPath(args[3]);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException)
+        {
+            error = "неверный путь: " + ex.Message;
+            return null;
+        }
+        if (string.Equals(source, target, PathComparison))
+        {
+            error = "source и target — один и тот же файл";
+            return null;
+        }
+        // Обе стороны должны лежать в одной папке: File.Move в пределах тома — атомарное переименование.
+        var sourceDir = Path.GetDirectoryName(source);
+        var targetDir = Path.GetDirectoryName(target);
+        if (sourceDir is null || targetDir is null || !string.Equals(sourceDir, targetDir, PathComparison))
+        {
+            error = "новый файл должен лежать в той же папке, что и заменяемый";
             return null;
         }
 
-        exe = Path.GetFullPath(exe);
-        fresh = Path.GetFullPath(fresh);
-        string Quote(string a) => "\"" + a.Replace("\"", "\\\"") + "\"";
-        var launchArgs = string.Join(' ', args.Append(SkipFlag).Select(Quote));
-        var script = """
-            @echo off
-            chcp 65001 >nul
-            set /a n=0
-            :retry
-            move /y "{FRESH}" "{EXE}" >nul 2>&1
-            if not errorlevel 1 goto done
-            set /a n+=1
-            if %n% geq 60 goto fail
-            ping -n 2 127.0.0.1 >nul
-            goto retry
-            :done
-            start "" "{EXE}" {ARGS}
-            goto end
-            :fail
-            echo Could not replace the file. The new version is here: {FRESH}
-            pause
-            :end
-            (goto) 2>nul & del "%~f0"
-            """
-            .Replace("{FRESH}", fresh).Replace("{EXE}", exe).Replace("{ARGS}", launchArgs);
-
-        var scriptPath = Path.Combine(Path.GetTempPath(), "conexy-update-" + Guid.NewGuid().ToString("N") + ".cmd");
-        File.WriteAllText(scriptPath, script.Replace("\r\n", "\n").Replace("\n", "\r\n"), new System.Text.UTF8Encoding(false));
-
-        Process.Start(new ProcessStartInfo("cmd.exe")
+        string? sha256 = null;
+        var relaunch = new List<string>();
+        for (var i = 4; i < args.Length; i++)
         {
-            ArgumentList = { "/c", scriptPath },
-            UseShellExecute = false,
-            CreateNoWindow = true,
-        });
+            if (args[i].Equals(Sha256Option, StringComparison.Ordinal))
+            {
+                if (i + 1 >= args.Length)
+                {
+                    error = $"после {Sha256Option} нужен SHA-256";
+                    return null;
+                }
+                var hex = args[++i];
+                if (hex.Length != 64 || !hex.All(Uri.IsHexDigit))
+                {
+                    error = "SHA-256 должен быть 64 hex-символа";
+                    return null;
+                }
+                sha256 = hex.ToLowerInvariant();
+                continue;
+            }
+            if (args[i].Equals(RelaunchOption, StringComparison.Ordinal))
+            {
+                // Всё после --relaunch — аргументы новой версии, их содержимое не разбираем.
+                relaunch.AddRange(args[(i + 1)..]);
+                break;
+            }
+            error = "неизвестный аргумент: " + args[i];
+            return null;
+        }
 
-        Console.WriteLine($"Версия v{version} скачана. Окно закроется, через несколько секунд откроется новая.");
-        return 0;
+        return new ApplyUpdateCommand(parentPid, source, target, sha256, relaunch.ToArray());
+    }
+
+    /// <summary>
+    /// Аргументы скрытого процесса замены. Строитель и <see cref="ParseApplyUpdateArgs"/> — один контракт:
+    /// тест проверяет, что собранный список разбирается ребёнком обратно в те же значения.
+    /// </summary>
+    internal static string[] BuildApplyUpdateArguments(
+        int parentPid, string source, string target, string? expectedSha256, IReadOnlyList<string> relaunchArgs)
+    {
+        var arguments = new List<string>
+        {
+            ApplyUpdateFlag,
+            parentPid.ToString(CultureInfo.InvariantCulture),
+            source,
+            target,
+        };
+        if (expectedSha256 is { Length: 64 })
+        {
+            arguments.Add(Sha256Option);
+            arguments.Add(expectedSha256.ToLowerInvariant());
+        }
+        arguments.Add(RelaunchOption);
+        arguments.AddRange(relaunchArgs);
+        return arguments.ToArray();
+    }
+
+    /// <summary>
+    /// Запускает скрытый процесс того же exe, который и выполнит замену. Возвращает null, если процесс
+    /// принял работу, или текст ошибки. Ждать его завершения нельзя: он ждёт нашего выхода, поэтому
+    /// наблюдаем только мгновенный отказ (плохие аргументы) — его ещё можно показать пользователю.
+    /// </summary>
+    private static async Task<string?> HandoffAsync(
+        string runnerExe, string target, string fresh, string? expectedSha256, string[] launchArgs)
+    {
+        var psi = new ProcessStartInfo(runnerExe)
+        {
+            UseShellExecute = false,   // в связке с CreateNoWindow окно обновления не появляется
+            CreateNoWindow = true,
+        };
+        foreach (var argument in BuildApplyUpdateArguments(
+                     Environment.ProcessId, Path.GetFullPath(fresh), Path.GetFullPath(target), expectedSha256, launchArgs))
+            psi.ArgumentList.Add(argument);
+
+        Process? child;
+        try
+        {
+            child = Process.Start(psi);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException
+                                       or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return "не удалось запустить процесс замены: " + ex.Message;
+        }
+        if (child is null)
+            return "не удалось запустить процесс замены";
+
+        using (child)
+        {
+            try
+            {
+                using var probe = new CancellationTokenSource(HandoffStartupProbe);
+                await child.WaitForExitAsync(probe.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return null; // процесс жив и ждёт нашего выхода — handoff принят
+            }
+            return child.ExitCode == ApplyExitOk
+                ? null
+                : $"процесс замены завершился с кодом {child.ExitCode}; журнал: {target}.update.log";
+        }
+    }
+
+    /// <summary>
+    /// Скрытая команда замены (Program.cs вызывает до Ui.Init/конфига/входа). Коды выхода:
+    /// 0 — успех; 1 — неожиданная ошибка; 2 — неверные аргументы; 3 — текущий процесс не вышел вовремя;
+    /// 4 — замена не удалась; 5 — заменённый файл не прошёл проверку; 6 — не удалось запустить новую версию.
+    /// </summary>
+    internal static async Task<int> RunApplyUpdateAsync(string[] args)
+    {
+        var command = ParseApplyUpdateArgs(args, out var parseError);
+        if (command is null)
+        {
+            TryWriteStderr("[apply-update] " + parseError);
+            return ApplyExitInvalidArguments;
+        }
+
+        var logPath = command.TargetPath + ".update.log";
+        try
+        {
+            return await ApplyUpdateAsync(command, logPath);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            UpdateLog(logPath, "НЕОЖИДАННАЯ ОШИБКА: " + ex.GetType().Name + ": " + ex.Message);
+            if (command.RelaunchArgs.Length > 0 && !IsProcessAlive(command.ParentPid))
+                RelaunchAfterFailure(command, logPath);
+            return ApplyExitUnexpected;
+        }
+    }
+
+    private static async Task<int> ApplyUpdateAsync(ApplyUpdateCommand command, string logPath)
+    {
+        UpdateLog(logPath, $"старт: parent={command.ParentPid}, source=\"{command.SourcePath}\", target=\"{command.TargetPath}\", " +
+                           $"sha256={command.ExpectedSha256 ?? "нет"}, relaunch=[{string.Join(", ", command.RelaunchArgs)}]");
+
+        if (!File.Exists(command.SourcePath))
+            return FailApply(command, logPath, ApplyExitReplaceFailed, "нового файла нет: " + command.SourcePath);
+
+        long expectedSize;
+        try
+        {
+            expectedSize = new FileInfo(command.SourcePath).Length;
+            if (expectedSize == 0)
+                return FailApply(command, logPath, ApplyExitReplaceFailed, "новый файл пустой — замена отменена");
+            if (!await LooksLikeExecutableFileAsync(command.SourcePath))
+                return FailApply(command, logPath, ApplyExitReplaceFailed, "новый файл не похож на исполняемый — замена отменена");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return FailApply(command, logPath, ApplyExitReplaceFailed, "не удалось прочитать новый файл: " + ex.Message);
+        }
+
+        switch (await WaitForParentExitAsync(command.ParentPid, ParentExitTimeout))
+        {
+            case ParentWait.StillRunning:
+                return FailApply(command, logPath, ApplyExitParentStillRunning,
+                    $"процесс {command.ParentPid} не завершился за {ParentExitTimeout.TotalSeconds:0} с; новый файл оставлен для повтора");
+            case ParentWait.CannotObserve:
+                return FailApply(command, logPath, ApplyExitParentStillRunning,
+                    $"не удалось дождаться процесса {command.ParentPid}; новый файл оставлен для повтора");
+        }
+        UpdateLog(logPath, "текущий процесс завершился — заменяю файл");
+
+        var replace = await ReplaceWithRetryAsync(command.SourcePath, command.TargetPath);
+        if (!replace.Ok)
+            return FailApply(command, logPath, ApplyExitReplaceFailed,
+                "не удалось заменить файл: " + (replace.Error ?? "неизвестная ошибка"));
+        UpdateLog(logPath, $"файл заменён ({expectedSize} байт), прежняя версия: \"{command.TargetPath}.old\"");
+
+        var verifyError = await VerifyReplacedAsync(command.TargetPath, expectedSize, command.ExpectedSha256);
+        if (verifyError is not null)
+        {
+            var rollbackError = RollbackReplace(command.TargetPath);
+            UpdateLog(logPath, "проверка не прошла: " + verifyError +
+                               (rollbackError is null ? "; прежняя версия восстановлена" : "; откат не удался: " + rollbackError));
+            return FailApply(command, logPath, ApplyExitVerifyFailed, "заменённый файл не прошёл проверку");
+        }
+        UpdateLog(logPath, command.ExpectedSha256 is null
+            ? "проверка пройдена: размер совпал"
+            : "проверка пройдена: размер и SHA-256 совпали");
+
+        if (command.RelaunchArgs.Length == 0)
+        {
+            UpdateLog(logPath, "готово: замена выполнена, перезапуск не требовался");
+            return ApplyExitOk;
+        }
+
+        var relaunchError = StartDetached(command.TargetPath, command.RelaunchArgs);
+        if (relaunchError is not null)
+        {
+            UpdateLog(logPath, "замена выполнена, но новую версию запустить не удалось: " + relaunchError);
+            // Пользователь не должен остаться без приложения: пробуем вернуть прежнюю версию.
+            var backup = command.TargetPath + ".old";
+            if (File.Exists(backup))
+            {
+                var fallbackError = StartDetached(backup, WithoutUpdatedFlag(command.RelaunchArgs));
+                UpdateLog(logPath, fallbackError is null
+                    ? "запущена прежняя версия"
+                    : "прежнюю версию тоже запустить не удалось: " + fallbackError);
+            }
+            return ApplyExitRelaunchFailed;
+        }
+        UpdateLog(logPath, "готово: файл заменён, новая версия запущена");
+        return ApplyExitOk;
+    }
+
+    /// <summary>Ошибка: пишем её и, если текущий процесс уже вышел, возвращаем окно прежней версией.</summary>
+    private static int FailApply(ApplyUpdateCommand command, string logPath, int exitCode, string message)
+    {
+        UpdateLog(logPath, "ОШИБКА: " + message);
+        if (command.RelaunchArgs.Length > 0 && !IsProcessAlive(command.ParentPid))
+            RelaunchAfterFailure(command, logPath);
+        return exitCode;
+    }
+
+    private enum ParentWait
+    {
+        Exited,
+        StillRunning,
+        CannotObserve,
+    }
+
+    /// <summary>
+    /// OS-ожидание выхода родительского процесса: без sleep-циклов и ping. Если процесса уже нет —
+    /// это не ошибка: child мог стартовать, когда текущий процесс успел завершиться.
+    /// </summary>
+    private static async Task<ParentWait> WaitForParentExitAsync(int parentPid, TimeSpan timeout)
+    {
+        Process parent;
+        try
+        {
+            parent = Process.GetProcessById(parentPid);
+        }
+        catch (ArgumentException)
+        {
+            return ParentWait.Exited;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return ParentWait.CannotObserve;
+        }
+
+        using (parent)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(timeout);
+                await parent.WaitForExitAsync(cts.Token);
+                return ParentWait.Exited;
+            }
+            catch (OperationCanceledException)
+            {
+                return ParentWait.StillRunning;
+            }
+            catch (InvalidOperationException)
+            {
+                return ParentWait.CannotObserve;
+            }
+        }
+    }
+
+    private sealed record ReplaceResult(bool Ok, string? Error);
+
+    private static async Task<ReplaceResult> ReplaceWithRetryAsync(string source, string target)
+    {
+        var backup = target + ".old";
+        string? lastError = null;
+        for (var attempt = 0; attempt <= ReplaceRetryDelays.Length; attempt++)
+        {
+            if (TryReplaceOnce(source, target, backup, out var error))
+                return new ReplaceResult(true, null);
+            lastError = error;
+            if (attempt == ReplaceRetryDelays.Length)
+                break;
+            await Task.Delay(ReplaceRetryDelays[attempt]);
+        }
+
+        // Все попытки провалились: если target остался отсутствующим, а резервная копия есть — возвращаем её.
+        if (!File.Exists(target) && File.Exists(backup))
+        {
+            try
+            {
+                File.Move(backup, target);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                lastError += $"; вернуть прежнюю версию не удалось ({ex.Message}), она лежит в {backup}";
+            }
+        }
+        return new ReplaceResult(false, lastError ?? "неизвестная ошибка");
+    }
+
+    /// <summary>
+    /// Одна попытка атомарной замены: target → target.old, source → target. Если второй шаг не прошёл
+    /// (антивирус держит файл), прежняя версия возвращается на место — целевой exe не должен исчезнуть.
+    /// Тесты вызывают этот шов напрямую, без процессов.
+    /// </summary>
+    internal static bool TryReplaceOnce(string source, string target, out string error) =>
+        TryReplaceOnce(source, target, target + ".old", out error);
+
+    private static bool TryReplaceOnce(string source, string target, string backup, out string error)
+    {
+        error = string.Empty;
+        if (!File.Exists(source))
+        {
+            error = "новый файл не найден: " + source;
+            return false;
+        }
+
+        try
+        {
+            // Прошлая попытка могла успеть унести target в backup — возвращаем его перед новой попыткой.
+            if (!File.Exists(target) && File.Exists(backup))
+                File.Move(backup, target);
+            if (File.Exists(target))
+                File.Move(target, backup, overwrite: true);   // запущенный exe Windows переименовать можно
+            try
+            {
+                File.Move(source, target, overwrite: true);
+            }
+            catch
+            {
+                // Второй шаг не прошёл — возвращаем прежнюю версию, чтобы не оставить пользователя без exe.
+                if (!File.Exists(target) && File.Exists(backup))
+                    File.Move(backup, target);
+                throw;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = ex.GetType().Name + ": " + ex.Message;
+            return false;
+        }
+    }
+
+    private static string? RollbackReplace(string target)
+    {
+        var backup = target + ".old";
+        if (!File.Exists(backup))
+            return "прежней версии для отката нет";
+        try
+        {
+            File.Move(backup, target, overwrite: true);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ex.GetType().Name + ": " + ex.Message;
+        }
+    }
+
+    private static async Task<string?> VerifyReplacedAsync(string target, long expectedSize, string? expectedSha256)
+    {
+        if (!File.Exists(target))
+            return "заменённый файл не найден";
+        var size = new FileInfo(target).Length;
+        if (size != expectedSize)
+            return $"размер заменённого файла {size} не совпал с ожидаемым {expectedSize}";
+        if (expectedSha256 is { Length: 64 })
+        {
+            var actual = await Sha256Async(target);
+            if (!string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                return "SHA-256 заменённого файла не совпал";
+        }
+        return null;
+    }
+
+    private static async Task<bool> LooksLikeExecutableFileAsync(string path)
+    {
+        var header = new byte[4];
+        // FileShare.ReadWrite | Delete: антивирус может сканировать только что скачанный файл.
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var read = await stream.ReadAsync(header);
+        return LooksLikeExecutable(header.AsSpan(0, read));
+    }
+
+    /// <summary>--updated больше не правда, если обновление не применилось: новую версию с ним не запускаем.</summary>
+    private static string[] WithoutUpdatedFlag(IReadOnlyList<string> args) =>
+        args.Where(a => !a.Equals("--updated", StringComparison.Ordinal)).ToArray();
+
+    private static void RelaunchAfterFailure(ApplyUpdateCommand command, string logPath)
+    {
+        var backup = command.TargetPath + ".old";
+        var exe = File.Exists(command.TargetPath) ? command.TargetPath
+            : File.Exists(backup) ? backup
+            : null;
+        if (exe is null)
+        {
+            UpdateLog(logPath, "запускать нечего: exe не найден");
+            return;
+        }
+        var error = StartDetached(exe, WithoutUpdatedFlag(command.RelaunchArgs));
+        UpdateLog(logPath, error is null
+            ? "запущена прежняя версия из \"" + exe + "\""
+            : "не удалось запустить приложение: " + error);
+    }
+
+    /// <summary>
+    /// Запуск приложения после замены. Консоль скрытого updater'а отсоединяем: иначе новая версия
+    /// унаследует невидимую консоль и останется без окна — из процесса без консоли Windows создаёт своё.
+    /// </summary>
+    private static string? StartDetached(string exe, IReadOnlyList<string> args)
+    {
+        DetachConsole();
+        try
+        {
+            var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
+            foreach (var argument in args)
+                psi.ArgumentList.Add(argument);
+            using var started = Process.Start(psi);
+            return started is null ? "процесс не запустился" : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                       or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return ex.GetType().Name + ": " + ex.Message;
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FreeConsole();
+
+    private static void DetachConsole()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        try
+        {
+            _ = FreeConsole();
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+        }
+    }
+
+    private static bool IsProcessAlive(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return true; // процесс есть, но недоступен — считаем живым, чтобы не запустить второй экземпляр
+        }
+    }
+
+    /// <summary>Журнал обновления рядом с exe (append): при скрытом процессе это единственный след результата.</summary>
+    private static void UpdateLog(string logPath, string message)
+    {
+        var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} [apply-update] {message}";
+        try
+        {
+            if (File.Exists(logPath) && new FileInfo(logPath).Length > MaxUpdateLogBytes)
+                File.WriteAllText(logPath, string.Empty);
+            File.AppendAllText(logPath, line + Environment.NewLine);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            // Папка только для чтения: журнал не пишем, но замену это не должно останавливать.
+        }
+        TryWriteStderr(line);
+    }
+
+    private static void TryWriteStderr(string message)
+    {
+        try
+        {
+            Console.Error.WriteLine(message);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+        }
     }
 
     private const int MaxAttempts = 20;
@@ -375,7 +934,11 @@ public static class Updater
         return header.Length > 0;
     }
 
-    /// <summary>Скачивает и подменяет exe, затем запускает новую версию и ждёт её завершения. Возвращает её код выхода.</summary>
+    /// <summary>
+    /// Скачивает и проверяет новую версию. На Windows передаёт замену скрытому процессу и просит
+    /// вызывающего завершиться (возвращает 0): только после выхода текущего процесса child подменит exe.
+    /// На Unix заменяет на месте и возвращает код выхода новой версии.
+    /// </summary>
     public static async Task<int?> ApplyAsync(ClientInfo info, string[] args)
     {
         var exe = ExePath;
@@ -436,19 +999,48 @@ public static class Updater
                 return null;
             }
 
-            try
+            // INTERNAL_UPDATE_HANDOFF: на Windows занятый exe нельзя перезаписать, поэтому замену делает
+            // отдельный процесс этого же exe: он дождётся нашего выхода, атомарно подменит файл (с бэкоффом
+            // на антивирус/блокировку), проверит SHA-256, допишет журнал рядом с exe и запустит новую версию.
+            // Никаких .cmd и ping-пауз.
+            var launchArgs = args;
+            if (!args.Contains(SkipFlag))
+                launchArgs = [.. args, SkipFlag];
+
+            if (!OperatingSystem.IsWindows())
             {
-                File.Move(exe, exe + ".old", overwrite: true);
-                File.Move(fresh, exe);
+                // Unix: запущенный файл можно переименовать на месте, а перезапуск из отдельного процесса
+                // отнял бы терминал у оболочки. Поэтому там остаётся прямая замена и ожидание новой версии.
+                try
+                {
+                    File.Move(exe, exe + ".old", overwrite: true);
+                    File.Move(fresh, exe);
+                }
+                catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
+                {
+                    if (!File.Exists(exe) && File.Exists(exe + ".old"))
+                        File.Move(exe + ".old", exe);
+                    throw;
+                }
+                Console.WriteLine($"Обновлено до v{info.Version}. Запускаю…\n");
+                var relaunch = new ProcessStartInfo(exe) { UseShellExecute = false };
+                foreach (var a in launchArgs)
+                    relaunch.ArgumentList.Add(a);
+                using var started = Process.Start(relaunch);
+                if (started is null)
+                    return 0;
+                await started.WaitForExitAsync();
+                return started.ExitCode;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+
+            var handoffError = await HandoffAsync(exe, exe, fresh, expected, launchArgs);
+            if (handoffError is not null)
             {
-                // Запущенный exe нельзя подменить на лету (антивирус, блокировка проводника, старый .old занят): возвращаем
-                // как было и передаём замену вспомогательному скрипту: он дождётся выхода этой программы.
-                if (!File.Exists(exe) && File.Exists(exe + ".old"))
-                    File.Move(exe + ".old", exe);
-                return ScheduleReplace(exe, fresh, args, info.Version);
+                Ui.Error("Не удалось передать замену файла процессу обновления: " + handoffError);
+                return null;
             }
+            Console.WriteLine($"Новая версия v{info.Version} скачана. После закрытия окна файл будет заменён, и она откроется заново.");
+            return 0;
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or OperationCanceledException)
         {
@@ -456,17 +1048,6 @@ public static class Updater
             Ui.Error("Не удалось обновиться: " + ex.Message + " — повторите /update, скачивание продолжится с того же места.");
             return null;
         }
-
-        Console.WriteLine($"Обновлено до v{info.Version}. Запускаю…\n");
-        var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
-        foreach (var a in args)
-            psi.ArgumentList.Add(a);
-        psi.ArgumentList.Add(SkipFlag);
-        using var child = Process.Start(psi);
-        if (child is null)
-            return 0;
-        await child.WaitForExitAsync();
-        return child.ExitCode;
     }
 
     /// <summary>UPDATE_INTEGRITY: проверка подписи Authenticode через WinVerifyTrust (без UI и без проверки отзыва онлайн).</summary>

@@ -89,29 +89,41 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
         _deviceRemote.DropConnection(Context.ConnectionId);
         _phones.Unregister(Context.ConnectionId);
 
-        // Завершаем незавершённый запрос добавления рабочей области. Успешный исход, пришедший раньше
-        // (WorkspaceAddResult), не перетирается: FailPending трогает только ещё ожидающий запрос.
-        if (disconnectedDeviceUser is { } failedUser
-            && _workspaceResults.FailPending(failedUser, ConexyAI.Service.Device.DeviceWorkspaceResults.DisconnectedError))
+        // Завершаем незавершённые запросы добавления рабочей области ЭТОГО пользователя. Успешный
+        // исход, пришедший раньше (WorkspaceAddResult), не перетирается: FailPending трогает только
+        // ещё ожидающие запросы. Возвращаются id — по каждому рассылаем событие с его requestId,
+        // чтобы каждая вкладка закрыла именно свой запрос.
+        if (disconnectedDeviceUser is { } failedUser)
         {
-            _logger.LogWarning(
-                "Workspace add request of user {UserId} failed: the active PC connection {ConnectionId} dropped.",
-                failedUser, Context.ConnectionId);
+            var failedRequests = _workspaceResults.FailPending(
+                failedUser, ConexyAI.Service.Device.DeviceWorkspaceResults.DisconnectedError);
+            if (failedRequests.Count > 0)
+            {
+                _logger.LogWarning(
+                    "Workspace add requests of user {UserId} failed: the active PC connection {ConnectionId} dropped ({Count}).",
+                    failedUser, Context.ConnectionId, failedRequests.Count);
 
-            // Дублируем событием: веб может ждать именно OnWorkspaceAddResult, а опрос — страховка.
-            try
-            {
-                await Clients.User(failedUser.ToString()).SendAsync("OnWorkspaceAddResult", new
+                // Дублируем событием: веб может ждать именно OnWorkspaceAddResult, а опрос — страховка.
+                foreach (var requestId in failedRequests)
                 {
-                    projectId = (string?)null,
-                    projectName = (string?)null,
-                    cancelled = false,
-                    error = ConexyAI.Service.Device.DeviceWorkspaceResults.DisconnectedError,
-                }, CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Could not broadcast the failed workspace add for user {UserId}.", failedUser);
+                    try
+                    {
+                        await Clients.User(failedUser.ToString()).SendAsync("OnWorkspaceAddResult", new
+                        {
+                            requestId,
+                            projectId = (string?)null,
+                            projectName = (string?)null,
+                            cancelled = false,
+                            error = ConexyAI.Service.Device.DeviceWorkspaceResults.DisconnectedError,
+                        }, CancellationToken.None);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug(
+                            ex, "Could not broadcast the failed workspace add {RequestId} for user {UserId}.",
+                            requestId, failedUser);
+                    }
+                }
             }
         }
 
@@ -317,16 +329,27 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
     public Task<bool> RegisterDesktopDefault(bool visualDefault) =>
         Task.FromResult(_devices.SetVisualDefault(CallerId(), Context.ConnectionId, visualDefault));
     // VISUAL_DESKTOP: клиент на ПК сообщает результат «+ Добавить рабочее пространство…» —
-    // добавлено, отменено в диалоге или ошибка. Веб-окно получает событие и сразу снимает
-    // состояние «Добавляю…», не дожидаясь таймаута.
-    /// <summary>Результат добавления рабочей области: проект, отмена или ошибка.</summary>
-    public Task WorkspaceAddResult(string? projectId, string? projectName, bool cancelled, string? error)
+    // добавлено, отменено в диалоге или ошибка. requestId пришёл в событии AddWorkspace и
+    // возвращается сюда же: исход относится ровно к этому запросу, а не к «последнему» на пользователя.
+    // WORKSPACE_ADD_REQUEST: поздний/повторный ответ (например, после уже зафиксированного разрыва)
+    // не меняет состояние и не рассылается — иначе веб закрыл бы запрос успехом, хотя сервер записал ошибку.
+    /// <summary>Результат добавления рабочей области для конкретного запроса.</summary>
+    public Task WorkspaceAddResult(Guid requestId, string? projectId, string? projectName, bool cancelled, string? error)
     {
         var userId = CallerId();
         // Сохраняем исход для HTTP-опроса: он работает, даже если broadcast до веб-соединения не дошёл.
-        _workspaceResults.Report(userId, projectId, projectName, cancelled, error);
+        if (!_workspaceResults.Report(userId, requestId, projectId, projectName, cancelled, error))
+        {
+            _logger.LogInformation(
+                "Workspace add result ignored: request {RequestId} of user {UserId} is unknown, foreign or already finished.",
+                requestId, userId);
+            return Task.CompletedTask;
+        }
+
         return Clients.User(userId.ToString()).SendAsync(
-            "OnWorkspaceAddResult", new { projectId, projectName, cancelled, error }, Context.ConnectionAborted);
+            "OnWorkspaceAddResult",
+            new { requestId, projectId, projectName, cancelled, error },
+            Context.ConnectionAborted);
     }
 
     // ---- WEB_DEVICE: добавлено 2026-10-18 — запуск из веба «на моём ПК» ----

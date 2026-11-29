@@ -27,6 +27,8 @@ const BUTTON_CLASS = [
   'shadow-sm transition-colors hover:bg-[var(--bg-hover)] hover:text-[color:var(--text)]',
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--accent)]',
   'disabled:cursor-progress disabled:opacity-60',
+  // VISUAL_DESKTOP: узкое окно (<420px) оставляет только иконку, чтобы не отбирать место у заголовка.
+  'visual-console-btn',
 ].join(' ');
 
 export function VisualDesktopConsoleButton({ onToast }: VisualDesktopConsoleButtonProps) {
