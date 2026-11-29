@@ -146,6 +146,21 @@ internal static class HarnessGuardsTests
         Assert(!CommandTimeoutPolicy.WaitedForInput("All tests passed"), "a normal output is not input-waiting");
         Assert(CommandTimeoutPolicy.TimeoutMessage("ssh host", 120).Contains("доступны", StringComparison.Ordinal),
             "the timeout message tells the model that tools remain available");
+
+        // SHARED_CODE: the timeout table is one shared implementation now; these boundaries used to be
+        // covered only by the two (already diverging) per-project copies.
+        Assert(CommandTimeoutPolicy.Classify("ssh host") == CommandDuration.Interactive, "ssh is interactive");
+        Assert(CommandTimeoutPolicy.Classify("dotnet build") == CommandDuration.Long, "dotnet build is long");
+        Assert(CommandTimeoutPolicy.Classify("echo hi") == CommandDuration.Normal, "a plain command is normal");
+        Assert(CommandTimeoutPolicy.Classify(null) == CommandDuration.Normal, "a missing command is normal");
+        Assert(CommandTimeoutPolicy.Classify("sudo apt-get install -y curl") == CommandDuration.Long,
+            "an install stays long even behind sudo (long is checked before the interactive verb)");
+        Assert(CommandTimeoutPolicy.InteractiveSeconds == 120 && CommandTimeoutPolicy.NormalSeconds == 300
+               && CommandTimeoutPolicy.LongSeconds == 3_600 && CommandTimeoutPolicy.MaxSeconds == 3_600,
+            "the timeout table is 120/300/3600 with a 3600 s ceiling");
+        Assert(CommandTimeoutPolicy.Resolve("ssh host", 1) == 1, "an explicit timeout may go below the category");
+        Assert(CommandTimeoutPolicy.Resolve("ssh host", 0) == 120, "a non-positive explicit timeout falls back to the category");
+        Assert(CommandTimeoutPolicy.Resolve(null, null) == 300, "a missing command gets the normal default");
         return Task.CompletedTask;
     }
 }

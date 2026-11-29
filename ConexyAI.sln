@@ -6,6 +6,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ConexyAI.Tests", "ConexyAI.
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ConexyAI.Desktop", "ConexyAI.Desktop\ConexyAI.Desktop.csproj", "{D7CAF16F-5541-470D-B40F-E185A9A91244}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ConexyAI.Shared", "ConexyAI.Shared\ConexyAI.Shared.csproj", "{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -52,6 +54,18 @@ Global
 		{D7CAF16F-5541-470D-B40F-E185A9A91244}.Release|x64.Build.0 = Release|Any CPU
 		{D7CAF16F-5541-470D-B40F-E185A9A91244}.Release|x86.ActiveCfg = Release|Any CPU
 		{D7CAF16F-5541-470D-B40F-E185A9A91244}.Release|x86.Build.0 = Release|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Debug|x64.Build.0 = Debug|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Debug|x86.Build.0 = Debug|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Release|x64.ActiveCfg = Release|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Release|x64.Build.0 = Release|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Release|x86.ActiveCfg = Release|Any CPU
+		{3E8B1C42-7F5D-4B9A-9C61-2D4A8E6F0B17}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

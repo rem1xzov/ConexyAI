@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -100,6 +99,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
     private readonly Phone.IPhoneToolBridge? _phoneBridge;
     private readonly Phone.IPhoneApprovalService? _phoneApprovals;
     private readonly Phone.IPhoneNotifier? _phoneNotifier;
+    // ORCHESTRA_STATE: реестр живых команд. В продукте — синглтон из DI, поэтому раннеры в дочерних
+    // scope (помощники) видят ту же команду; в тестах — свежий реестр на тест (изоляция прогонов).
+    // Никаких статических словарей с состоянием команды у раннера больше нет.
+    private readonly ITeamExecutionRegistry _teamRegistry;
 
     // DESKTOP_AGENT: инструменты, которые на десктопе выполняет клиент (файлы и команды на ПК).
     private static readonly HashSet<string> DeviceTools = new(StringComparer.Ordinal)
@@ -693,17 +696,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
     private const int WorkerSilenceSeconds = 300;
     /// <summary>Весь прогон команды дольше этого обрывается принудительно.</summary>
     private const int TeamHardLimitSeconds = 20 * 60;
-    /// <summary>Активность помощников: ключ — (taskId, agentId).</summary>
-    private static readonly ConcurrentDictionary<(Guid Task, string Agent), DateTime> WorkerActivity = new();
-    private static readonly ConcurrentDictionary<(Guid Task, string Agent), string> WorkerLabels = new();
 
-    /// <summary>Отмечает прогресс помощника (вызывается из его шага).</summary>
-    private static void TouchWorker(Guid taskId, string agentId, string? label = null)
-    {
-        WorkerActivity[(taskId, agentId)] = DateTime.UtcNow;
-        if (label is { Length: > 0 })
-            WorkerLabels[(taskId, agentId)] = label;
-    }
+    /// <summary>
+    /// Отмечает прогресс помощника (вызывается из его шага). Активность живёт на прогоне команды:
+    /// нет живого прогона — нечего отмечать (раньше запись в процесс-глобальный словарь так и
+    /// оставалась в памяти после завершения команды).
+    /// </summary>
+    private void TouchWorker(Guid taskId, string agentId, string? label = null) =>
+        _teamRegistry.Find(taskId)?.TouchWorker(agentId, label);
 
     /// <summary>Устав помощника: он полноправный исполнитель своей роли, а не только исследователь.</summary>
     private const string TeamWorkerCharter =
@@ -1453,7 +1453,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
         // BACKGROUND_JOB: фоновые задачи песочницы (bash run_in_background=true, job_output/job_kill).
         IBackgroundJobService? backgroundJobs = null,
         // GOAL: долгоживущая цель чата (контекст раунда + инструменты goal_complete/goal_block).
-        IGoalService? goals = null)
+        IGoalService? goals = null,
+        // ORCHESTRA_STATE: реестр команд необязателен, чтобы тесты, собирающие раннер вручную,
+        // компилировались без изменений; в этом случае у раннера свой реестр (изоляция от процесса).
+        ITeamExecutionRegistry? teamRegistry = null)
     {
         _phoneBridge = phoneBridge;
         _phoneApprovals = phoneApprovals;
@@ -1494,6 +1497,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         _inputLease = inputLease;
         _backgroundJobs = backgroundJobs;
         _goals = goals;
+        _teamRegistry = teamRegistry ?? new TeamExecutionRegistry();
 
         var configured = agentOptions.Value.MaxIterations;
         // LOOP_GUARD: запасной вариант совпадает с дефолтом в конфигурации (25), чтобы отсутствие
@@ -1512,6 +1516,21 @@ public class ConexyAgentRunner : IConexyAgentRunner
     }
 
     public async Task<string> RunLoopAsync(ConexyJob job, ConversationContext context, CancellationToken ct = default)
+    {
+        try
+        {
+            return await RunLoopCoreAsync(job, context, ct);
+        }
+        finally
+        {
+            // ORCHESTRA_STATE: команда не переживает прогон. На успешном пути её уже снял
+            // DrainTeamAsync (вместе с ожиданием отчётов); на отмене или исключении снимаем и
+            // освобождаем здесь — иначе состояние команды осталось бы в реестре навсегда.
+            _teamRegistry.Remove(job.TaskId);
+        }
+    }
+
+    private async Task<string> RunLoopCoreAsync(ConexyJob job, ConversationContext context, CancellationToken ct)
     {
         _job = job;
         _profile = ProfileFor(job);
@@ -1913,7 +1932,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
             // ORCHESTRA_WATCH: ведущий обязан проверять команду не реже минуты, а не ждать молча.
             if (_profile.Mode == "coder" && _teamSpawned && _teamStatusNudges < 3
-                && TeamRuns.TryGetValue(taskId, out var watching)
+                && FindTeam(taskId) is { } watching
                 && watching.Workers.Any(w => w.Job is { IsCompleted: false })
                 && (_lastAgentsStatusAt is null || DateTime.UtcNow - _lastAgentsStatusAt > TimeSpan.FromSeconds(90)))
             {
@@ -2110,7 +2129,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 // Раньше ответ уходил пользователю, фоновые агенты отменялись через 20 с — и часть
                 // работы (обычно проверка) просто исчезала. Дожидаемся отчётов вместо обрыва.
                 if (_teamSpawned && teamFinishNudges < 3
-                    && TeamRuns.TryGetValue(taskId, out var liveTeam)
+                    && FindTeam(taskId) is { } liveTeam
                     && liveTeam.Workers.Any(w => w.Job is { IsCompleted: false }))
                 {
                     teamFinishNudges++;
@@ -3112,8 +3131,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
             LastOutcome = new TurnResult(reason, outcomeNote);
             _logger.LogInformation("Agent run finished: reason={Reason} task={TaskId}", LastOutcome.Code, taskId);
             await DrainTeamAsync(taskId);
-            // SUBAGENT_AUTONOMY: расход команды этого прогона больше не нужен.
-            TeamTokensSpent.TryRemove(taskId, out _);
+            // SUBAGENT_AUTONOMY: расход команды этого прогона исчезает вместе с TeamExecution.
             // AGENT_CURSOR: прогон закончился — экран снова свободен, курсоры не висят.
             _cursors?.Clear(taskId);
             _inputLease?.Release(_job.UserId, _agent.Id);
@@ -4067,7 +4085,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         if (helpersLeft < 2)
             return new ConexyToolResult(toolCallId,
                 $"spawn_agents: в этом прогоне уже запущено {_teamHelpers} помощников (максимум {MaxTeamHelpersPerRun}). Дальше работай сам.", true);
-        var teamSpent = TeamTokensSpent.TryGetValue(taskId, out var spent) ? spent : 0L;
+        var teamSpent = _teamRegistry.Find(taskId)?.TokensSpent ?? 0L;
         if (_runTokenBudget > 0 && teamSpent > _runTokenBudget / 2)
             return new ConexyToolResult(toolCallId,
                 "spawn_agents: помощники израсходовали больше половины доступного бюджета токенов. Дальше работай сам.", true);
@@ -4080,21 +4098,18 @@ public class ConexyAgentRunner : IConexyAgentRunner
         _teamReportsReviewed = false;
 
         var group = _hubContext.Clients.Group($"task_{taskId}");
-        var board = TeamBoards.GetOrAdd(taskId, _ => new ConcurrentQueue<TeamMessage>());
-        while (board.TryDequeue(out _)) { } // свежая доска на каждую команду
+        // RE_SPAWN: повторный spawn_agents — это продолжение команды, а не новая сессия: отчёты уже
+        // закончивших помощников должны остаться доступными, иначе ведущий теряет результаты их работы.
+        // Поэтому живой TeamExecution переиспользуется; новый создаётся, только если команды ещё нет.
+        var run = _teamRegistry.GetOrCreate(taskId, () => CancellationTokenSource.CreateLinkedTokenSource(ct));
+        while (run.Board.TryDequeue(out _)) { } // свежая доска на каждую команду
+        var cts = run.Cts;
 
         var subJob = _job;
         // BACKGROUND_AGENTS: ведущий НЕ ждёт команду. Раньше spawn_agents блокировал его на
         // Task.WhenAll: пока четыре помощника читали проект, ведущий простаивал, а весь их текст
         // всё равно попадал в его контекст одним куском. Теперь помощники работают в фоне, а отчёты
         // забираются инструментом agents_status — по мере готовности.
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        // RE_SPAWN: повторный spawn_agents — это продолжение команды, а не новая сессия: отчёты уже
-        // закончивших помощников должны остаться доступными, иначе ведущий теряет результаты их работы.
-        var run = TeamRuns.TryGetValue(taskId, out var existing) && !existing.Cts.IsCancellationRequested
-            ? existing
-            : new TeamRun(cts);
-        TeamRuns[taskId] = run;
         var offset = run.Workers.Count;
         run.MarkSpawn();
 
@@ -4251,20 +4266,21 @@ public class ConexyAgentRunner : IConexyAgentRunner
     /// <see cref="WorkerSilenceSeconds"/> отменяется и попадает в отчёт как «застрял» — ведущий не ждёт
     /// его вечно. Слишком долгий прогон команды обрывается целиком.
     /// </summary>
-    private async Task WatchTeamAsync(Guid taskId, TeamRun run, IClientProxy group)
+    private async Task WatchTeamAsync(Guid taskId, TeamExecution run, IClientProxy group)
     {
         try
         {
             while (true)
             {
                 await Task.Delay(TimeSpan.FromSeconds(20));
-                if (!TeamRuns.TryGetValue(taskId, out var current) || !ReferenceEquals(current, run))
+                // Команду сняли с учёта (дренаж/замена/выход прогона) — сторож больше не нужен.
+                if (!ReferenceEquals(_teamRegistry.Find(taskId), run))
                     return;
 
                 var now = DateTime.UtcNow;
                 foreach (var worker in run.Workers.Where(w => w.Job is { IsCompleted: false }))
                 {
-                    var last = WorkerActivity.TryGetValue((taskId, worker.Id), out var seen) ? seen : worker.StartedAt;
+                    var last = run.LastWorkerActivity(worker.Id) ?? worker.StartedAt;
                     var idle = (int)(now - last).TotalSeconds;
                     if (idle < WorkerSilenceSeconds) continue;
 
@@ -4337,7 +4353,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         {
             var finished = worker.Job is null || worker.Job.IsCompleted;
             var state = worker.Cancelled ? "остановлен" : worker.Failed ? "ошибка" : finished ? "готов" : "работает";
-            var last = WorkerActivity.TryGetValue((taskId, worker.Id), out var seen) ? seen : worker.StartedAt;
+            var last = run.LastWorkerActivity(worker.Id) ?? worker.StartedAt;
             var idle = Math.Max(0, (int)(DateTime.UtcNow - last).TotalSeconds);
             sb.Append("## ").Append(worker.Role).Append(" (").Append(worker.Id).Append("): ").Append(state)
               .Append(", последнее действие ").Append(idle).Append(" с назад");
@@ -4358,7 +4374,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
     private async Task<ConexyToolResult> AgentsStatusAsync(Guid taskId, JsonElement root, string toolCallId, CancellationToken ct)
     {
-        if (!TeamRuns.TryGetValue(taskId, out var run))
+        if (_teamRegistry.Find(taskId) is not { } run)
         {
             return new ConexyToolResult(
                 toolCallId,
@@ -4381,7 +4397,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         {
             var finished = worker.Job is null || worker.Job.IsCompleted;
             if (!finished) running++;
-            var last = WorkerActivity.TryGetValue((taskId, worker.Id), out var seen) ? seen : worker.StartedAt;
+            var last = run.LastWorkerActivity(worker.Id) ?? worker.StartedAt;
             var idle = (int)(now - last).TotalSeconds;
             var state = worker.Cancelled
                 ? "остановлен ведущим"
@@ -4391,7 +4407,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
             sb.AppendLine(TeamControl.StatusLine(worker.Role, worker.Id, state));
             if (!finished)
                 sb.AppendLine($"последнее действие: {idle} с назад" +
-                              (WorkerLabels.TryGetValue((taskId, worker.Id), out var label) ? $" · {label}" : string.Empty));
+                              (run.WorkerLabel(worker.Id) is { } label ? $" · {label}" : string.Empty));
             if (worker.Monitor.LoopSuspected)
                 sb.AppendLine($"⚠ цикл: {worker.Monitor.Diagnosis ?? "повторяющиеся действия"} " +
                               $"({worker.Monitor.LoopWarnings} предупреждений)");
@@ -4415,10 +4431,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
         return new ConexyToolResult(toolCallId, sb.ToString().TrimEnd(), false);
     }
 
-    /// <summary>Дождаться фоновых агентов (не дольше 20 с), затем остановить тех, кто не успел.</summary>
-    private static async Task DrainTeamAsync(Guid taskId)
+    /// <summary>
+    /// Дождаться фоновых агентов (не дольше 20 с), затем освободить состояние команды. Снимаем
+    /// команду с учёта сразу, чтобы status-инструменты и сторож больше её не видели, но сначала
+    /// даём помощникам шанс дописать отчёты — иначе их работа пропадёт вместе с прогоном.
+    /// </summary>
+    private async Task DrainTeamAsync(Guid taskId)
     {
-        if (!TeamRuns.TryRemove(taskId, out var run))
+        if (!_teamRegistry.TryRemove(taskId, out var run))
             return;
         try
         {
@@ -4431,74 +4451,24 @@ public class ConexyAgentRunner : IConexyAgentRunner
         }
         finally
         {
-            try { run.Cts.Cancel(); } catch (ObjectDisposedException) { }
-            run.Cts.Dispose();
+            // Отменяет и освобождает токены команды и помощников; идемпотентно.
+            run.Dispose();
         }
     }
 
-    // ORCHESTRA: доска сообщений команды на один прогон (taskId -> очередь). Живёт в памяти процесса;
-    // очищается при сборке новой команды и не переживает прогон.
-    private static readonly ConcurrentDictionary<Guid, ConcurrentQueue<TeamMessage>> TeamBoards = new();
-    // SUBAGENT_AUTONOMY: добавлено 2026-11-19 — расход токенов помощниками по taskId (ведущий его читает).
-    private static readonly ConcurrentDictionary<Guid, long> TeamTokensSpent = new();
     // LOCAL_WORKER: одна локальная модель обычно одна на машину — тяжёлые прогоны сериализуем.
+    // Это не состояние команды, а общий физический ресурс процесса, поэтому статика здесь уместна.
     private static readonly SemaphoreSlim LocalModelGate = new(1, 1);
 
-    // BACKGROUND_AGENTS: запущенные в фоне команды этого прогона.
-    private static readonly ConcurrentDictionary<Guid, TeamRun> TeamRuns = new();
-
     /// <summary>ORCHESTRA_LEAD_WAIT: есть ли в команде хотя бы один незавершённый помощник.</summary>
-    private static bool TeamStillWorking(Guid taskId) =>
-        TeamRuns.TryGetValue(taskId, out var run)
+    private bool TeamStillWorking(Guid taskId) =>
+        FindTeam(taskId) is { } run
         && run.Workers.Any(worker => worker.Job is { IsCompleted: false });
 
-    private static TeamRun? FindTeam(Guid taskId) =>
-        TeamRuns.TryGetValue(taskId, out var run) ? run : null;
+    private TeamExecution? FindTeam(Guid taskId) => _teamRegistry.Find(taskId);
 
-    private static TeamWorker? FindWorker(Guid taskId, string id) =>
+    private TeamWorker? FindWorker(Guid taskId, string id) =>
         FindTeam(taskId)?.Workers.FirstOrDefault(w => string.Equals(w.Id, id, StringComparison.Ordinal));
-
-    private sealed class TeamRun(CancellationTokenSource cts)
-    {
-        public CancellationTokenSource Cts { get; } = cts;
-        public List<TeamWorker> Workers { get; } = new();
-        // TEAM_SUPERVISION: сообщения/алерты от помощников, которые ведущий обязан увидеть.
-        public ConcurrentQueue<string> LeadInbox { get; } = new();
-        public DateTime StartedAt { get; } = DateTime.UtcNow;
-        // RE_SPAWN: время последнего запуска новой партии. Предел считается от него, а не от первой
-        // команды: иначе повторный spawn сразу упирался бы в общий таймаут и его гасил бы сторож.
-        public DateTime LastSpawnAt { get; private set; } = DateTime.UtcNow;
-        public void MarkSpawn() => LastSpawnAt = DateTime.UtcNow;
-        /// <summary>Сторож уже запущен — второй раз не поднимаем.</summary>
-        public bool WatchdogStarted { get; set; }
-    }
-
-    private sealed class TeamWorker(string id, string role)
-    {
-        public string Id { get; } = id;
-        public string Role { get; } = role;
-        // TEAM_FOLLOW_UP: задание и область нужны, чтобы продолжить работу помощника без пересборки команды.
-        public string Brief { get; set; } = string.Empty;
-        public IReadOnlyList<string> Scope { get; set; } = [];
-        public Task? Job { get; set; }
-        public string? Report { get; set; }
-        public bool Failed { get; set; }
-        public bool Cancelled { get; set; }
-        // TEAM_SUPERVISION: журнал всех действий, счётчик циклов и живой inbox команд от ведущего.
-        public TeamMonitor Monitor { get; } = new();
-        public ConcurrentQueue<string> Inbox { get; } = new();
-        public bool LoopSuspected { get; set; }
-        /// <summary>ORCHESTRA_WATCH: последняя активность помощника — по ней видно зависание.</summary>
-        public DateTime LastActivityUtc { get; set; } = DateTime.UtcNow;
-        /// <summary>ORCHESTRA_WATCH: чем он занимался в последний раз — это видит ведущий.</summary>
-        public string? LastLabel { get; set; }
-        /// <summary>ORCHESTRA_WATCH: отдельная отмена, чтобы убить только застрявшего.</summary>
-        public CancellationTokenSource? Cts { get; set; }
-        /// <summary>Начало работы — чтобы в отчёте была длительность, а не только «работает».</summary>
-        public DateTime StartedAt { get; set; } = DateTime.UtcNow;
-    }
-
-    private sealed record TeamMessage(string From, string To, string Text);
 
     private sealed record WorkerSpec(string Role, string Brief, IReadOnlyList<string> Scope, IReadOnlyList<string> After, bool Local = false, WorkerPreset Preset = WorkerPreset.Default);
 
@@ -4608,7 +4578,9 @@ public class ConexyAgentRunner : IConexyAgentRunner
         var taskId = job.TaskId;
         var chatId = job.ChatId;
 
-        var board = TeamBoards.TryGetValue(taskId, out var queue) ? queue.ToArray() : Array.Empty<TeamMessage>();
+        // ORCHESTRA: доска живёт на TeamExecution прогона — чужой прогон её не увидит.
+        var selfRun = FindTeam(taskId);
+        var board = selfRun?.Board.ToArray() ?? Array.Empty<TeamMessage>();
         var boardText = board.Length == 0
             ? string.Empty
             : "\n\nСообщения команды:\n" + string.Join("\n", board.Select(m => $"[{m.From} → {m.To}] {m.Text}"));
@@ -4636,7 +4608,6 @@ public class ConexyAgentRunner : IConexyAgentRunner
         var stalls = 0;
         var noWorkNudged = false;
         var selfWorker = FindWorker(taskId, identity.Id);
-        var selfRun = FindTeam(taskId);
         // Даже вне spawn_agents (workflow/одиночный worker) цикл ловит тот же монитор.
         var teamMonitor = selfWorker?.Monitor ?? new TeamMonitor();
 
@@ -4695,7 +4666,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 : await _subscriptionService.RecordAgentTokensAsync(job.UserId, job.ModelType, turn.Usage, ct);
             // SUBAGENT_AUTONOMY: ведущий видит расход команды и перестаёт делегировать на исходе бюджета.
             if (billed > 0)
-                TeamTokensSpent.AddOrUpdate(taskId, billed, (_, current) => current + billed);
+                selfRun?.AddTokens(billed);
             messages.Add(turn.Message);
             teamMonitor.RecordNote("text", ExtractTextContent(turn.Message));
 
@@ -5013,7 +4984,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
                 // TEAM_CONTROL: остановить одного застрявшего помощника, остальные продолжают работу.
                 case InterruptAgentTool:                {
-                    if (!TeamRuns.TryGetValue(taskId, out var interruptRun))
+                    if (FindTeam(taskId) is not { } interruptRun)
                         return new ConexyToolResult(toolCall.Id, "Команда не запускалась: останавливать некого.", true);
 
                     var requestedRole = GetString(root, "role");
@@ -5035,7 +5006,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 // повторяет сделанное. Работающий помощник отклоняется: сначала дождись его.
                 case TeamFollowUpTool:
                 {
-                    if (!TeamRuns.TryGetValue(taskId, out var followRun))
+                    if (FindTeam(taskId) is not { } followRun)
                         return new ConexyToolResult(toolCall.Id, "Команда не запускалась: продолжать некого.", true);
 
                     var followRole = GetString(root, "role");
@@ -5127,8 +5098,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                         return new ConexyToolResult(toolCall.Id, "Сообщение доставлено ведущему.", false);
                     }
 
-                    var teamBoard = TeamBoards.GetOrAdd(taskId, _ => new ConcurrentQueue<TeamMessage>());
-                    teamBoard.Enqueue(new TeamMessage(_agent.Role, targetRole, text));
+                    run?.Board.Enqueue(new TeamMessage(_agent.Role, targetRole, text));
                     await LogAsync(taskId, $"[team] {_agent.Role} → {targetRole}", ct);
                     return new ConexyToolResult(toolCall.Id, "Сообщение доставлено команде.", false);
                 }

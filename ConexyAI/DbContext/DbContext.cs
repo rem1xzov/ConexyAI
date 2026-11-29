@@ -70,6 +70,10 @@ public class DbConexy : Microsoft.EntityFrameworkCore.DbContext
     // GOAL: добавлено 2026-11-20 — долгоживущие цели чата (раунд-драйвер и API).
     public DbSet<ChatGoalEntity> ChatGoals => Set<ChatGoalEntity>();
 
+    // HANDOFF_PERSIST: добавлено 2026-11-29 — одноразовые коды передачи сессии живут в БД, а не
+    // в статических словарях процесса (переживают рестарт и общие для всех реплик).
+    public DbSet<HandoffCodeEntity> HandoffCodes => Set<HandoffCodeEntity>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);

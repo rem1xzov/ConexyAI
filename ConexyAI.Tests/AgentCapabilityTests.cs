@@ -1504,7 +1504,9 @@ internal static class AgentCapabilityTests
         ConexyAI.Service.Phone.IPhoneApprovalService? phoneApprovals = null,
         ConexyAI.Service.Phone.IPhoneNotifier? phoneNotifier = null,
         // HOOK_TRUST: канал подтверждений нужен хукам проекта (согласие на код из репозитория).
-        IPendingActionService? pendingActions = null)
+        IPendingActionService? pendingActions = null,
+        // ORCHESTRA_STATE: изоляция состояния команды между тестами (свежий реестр по умолчанию).
+        ITeamExecutionRegistry? teamRegistry = null)
     {
         var workspace = new ConexyWorkspaceService(
             Options.Create(new WorkspaceOptions { RootPath = workspaceRoot }),
@@ -1535,7 +1537,8 @@ internal static class AgentCapabilityTests
             mcpRegistryFactory: mcp is null ? null : new FakeMcpRegistryFactory(mcp),
             phoneBridge: phoneBridge,
             phoneApprovals: phoneApprovals,
-            phoneNotifier: phoneNotifier);
+            phoneNotifier: phoneNotifier,
+            teamRegistry: teamRegistry ?? new TeamExecutionRegistry());
 
         var job = new ConexyJob(Guid.NewGuid(), chatId ?? Guid.NewGuid(), userId ?? Guid.NewGuid(), mode, prompt, Incognito: incognito, UsePhone: usePhone);
         var context = new ConversationContext(job.TaskId, job.ChatId, job.UserId, runner.GetSystemPrompt(mode), job.Prompt, Incognito: incognito);

@@ -13,6 +13,11 @@
         <InternalsVisibleTo Include="ConexyAI.Tests" />
     </ItemGroup>
 
+    <!-- SHARED_CODE: UnifiedDiff / CommandTimeoutPolicy live in ConexyAI.Shared (one copy for server+desktop). -->
+    <ItemGroup>
+        <ProjectReference Include="..\ConexyAI.Shared\ConexyAI.Shared.csproj" />
+    </ItemGroup>
+
     <ItemGroup>
         <PackageReference Include="AngleSharp" Version="1.8.2" />
         <PackageReference Include="BCrypt.Net-Next" Version="4.2.0" />

@@ -16,6 +16,7 @@ ConexyAI — автономная агентская платформа: сер�
 |---|---|---|
 | `ConexyAI/` | Backend: API, SignalR-хаб, агентский рантайм, LLM-клиент, биллинг, БД | ASP.NET Core **net9.0**, EF Core, PostgreSQL |
 | `ConexyAI.Desktop/` | Тонкий клиент: консольный TUI + WinForms/PowerShell-сайдкары (bubble, оверлей курсоров). Инструменты выполняются **на ПК пользователя** и ходят на сервер по SignalR | C# net9.0, self-contained publish |
+| `ConexyAI.Shared/` | Общий чистый код сервера и десктопа: `UnifiedDiff` (генерация + разбор/применение патчей) и `CommandTimeoutPolicy` | net9.0, без внешних зависимостей |
 | `ConexyAI.Tests/` | Собственный консольный тест-раннер (без xUnit/NUnit) | net9.0, EF InMemory |
 | `frontend/` | Веб-SPA; Android-оболочка Capacitor грузит прод-сайт | React 18, Vite, TS |
 | `installer/` | Установщик Windows (Inno Setup) | — |
@@ -139,7 +140,7 @@ desktop pagination) — они падают так же на чистом `main`
 | Сборка system-промпта | `ConexyBackgroundWorker` + `Service/Prompts/PromptFragments` + `PromptEconomy` |
 | Диспетчер инструментов | `DispatchToolAsync`, device-ветка (`DeviceTools`), phone-ветка |
 | Отправка скриншотов/событий | `HandleDeviceScreenshotAsync`, `SendAgentStatusAsync` |
-| Субагенты | `SpawnAgentsAsync`, `ParseWorkerSpecs`, `RunWorkerAsync`, `TeamBoards` |
+| Субагенты | `SpawnAgentsAsync`, `ParseWorkerSpecs`, `RunWorkerAsync`, `ITeamExecutionRegistry`/`TeamExecution` (состояние команды — на прогоне, не в статике) |
 | Защита от петель | `AgentLoopGuard` (текст/повторы), `ComputerUseGuard` (экран), `AgentCompletionGuard` |
 | Экономия контекста | `AgentContextCompressor`, `ToolResultSpill`, `AgentHistoryCompactor`, `TokenMeter` |
 | Карта проекта | `RepoMapService` (+ `IRepoMapService`), инъекция в `RunLoopAsync` |

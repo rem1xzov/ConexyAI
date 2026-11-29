@@ -1,0 +1,38 @@
+# SHARED_CODE: the backend image is built with the REPOSITORY ROOT as its docker context (see
+# docker-compose.prod.yml) so that ConexyAI/ConexyAI.csproj can reference the sibling ConexyAI.Shared
+# project. Everything the backend build does not need is excluded here; ConexyAI/ and ConexyAI.Shared/
+# sources are the only inputs. The frontend image keeps its own context (./frontend + frontend/.dockerignore).
+
+# Build artefacts and VCS/IDE state.
+**/bin
+**/obj
+**/node_modules
+**/.vs
+**/.idea
+**/*.user
+**/conexy_workspaces
+**/*.log
+.git
+.gitignore
+
+# Deployment / local secrets and release output (never part of the image).
+.env
+.env.*
+.secrets
+*.pem
+*.jks
+*.keystore
+
+# Side trees the backend does not compile or copy.
+ConexyAI.Desktop
+ConexyAI.Tests
+frontend
+docker
+installer
+vscode-extension
+scripts
+bench-tmp
+eval-results
+dist
+publish
+.tmp-build

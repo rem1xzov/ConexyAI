@@ -8807,7 +8807,7 @@ html[data-plain-code='true'] .markdown strong.chat-term {
      MOBILE_DOM_GUARD: CSS-мобильная раскладка теперь на 820px, а JS isMobile пока на 768px
      (см. отчёт для root). Пока мобильного DOM нет (нет бургера), сайдбар должен оставаться
      в обычном потоке — иначе на 769–820px он стал бы оверлеем, который нечем закрыть.
-     body:has(.mobile-menu-btn) — CSS-двойник isMobile; после синхронизации JS его можно убрать.
+     — CSS-двойник isMobile; после синхронизации JS его можно убрать.
      Отступы панели вынесены отдельно: на узком десктопе они безвредны, а position/transform — нет. */
   .sidebar,
   .sidebar--collapsed {
@@ -8815,8 +8815,8 @@ html[data-plain-code='true'] .markdown strong.chat-term {
     padding-top: calc(14px + var(--safe-top-effective));
     padding-bottom: calc(14px + var(--safe-bottom-effective));
   }
-  body:has(.mobile-menu-btn) .sidebar,
-  body:has(.mobile-menu-btn) .sidebar--collapsed {
+  .sidebar,
+  .sidebar--collapsed {
     position: fixed;
     top: 0;
     left: 0;
@@ -8834,7 +8834,7 @@ html[data-plain-code='true'] .markdown strong.chat-term {
        belongsToHorizontalScroller.) */
     touch-action: pan-y;
   }
-  body:has(.mobile-menu-btn) .sidebar:not(.sidebar--collapsed) {
+  .sidebar:not(.sidebar--collapsed) {
     transform: translate3d(0, 0, 0);
   }
   /* MOBILE_DRAWER: mounted even while closed, because the swipe fades it in proportionally to the

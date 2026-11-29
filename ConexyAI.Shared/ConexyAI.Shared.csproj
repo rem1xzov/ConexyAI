@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- SHARED_CODE: server and desktop used to keep separate copies of the patch/timeout logic and
+         silently diverged. The canonical implementations live here now; both projects reference this
+         assembly. Pure logic only: no package references and no dependency on either host. -->
+    <PropertyGroup>
+        <TargetFramework>net9.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+</Project>

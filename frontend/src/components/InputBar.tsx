@@ -311,6 +311,24 @@ export function InputBar({
   // COMPOSER_EDIT: открыть выбранное сообщение прямо в поле ввода и поставить курсор в конец.
   // При ОТМЕНЕ возвращаем черновик, который был в поле до входа в правку.
   const valueRef = useRef(value);
+  // COMPOSER_HEIGHT: публикуем реальную высоту композера в CSS-токен. Тост и карточка
+  // подтверждения позиционируются относительно него, поэтому многострочный ввод/вложения/
+  // ошибки больше не наезжают на нижние панели из-за захардкоженных 74/110px.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const root = document.documentElement;
+    const observer = new ResizeObserver((entries) => {
+      const height = entries[0]?.contentRect.height;
+      if (height) root.style.setProperty('--composer-h', Math.round(height) + 'px');
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      root.style.removeProperty('--composer-h');
+    };
+  }, []);
   valueRef.current = value;
   const editPrevRef = useRef<{ content: string; previous: string } | null>(null);
 
@@ -1068,7 +1086,7 @@ export function InputBar({
     />
   );
   return (
-    <div className="inputbar-wrap">
+    <div className="inputbar-wrap" ref={wrapRef}>
       {skillsOpen && <SkillsDialog onClose={() => setSkillsOpen(false)} />}
       {limitHint && (
         <div className="inputbar-limit">{t('input.maxFiles')}</div>

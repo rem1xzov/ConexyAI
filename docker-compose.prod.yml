@@ -98,7 +98,10 @@ services:
 
   backend:
     build:
-      context: ./ConexyAI
+      # SHARED_CODE: repo root, not ./ConexyAI — ConexyAI.csproj references the sibling ConexyAI.Shared
+      # project, and Docker build contexts cannot reach outside their root. The root .dockerignore trims it.
+      context: .
+      dockerfile: ConexyAI/Dockerfile
     image: conexy-backend:latest
     container_name: conexy_backend
     restart: unless-stopped

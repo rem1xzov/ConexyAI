@@ -1035,7 +1035,10 @@ Task TestSandboxSessionStateAsync()
         documentService: null!,
         Options.Create(new AgentOptions { MaxIterations = 5, AuditTimeoutSeconds = auditTimeoutSeconds }),
         webPageFetcher: null!,
-        chatSearch: null!);
+        chatSearch: null!,
+        // ORCHESTRA_STATE: свежий реестр на каждый тест — состояние команды одного теста не должно
+        // протекать в другой (раньше оно жило в статических словарях процесса).
+        teamRegistry: new TeamExecutionRegistry());
 
     var job = new ConexyJob(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), modelType, "Создай app.js");
     var context = new ConversationContext(job.TaskId, job.ChatId, job.UserId, runner.GetSystemPrompt(job.ModelType), job.Prompt);

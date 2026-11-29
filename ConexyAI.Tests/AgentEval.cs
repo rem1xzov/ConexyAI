@@ -242,7 +242,9 @@ internal static class AgentEval
             scopeFactory: scopeFactory,
             // TEST_RUNNER: без него агент, которому велено прогнать тесты, получает «run_tests недоступен»
             // и тратит шаги на обход — стенд должен повторять продукт.
-            testRunnerService: new ConexyTestRunnerService(workspace));
+            testRunnerService: new ConexyTestRunnerService(workspace),
+            // ORCHESTRA_STATE: у стенда свой реестр команд — состояние не делится с другими прогонами.
+            teamRegistry: new TeamExecutionRegistry());
 
         var job = new ConexyJob(Guid.NewGuid(), chatId, Guid.NewGuid(), ConexyModelType.ConexyCoder, prompt);
         var context = new ConversationContext(job.TaskId, job.ChatId, job.UserId, runner.GetSystemPrompt(job.ModelType), prompt);
@@ -408,7 +410,9 @@ internal static class AgentEval
                     MaxSelfCorrectionAttempts = 5,
                 }),
                 webPageFetcher: null!,
-                chatSearch: null!);
+                chatSearch: null!,
+                // ORCHESTRA_STATE: свой реестр команд на каждый прогон стенда.
+                teamRegistry: new TeamExecutionRegistry());
 
             var job = new ConexyJob(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConexyModelType.ConexyCoder, task.Prompt);
             var context = new ConversationContext(job.TaskId, job.ChatId, job.UserId, runner.GetSystemPrompt(job.ModelType), job.Prompt);

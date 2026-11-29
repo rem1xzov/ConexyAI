@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using ConexyAI.Configuration;
 using ConexyAI.Contract;
@@ -39,17 +38,16 @@ public class AuthController : ControllerBase
     private const string MobileChallengeCookie = "conexy_mobile_challenge";
     private const string MobileOutdatedMessage =
         "Эта версия приложения ConexyAI устарела. Обновите приложение до последней версии и войдите снова.";
-    private static readonly TimeSpan MobileHandoffTtl = TimeSpan.FromMinutes(2);
-    private static readonly ConcurrentDictionary<string, (TokenResponse Token, string Challenge, DateTime ExpiresUtc)> MobileHandoffs = new();
+    // HANDOFF_PERSIST: добавлено 2026-11-29 — коды обоих потоков (mobile handoff и DOMAIN_SSO)
+    // выдаёт и гасит IHandoffCodeService поверх БД. Раньше это были статические словари в этом
+    // контроллере: рестарт API или вторая реплика теряли код, и вход обрывался. Срок жизни кода
+    // остался прежним — 2 минуты (HandoffCodeService.Ttl).
 
     // DOMAIN_SSO: сессия одна на оба домена продукта (conexyai.ru и conexy.ru). Cookie __Host-
     // привязана к одному хосту, и браузер не отдаст её соседнему домену — переносить надо явно:
     // домен, где вход есть, выдаёт одноразовый код и уводит на другой, тот ставит у себя такую же
     // cookie и возвращает человека на ту же страницу. Код живёт две минуты и сжигается при первом
     // использовании (как mobile handoff), а адреса берутся только из ProductDomains.
-    private static readonly TimeSpan DomainHandoffTtl = TimeSpan.FromMinutes(2);
-    private static readonly ConcurrentDictionary<string, (Guid UserId, DateTime ExpiresUtc)> DomainHandoffs = new();
-
     private readonly ITokenService _tokenService;
     private readonly IWebHostEnvironment _environment;
     // GITHUB_OAUTH: добавлено 2026-09-19
@@ -63,6 +61,8 @@ public class AuthController : ControllerBase
     private readonly ITokenRevocationValidator _revocation;
     // EMAIL_VERIFICATION: добавлено 2026-09-24
     private readonly IEmailVerificationService _emailVerification;
+    // HANDOFF_PERSIST: добавлено 2026-11-29 — durable одноразовые коды вместо статических словарей.
+    private readonly IHandoffCodeService _handoffCodes;
 
     public AuthController(
         ITokenService tokenService,
@@ -73,7 +73,8 @@ public class AuthController : ControllerBase
         ILogger<AuthController> logger,
         IEmailAuthService emailAuthService,
         ITokenRevocationValidator revocation,
-        IEmailVerificationService emailVerification)
+        IEmailVerificationService emailVerification,
+        IHandoffCodeService handoffCodes)
     {
         _tokenService = tokenService;
         _environment = environment;
@@ -84,6 +85,7 @@ public class AuthController : ControllerBase
         _emailAuthService = emailAuthService;
         _revocation = revocation;
         _emailVerification = emailVerification;
+        _handoffCodes = handoffCodes;
     }
 
     /// <summary>
@@ -180,7 +182,12 @@ public class AuthController : ControllerBase
             return MobileMessagePage(StatusCodes.Status401Unauthorized, "Сессия на сайте не найдена. Вернитесь в приложение и нажмите «Войти» ещё раз.");
 
         _logger.LogInformation("Mobile login: the user {UserId} confirmed reusing the browser session.", session.Principal.FindFirst("sub")?.Value);
-        return MobileReturn(session.Response, codeChallenge!);
+
+        // HANDOFF_PERSIST: код привязан к пользователю (FK в БД), как и токен из сессии.
+        if (!session.Principal.TryGetUserId(out var userId))
+            return MobileMessagePage(StatusCodes.Status401Unauthorized, "Сессия на сайте не найдена. Вернитесь в приложение и нажмите «Войти» ещё раз.");
+
+        return await MobileReturnAsync(session.Response, codeChallenge!, userId, ct);
     }
 
     // MOBILE_HANDOFF: обмен одноразового кода на сессию. Код живёт две минуты и удаляется при
@@ -190,21 +197,25 @@ public class AuthController : ControllerBase
     // VISUAL_DESKTOP: у кода визуального десктопа Challenge пустой — этот код выпущен сервером уже
     // аутентифицированному клиенту и доставлен в его собственное локальное окно, поэтому PKCE к нему
     // не применяется и code_verifier не требуется (проверка ниже срабатывает только для мобильных кодов).
+    // HANDOFF_PERSIST: код гасится атомарно в БД до проверки verifier, поэтому одновременные обмены
+    // (или реплики) дают ровно одного победителя, а неудачная попытка тоже сжигает код.
     /// <summary>Exchanges the one-time handoff code from the app link (plus the PKCE verifier) for a JWT.</summary>
     [HttpPost("handoff")]
     [EnableRateLimiting(AuthRateLimitPolicies.GitHubOAuth)]
-    public IActionResult ExchangeHandoff([FromBody] MobileHandoffRequest? request)
+    public async Task<IActionResult> ExchangeHandoff(
+        [FromBody] MobileHandoffRequest? request, CancellationToken ct)
     {
-        if (request?.Code is not { Length: > 0 } code || !MobileHandoffs.TryRemove(code, out var entry))
+        if (request?.Code is not { Length: > 0 } code)
             return BadRequest(new { error = "code_expired" });
 
-        if (entry.ExpiresUtc < DateTime.UtcNow)
+        var entry = await _handoffCodes.ConsumeAsync(code, HandoffCodeKind.Mobile, ct);
+        if (entry is null || entry.Token is not { } token)
             return BadRequest(new { error = "code_expired" });
 
-        if (entry.Challenge.Length > 0 && !VerifyPkce(request.CodeVerifier, entry.Challenge))
+        if (entry.PkceChallenge.Length > 0 && !VerifyPkce(request.CodeVerifier, entry.PkceChallenge))
             return BadRequest(new { error = "invalid_code_verifier", message = MobileOutdatedMessage });
 
-        return Ok(entry.Token);
+        return Ok(token);
     }
 
     // VISUAL_DESKTOP: «визуальный рабочий стол» — консольный клиент открывает веб-приложение в своём
@@ -255,13 +266,9 @@ public class AuthController : ControllerBase
         }
 
         // Тот же одноразовый код, что у мобильного handoff (16 случайных байт hex), но с пустым
-        // Challenge — признаком того, что PKCE-verifier при обмене не требуется.
-        var code = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-        var now = DateTime.UtcNow;
-        MobileHandoffs[code] = (token, string.Empty, now.Add(MobileHandoffTtl));
-
-        foreach (var stale in MobileHandoffs.Where(pair => pair.Value.ExpiresUtc < now).Select(pair => pair.Key).ToList())
-            MobileHandoffs.TryRemove(stale, out _);
+        // Challenge — признаком того, что PKCE-verifier при обмене не требуется. Код лежит в БД,
+        // поэтому переживает рестарт API и виден второй реплике.
+        var code = await _handoffCodes.IssueMobileAsync(userId, token, string.Empty, ct);
 
         // Код — это сессия: ответ не должен осесть ни в одном кеше.
         Response.Headers.CacheControl = "no-store";
@@ -288,12 +295,9 @@ public class AuthController : ControllerBase
             return Redirect(AppendQuery($"https://{host}{path}", "sso=none"));
         }
 
-        var now = DateTime.UtcNow;
-        foreach (var stale in DomainHandoffs.Where(pair => pair.Value.ExpiresUtc < now).Select(pair => pair.Key).ToList())
-            DomainHandoffs.TryRemove(stale, out _);
-
-        var code = GenerateState();
-        DomainHandoffs[code] = (userId, now.Add(DomainHandoffTtl));
+        // HANDOFF_PERSIST: код теперь в БД (durable, одноразовый атомарный обмен). Метаданные —
+        // целевой хост, чтобы по журналу было видно, куда переносили сессию.
+        var code = await _handoffCodes.IssueDomainAsync(userId, host, ct);
         Response.Headers.CacheControl = "no-store";
         return Redirect($"https://{host}/api/auth/domain/consume?code={code}&next={Uri.EscapeDataString(path)}");
     }
@@ -309,8 +313,12 @@ public class AuthController : ControllerBase
         // в открытый редирект (см. ProductDomains.SafeLocalPath).
         var landing = ProductDomains.SafeLocalPath(next);
 
-        // Код одноразовый: TryRemove сжигает его даже при просроченном сроке — перебирать нечего.
-        if (code is not { Length: > 0 } || !DomainHandoffs.TryRemove(code, out var entry) || entry.ExpiresUtc < DateTime.UtcNow)
+        // Код одноразовый: атомарный consume в БД сжигает его при первой попытке. Неизвестный,
+        // просроченный или уже использованный код одинаково возвращает человека с sso=none.
+        var entry = code is { Length: > 0 }
+            ? await _handoffCodes.ConsumeAsync(code, HandoffCodeKind.Domain, ct)
+            : null;
+        if (entry is null)
             return Redirect(AppendQuery(landing, "sso=none"));
 
         var user = await _userRepository.GetByIdAsync(entry.UserId, ct);
@@ -502,7 +510,7 @@ public class AuthController : ControllerBase
                 if (!IsValidCodeChallenge(challenge))
                     return MobileMessagePage(StatusCodes.Status400BadRequest, MobileOutdatedMessage);
                 _logger.LogInformation("GitHub callback success: handing the session back to the app.");
-                return MobileReturn(token, challenge!);
+                return await MobileReturnAsync(token, challenge!, result.UserId, ct);
             }
 
             var redirectUrl = $"{frontendBase}/";
@@ -916,15 +924,12 @@ public class AuthController : ControllerBase
     /// к редиректу на незнакомую схему без жеста пользователя. Здесь есть и автоматический переход,
     /// и кнопка, если автопереход заблокирован.
     /// </remarks>
-    private IActionResult MobileReturn(TokenResponse token, string codeChallenge)
+    private async Task<IActionResult> MobileReturnAsync(
+        TokenResponse token, string codeChallenge, Guid userId, CancellationToken ct)
     {
-        // SEC_MOBILE_PKCE: 128 бит из CSPRNG вместо Guid; код связан с challenge приложения.
-        var code = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-        MobileHandoffs[code] = (token, codeChallenge, DateTime.UtcNow.Add(MobileHandoffTtl));
-
-        var now = DateTime.UtcNow;
-        foreach (var stale in MobileHandoffs.Where(pair => pair.Value.ExpiresUtc < now).Select(pair => pair.Key).ToList())
-            MobileHandoffs.TryRemove(stale, out _);
+        // SEC_MOBILE_PKCE: 128 бит из CSPRNG; код связан с challenge приложения. HANDOFF_PERSIST:
+        // лежит в БД, поэтому обмен переживает рестарт и работает на любой реплике API.
+        var code = await _handoffCodes.IssueMobileAsync(userId, token, codeChallenge, ct);
 
         var link = $"{MobileRedirectUri}?code={Uri.EscapeDataString(code)}";
         Response.Headers.CacheControl = "no-store";

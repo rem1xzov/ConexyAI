@@ -3,14 +3,20 @@
 #   build  -> dotnet/sdk:9.0   (restore + publish)
 #   dockercli -> docker:cli    (static Docker CLI copied into the runtime image)
 #   final  -> dotnet/aspnet:9.0 (non-root 'app' user)
+#
+# SHARED_CODE: the build context is the REPOSITORY ROOT (see docker-compose.prod.yml: `context: .`),
+# not ConexyAI/, because ConexyAI.csproj references the sibling ConexyAI.Shared project. The repo-root
+# .dockerignore keeps the context small; `docker build -f ConexyAI/Dockerfile .` works the same way.
 
 # ---- Build stage ----
 FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build
 WORKDIR /src
-COPY ["ConexyAI.csproj", "./"]
-RUN dotnet restore "ConexyAI.csproj"
-COPY . .
-RUN dotnet publish "ConexyAI.csproj" -c Release -o /app/publish /p:UseAppHost=false
+COPY ["ConexyAI/ConexyAI.csproj", "ConexyAI/"]
+COPY ["ConexyAI.Shared/ConexyAI.Shared.csproj", "ConexyAI.Shared/"]
+RUN dotnet restore "ConexyAI/ConexyAI.csproj"
+COPY ["ConexyAI/", "ConexyAI/"]
+COPY ["ConexyAI.Shared/", "ConexyAI.Shared/"]
+RUN dotnet publish "ConexyAI/ConexyAI.csproj" -c Release -o /app/publish /p:UseAppHost=false
 
 # ---- Docker CLI (used by the sandbox runner via DOCKER_HOST / socket proxy) ----
 FROM docker:cli AS dockercli

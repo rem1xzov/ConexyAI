@@ -8,7 +8,7 @@
         <AssemblyName>conexy</AssemblyName>
         <RootNamespace>ConexyAI.Desktop</RootNamespace>
         <InvariantGlobalization>true</InvariantGlobalization>
-        <Version>0.9.62</Version>
+        <Version>0.9.63</Version>
         <ApplicationIcon>conexy.ico</ApplicationIcon>
         <Company>ConexyAI</Company>
         <Product>ConexyAI Desktop</Product>
@@ -19,6 +19,11 @@
 
     <ItemGroup>
         <InternalsVisibleTo Include="ConexyAI.Tests" />
+    </ItemGroup>
+
+    <!-- SHARED_CODE: UnifiedDiff / CommandTimeoutPolicy live in ConexyAI.Shared (one copy for server+desktop). -->
+    <ItemGroup>
+        <ProjectReference Include="..\ConexyAI.Shared\ConexyAI.Shared.csproj" />
     </ItemGroup>
 
     <ItemGroup>

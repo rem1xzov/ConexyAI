@@ -983,6 +983,11 @@ internal static class AuthTests
         services.AddScoped<IEmailVerificationRepository, EmailVerificationRepository>();
         services.AddSingleton<IEmailSender>(new RecordingEmailSender());
         services.AddScoped<IEmailVerificationService, EmailVerificationService>();
+        // HANDOFF_PERSIST: добавлено 2026-11-29 — как в Program.cs: коды передачи сессии живут в БД
+        // (та же InMemory-база, что у остальных auth-сервисов) и шифруются перед записью.
+        services.AddScoped<IHandoffCodeRepository, HandoffCodeRepository>();
+        services.AddScoped<IHandoffCodeService, HandoffCodeService>();
+        services.AddSingleton<ISecretProtector>(new TestSecretProtector());
         services.AddSingleton<TimeProvider>(time ?? TimeProvider.System);
         services.AddSingleton<ITokenService, JwtTokenService>();
         services.AddConexyAuthSecurity();
@@ -1099,6 +1104,34 @@ internal static class AuthTests
     {
         public DateTimeOffset Now { get; set; } = start;
         public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    /// <summary>
+    /// HANDOFF_PERSIST: stands in for AES-GCM so a test can assert the stored handoff payload is not
+    /// the bare JWT, without pulling configuration/keys into the auth test host.
+    /// </summary>
+    private sealed class TestSecretProtector : ISecretProtector
+    {
+        private const string Prefix = "enc:";
+
+        public string? Protect(string? plaintext) =>
+            plaintext is null ? null : Prefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(plaintext));
+
+        public string? Unprotect(string? ciphertext)
+        {
+            if (ciphertext is null || ciphertext.Length <= Prefix.Length
+                || !ciphertext.StartsWith(Prefix, StringComparison.Ordinal))
+                return null;
+
+            try
+            {
+                return Encoding.UTF8.GetString(Convert.FromBase64String(ciphertext[Prefix.Length..]));
+            }
+            catch (FormatException)
+            {
+                return null;
+            }
+        }
     }
 
     /// <summary>

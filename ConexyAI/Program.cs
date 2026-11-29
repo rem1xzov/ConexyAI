@@ -241,6 +241,11 @@ builder.Services.AddScoped<IEmailAuthService, EmailAuthService>();
 builder.Services.AddScoped<IEmailVerificationRepository, EmailVerificationRepository>();
 builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
 builder.Services.AddScoped<IEmailVerificationService, EmailVerificationService>();
+// HANDOFF_PERSIST: добавлено 2026-11-29 — одноразовые коды передачи сессии (mobile/deep link и
+// DOMAIN_SSO) хранятся в БД с атомарным одноразовым обменом, поэтому перезапуск API и вторая
+// реплика больше не теряют код. Срок жизни кода — по-прежнему две минуты.
+builder.Services.AddScoped<IHandoffCodeRepository, HandoffCodeRepository>();
+builder.Services.AddScoped<IHandoffCodeService, HandoffCodeService>();
 // EMAIL_VERIFICATION: код живёт по своему таймеру (срок годности и кулдаун повторной отправки),
 // поэтому часы берём из DI — в тестах их подменяет ManualTime.
 builder.Services.AddSingleton(TimeProvider.System);
@@ -376,6 +381,10 @@ builder.Services.AddSingleton<IConexyGitHubService, ConexyGitHubService>();
 builder.Services.AddSingleton<IConexyQueue, ConexyQueue>();
 builder.Services.AddSingleton<IConexyQueueGuard, ConexyQueueGuard>();
 builder.Services.AddSingleton<IConexyCancellationRegistry, ConexyCancellationRegistry>();
+// ORCHESTRA_STATE: реестр живых команд — синглтон на процесс. Сам TeamExecution принадлежит
+// конкретному прогону и освобождается при его завершении (успех/ошибка/отмена), поэтому
+// долгоживущий сервер не копит состояние команд, а параллельные прогоны не видят чужого.
+builder.Services.AddSingleton<ConexyAI.Service.ITeamExecutionRegistry, ConexyAI.Service.TeamExecutionRegistry>();
 builder.Services.AddSingleton<IConexyTodoService, ConexyTodoService>();
 builder.Services.AddSingleton<ITokenService, JwtTokenService>();
 
