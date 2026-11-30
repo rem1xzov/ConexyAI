@@ -17,6 +17,10 @@ internal static class ComputerUseGuardTests
         TestRegistry.Add("computer use: a changed frame clears the no-effect counter", ChangedClearsAsync);
         TestRegistry.Add("computer use: a frozen screen is refused even by different targets", FrozenAsync);
         TestRegistry.Add("computer use: observation and wait never refuse, and only real changes are progress", ProgressAsync);
+        TestRegistry.Add("computer use: refusals escalate instead of resetting the counters", EscalationAsync);
+        TestRegistry.Add("computer use: repeated identical screenshots are blocked until an action", ScreenLoopAsync);
+        TestRegistry.Add("computer use: changing frames are never mistaken for a screenshot loop", ScreenLoopProgressAsync);
+        TestRegistry.Add("computer use: repeated identical screen_capture images are blocked too", ScreenCaptureLoopAsync);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -65,13 +69,49 @@ internal static class ComputerUseGuardTests
     {
         var guard = new ComputerUseGuard();
         const string same = "0123456789ABCDEF";
-        guard.Record("computer_screen", "{}", Output(same, null), isError: false);
+
+        // FROZEN: наблюдения сами по себе не «застывшие действия» — их ловит отдельная петля снимков.
+        for (var i = 0; i < ComputerUseGuard.FrozenThreshold; i++)
+            guard.Record("computer_screen", "{}", Output(same, null), isError: false);
+        Assert(guard.Refuse("computer_click", """{"x":10,"y":10}""") is null,
+            "observations alone must not trigger the frozen-actions refusal");
+
+        // Три ДЕЙСТВИЯ подряд с неизменным кадром — отказ (даже для разных целей).
         guard.Record("computer_click", """{"x":10,"y":10}""", Output(same, false), isError: false);
         guard.Record("computer_click", """{"x":400,"y":300}""", Output(same, false), isError: false);
+        guard.Record("computer_click", """{"x":800,"y":500}""", Output(same, false), isError: false);
 
-        var refusal = guard.Refuse("computer_click", """{"x":400,"y":300}""");
+        var refusal = guard.Refuse("computer_click", """{"x":900,"y":600}""");
         Assert(refusal is not null && refusal.Contains("не меняется", StringComparison.Ordinal),
             "a frozen frame must be reported even for different targets: " + refusal);
+        return Task.CompletedTask;
+    }
+
+    // FOTOS: отказ не должен возвращать прежний запас попыток (раньше счётчики сбрасывались и петля
+    // продолжалась). Разрешается одна попытка сменить подход, затем отказ повторяется и эскалирует,
+    // пока страж не потребует остановиться.
+    private static Task EscalationAsync()
+    {
+        var guard = new ComputerUseGuard();
+        const string click = """{"x":120,"y":80}""";
+        guard.Record("computer_click", click, Output("AAAA000000000001", false), isError: false);
+        guard.Record("computer_click", click, Output("AAAA000000000001", false), isError: false);
+
+        var first = guard.Refuse("computer_click", click);
+        Assert(first is not null && first.Contains("№1", StringComparison.Ordinal),
+            "the first refusal is numbered: " + first);
+        Assert(guard.Refuse("computer_click", click) is null,
+            "one attempt to change the approach is allowed");
+
+        var second = guard.Refuse("computer_click", click);
+        Assert(second is not null && second.Contains("№2", StringComparison.Ordinal),
+            "the counters were not reset, so the next refusal escalates: " + second);
+
+        string? last = second;
+        for (var i = 0; i < ComputerUseGuard.MaxActionRefusals * 2 + 4; i++)
+            last = guard.Refuse("computer_click", click) ?? last;
+        Assert(last is not null && last.Contains("останови работу", StringComparison.Ordinal),
+            "after the refusal budget the guard requires stopping and reporting: " + last);
         return Task.CompletedTask;
     }
 
@@ -93,4 +133,99 @@ internal static class ComputerUseGuardTests
         Assert(guard.Refuse("computer_type", "hello") is null, "a single no-effect typing is not refused");
         return Task.CompletedTask;
     }
+
+    // SCREEN_LOOP: живой баг — агент делал одинаковые снимки экрана без действий десятки раз. Наблюдение
+    // само по себе не действие, но повтор одинаковых кадров без ввода — та же петля, и снимки перестают
+    // отдаваться с указанием, что делать (действие, window_list/window_focus или остановка).
+    private static Task ScreenLoopAsync()
+    {
+        var guard = new ComputerUseGuard();
+        const string same = "ABCDEF0000000001";
+
+        for (var i = 0; i < ComputerUseGuard.ScreenLoopThreshold; i++)
+        {
+            Assert(guard.Refuse("computer_screen", "{}") is null, $"screenshot #{i + 1} before the threshold is allowed");
+            guard.Record("computer_screen", "{}", Output(same, null), isError: false);
+        }
+
+        var refusal = guard.Refuse("computer_screen", "{}");
+        Assert(refusal is not null, "identical screenshots after the threshold are refused");
+        Assert(refusal!.Contains("window_list", StringComparison.Ordinal),
+            "the refusal must point at window_list: " + refusal);
+        Assert(refusal.Contains("window_focus", StringComparison.Ordinal),
+            "the refusal must point at window_focus: " + refusal);
+
+        // FOTOS: счётчик не сбрасывается — повторный снимок без действия отклоняется снова (эскалация).
+        var repeated = guard.Refuse("computer_screen", "{}");
+        Assert(repeated is not null && repeated.Contains("уже отклонялись", StringComparison.Ordinal),
+            "the counters are not reset: a repeated look is refused again: " + repeated);
+
+        // Действие — прогресс: снимки снова доступны, и новый цикл ловится заново.
+        guard.Record("computer_click", """{"x":10,"y":10}""", Output("1234567800000002", true), isError: false);
+        const string afterAction = "9999999900000003";
+        for (var i = 0; i < ComputerUseGuard.ScreenLoopThreshold; i++)
+        {
+            Assert(guard.Refuse("computer_screen", "{}") is null, $"after an action screenshot #{i + 1} is allowed again");
+            guard.Record("computer_screen", "{}", Output(afterAction, null), isError: false);
+        }
+
+        Assert(guard.Refuse("computer_screen", "{}") is not null, "a new frozen streak is caught after the threshold");
+        return Task.CompletedTask;
+    }
+
+    private static Task ScreenLoopProgressAsync()
+    {
+        var guard = new ComputerUseGuard();
+        for (var i = 0; i < 10; i++)
+        {
+            Assert(guard.Refuse("computer_screen", "{}") is null, $"a live screen frame #{i + 1} is never refused");
+            guard.Record("computer_screen", "{}", Output($"00000000000000{i:X2}", null), isError: false);
+        }
+
+        // Ожидание не отказывается само по себе (легитимная пауза загрузки) — оно лишь не считается действием.
+        guard.Record("computer_wait", """{"ms":500}""", Output("00000000000000AA", null), isError: false);
+        Assert(guard.Refuse("computer_wait", """{"ms":500}""") is null, "waiting is never refused by the screen loop");
+
+        // Порог настраивается: на маленьких порогах защита срабатывает раньше.
+        var eager = new ComputerUseGuard(screenLoopThreshold: 1);
+        eager.Record("computer_screen", "{}", Output("AAAA0000000000AA", null), isError: false);
+        Assert(eager.Refuse("computer_screen", "{}") is not null, "the screen-loop threshold is configurable");
+        return Task.CompletedTask;
+    }
+
+    // SCREEN_LOOP: у screen_capture нет screen_state — отпечаток считается по самому изображению.
+    private static Task ScreenCaptureLoopAsync()
+    {
+        var guard = new ComputerUseGuard();
+        const string args = """{"window":"App"}""";
+        var same = ImageOutput(2048);
+
+        for (var i = 0; i < ComputerUseGuard.ScreenLoopThreshold; i++)
+        {
+            Assert(guard.Refuse("screen_capture", args) is null, $"window capture #{i + 1} before the threshold is allowed");
+            guard.Record("screen_capture", args, same, isError: false);
+        }
+
+        var refusal = guard.Refuse("screen_capture", args);
+        Assert(refusal is not null, "identical window captures after the threshold are refused");
+        Assert(refusal!.Contains("window_list", StringComparison.Ordinal),
+            "the refusal must point at window_list: " + refusal);
+        // SCREEN_DEDUP: по этому признаку сервер не прикладывает второй раз ту же картинку.
+        Assert(guard.LastScreenRepeated, "a repeated capture is reported as a repeated frame");
+
+        // Ввод с клавиатуры в окно (window_keys) — действие, а не наблюдение: снимки снова разрешены.
+        guard.NoteInputAction();
+        Assert(guard.Refuse("screen_capture", args) is null,
+            "a window_keys input action clears the capture loop");
+
+        // Другое изображение — это новые данные, а не петля: счётчик начинается заново.
+        guard.Record("screen_capture", args, ImageOutput(2049), isError: false);
+        Assert(guard.Refuse("screen_capture", args) is null,
+            "a changed image clears the capture loop");
+        Assert(!guard.LastScreenRepeated, "a changed frame is not reported as repeated");
+        return Task.CompletedTask;
+    }
+
+    private static string ImageOutput(int payloadLength) =>
+        "IMAGE_BASE64:image/png:" + new string('A', payloadLength) + "\nСнято окно: «App» — app.exe (pid 1).";
 }

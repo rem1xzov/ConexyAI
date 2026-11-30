@@ -43,6 +43,11 @@ public sealed class ComputerTools
     // отличает «клик реально что-то изменил» от «клик в пустоту», не сравнивая base64 картинок.
     private ulong? _lastFrameBits;
     private long _shotSeq;
+    // POSITION_CONTRACT: окно, активное в момент последнего снимка. Клик/текст/клавиши адресуются
+    // активному окну, поэтому после window_focus/screen_capture/любой смены окна старый снимок
+    // недействителен — агент обязан сделать новый computer_screen, иначе ввод уйдёт чужому окну.
+    private IntPtr _shotForeground;
+    private string? _shotForegroundTitle;
 
     public ComputerTools(ICommandApprover approver, string root, Action<string> log)
     {
@@ -67,11 +72,23 @@ public sealed class ComputerTools
 
         // PC_CONTROL_SELF_GUARD: сначала узнаём активное окно — в него уйдут и клик, и текст, и клавиши.
         var foreground = Foreground();
-        if (IsInputTool(tool) && foreground is { Protected: true })
+        if (NeedsFreshScreen(tool) && foreground is { Protected: true })
             throw new ToolException(
                 $"Сейчас активно окно «{foreground.Value.Title}» ({foreground.Value.Process}.exe) — туда нажатия не отправляются: " +
                 "это может закрыть Conexy или выполнить текст как команду. Сначала открой или активируй нужную программу/страницу " +
                 "(computer_open, либо клик по её окну после того, как она станет активной), затем повтори действие.");
+
+        // POSITION_CONTRACT: координаты и адресат ввода привязаны к снимку. window_focus/screen_capture
+        // и любая смена активного окна инвалидируют старый снимок — требуем новый computer_screen.
+        if (NeedsFreshScreen(tool))
+        {
+            if (_shotWidth == 0)
+                throw new ToolException("Сначала сделай снимок экрана (`computer_screen`): без него неизвестно, какое окно активно и в какой системе координат действовать.");
+            if (_shotForeground != IntPtr.Zero && foreground?.Handle != _shotForeground)
+                throw new ToolException(
+                    $"Активное окно сменилось после последнего снимка: сейчас «{foreground?.Title}» ({foreground?.Process}.exe), " +
+                    $"а снимок был для «{_shotForegroundTitle}». Сделай новый `computer_screen` — иначе клик/текст уйдёт не в то окно.");
+        }
 
         if ((tool == "computer_click" || tool == "computer_drag") && ClickHitsOwnWindow(args))
             throw new ToolException("Точка попадает в окно Conexy — клик отменён, чтобы не закрыть приложение. " +
@@ -90,6 +107,10 @@ public sealed class ComputerTools
         }
 
         var description = Describe(tool, args);
+        // FOCUS_AFTER_APPROVAL: окно подтверждения (терминал/визуальный десктоп/веб) забирает фокус.
+        // Запоминаем цель ДО вопроса и возвращаем её после, иначе клик/текст уйдёт в окно подтверждения.
+        var needsFocusRestore = NeedsFreshScreen(tool);
+        var targetForeground = needsFocusRestore ? foreground : null;
         // Произвольная/исполняемая цель спрашивается отдельно (см. ниже) — общее подтверждение
         // «Управление ПК» в этом случае не дублируем.
         var sensitiveOpen = openTarget.HasValue && openTarget.Value.NeedsSensitiveApproval;
@@ -97,6 +118,14 @@ public sealed class ComputerTools
             && !ClientConfig.LoadFullPcControl()
             && !await _approver.ApproveAsync("Управление ПК", description + "\n(чтобы не спрашивать каждый раз: /control on)", _root, ct))
             throw new ToolException("Пользователь не разрешил действие на экране. Не повторяй его; спроси, как поступить.");
+
+        if (targetForeground is { } target && GetForegroundWindow() != target.Handle
+            && !RestoreForeground(target.Handle))
+        {
+            throw new ToolException(
+                $"После подтверждения фокус остался в другом окне («{Foreground()?.Title}»), а действие готовилось для " +
+                $"«{target.Title}». Отменил ввод, чтобы он не ушёл в чужое окно: активируй нужное окно и повтори.");
+        }
 
         _log("🖱 " + description);
         ControlLog(description);
@@ -122,6 +151,13 @@ public sealed class ComputerTools
     private static bool IsInputTool(string tool) =>
         tool is "computer_click" or "computer_drag" or "computer_type" or "computer_key";
 
+    /// <summary>
+    /// POSITION_CONTRACT: действия, которые адресуются активному окну/координатам снимка. Для них обязателен
+    /// свежий computer_screen и тот же активный процесс/окно, что при снимке.
+    /// </summary>
+    private static bool NeedsFreshScreen(string tool) =>
+        IsInputTool(tool) || tool is "computer_move" or "computer_scroll";
+
     private readonly record struct ForegroundWindow(IntPtr Handle, string Process, string Title, bool Protected);
 
     private static ForegroundWindow? Foreground()
@@ -140,8 +176,31 @@ public sealed class ComputerTools
         }
         var sb = new StringBuilder(256);
         GetWindowText(hwnd, sb, sb.Capacity);
-        var protectedWindow = ProtectedProcesses.Contains(process) || pid == (uint)Environment.ProcessId;
-        return new ForegroundWindow(hwnd, process, sb.ToString(), protectedWindow);
+        var title = sb.ToString();
+        // FOCUS_AFTER_APPROVAL: визуальный десктоп Conexy — это окно браузера (msedge/chrome), поэтому по
+        // процессу его не отличить от обычного браузера. Защищаем по заголовку: ввод в UI самого Conexy
+        // (подтверждения, чат) может нажать «разрешить»/отправить сообщение от имени пользователя.
+        var protectedWindow = ProtectedProcesses.Contains(process)
+                              || pid == (uint)Environment.ProcessId
+                              || title.StartsWith(VisualDesktop.WindowTitle, StringComparison.OrdinalIgnoreCase);
+        return new ForegroundWindow(hwnd, process, title, protectedWindow);
+    }
+
+    /// <summary>
+    /// FOCUS_AFTER_APPROVAL: вернуть фокус целевому окну после окна подтверждения. Тот же приём с Alt,
+    /// что в WindowTools: Windows не даёт фоновому процессу забрать фокус без него.
+    /// </summary>
+    private static bool RestoreForeground(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+            return false;
+        if (GetForegroundWindow() == hwnd)
+            return true;
+        keybd_event(0x12, 0, 0, UIntPtr.Zero);       // Alt down — снимает foreground lock
+        keybd_event(0x12, 0, 0x0002, UIntPtr.Zero);  // Alt up
+        SetForegroundWindow(hwnd);
+        Thread.Sleep(80);
+        return GetForegroundWindow() == hwnd;
     }
 
     /// <summary>Клик по окну самого Conexy (например, по его крестику) не выполняем.</summary>
@@ -263,6 +322,10 @@ public sealed class ComputerTools
         var changed = _lastFrameBits is { } previous ? HammingDistance(bits, previous) > 6 : (bool?)null;
         _lastFrameBits = bits;
         _shotSeq++;
+        // POSITION_CONTRACT: запоминаем окно, к которому относятся координаты и куда уйдёт ввод.
+        var shotForeground = Foreground();
+        _shotForeground = shotForeground?.Handle ?? IntPtr.Zero;
+        _shotForegroundTitle = shotForeground?.Title;
         DrawCursor(rgb);
 
         var png = WindowTools.EncodePng(rgb, _shotWidth, _shotHeight);
@@ -330,7 +393,12 @@ public sealed class ComputerTools
             foreground = foreground?.Process,
             window = Short(foreground?.Title),
         };
-        return "screen_state:" + JsonSerializer.Serialize(state);
+        var line = "screen_state:" + JsonSerializer.Serialize(state);
+        // TARGET_OBSERVABILITY: добавлено 2026-11-30 — модель видит, где именно она действует; без этого
+        // агент «слепо» снимал экран и не понимал, что нужное окно уже открыто и активно.
+        if (foreground is { } active && active.Title.Length > 0)
+            line += $"\nАктивное окно: «{Short(active.Title)}» ({active.Process}.exe).";
+        return line;
     }
 
     /// <summary>Курсор на снимке — модель видит, куда наведена мышь.</summary>
@@ -842,6 +910,10 @@ public sealed class ComputerTools
 
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT point);
+    // FOCUS_AFTER_APPROVAL: возврат фокуса целевому окну после окна подтверждения.
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, INPUT[] inputs, int size);
     [DllImport("user32.dll", EntryPoint = "MapVirtualKeyW")] private static extern uint MapVirtualKey(uint code, uint mapType);
     [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr value);

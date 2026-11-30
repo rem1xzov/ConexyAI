@@ -23,9 +23,14 @@ internal static class DesktopToolHarnessTests
             () => OperatingSystem.IsWindows() ? null : "the system-folder guard is Windows-specific");
         TestRegistry.Add("desktop tools: http_request and download_file", NetworkAsync,
             () => NetworkAvailable() ? null : "requires network access to example.com");
-        TestRegistry.Add("desktop tools: window_list, screen_capture, page_screenshot", ScreenAsync,
+        TestRegistry.Add("desktop tools: window_list, window_focus, screen_capture, page_screenshot", ScreenAsync,
             () => !OperatingSystem.IsWindows() ? "requires Windows desktop"
                 : Environment.GetEnvironmentVariable("CONEXY_TEST_GUI") != "1" ? "set CONEXY_TEST_GUI=1 to capture the screen" : null);
+        // EXISTING_WINDOW_FIRST: поиск окна по заголовку/процессу — на чистой логике, без GUI.
+        TestRegistry.Add("desktop tools: window lookup matches a browser by tab title, title or process", WindowMatchAsync);
+        // EXISTING_WINDOW_FIRST: window_focus по несуществующему окну — ошибка с подсказкой, без открытия чего-либо.
+        TestRegistry.Add("desktop tools: window_focus of a missing window errors and points at window_list", WindowFocusMissingAsync,
+            () => OperatingSystem.IsWindows() ? null : "requires Windows desktop");
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -60,7 +65,7 @@ internal static class DesktopToolHarnessTests
             Assert(r.IsError, $"{tool} should have failed, got: {r.Output}");
         }
 
-        private Task<DesktopToolResult> Run(string tool, object args) =>
+        public Task<DesktopToolResult> Run(string tool, object args) =>
             Runner.RunAsync(tool, JsonSerializer.Serialize(args), CancellationToken.None);
 
         public void Dispose()
@@ -237,8 +242,57 @@ internal static class DesktopToolHarnessTests
     {
         using var h = new Harness();
         await h.Ok("window_list", new { });
-        await h.Ok("screen_capture", new { window = "explorer" }, o => o.StartsWith("IMAGE_BASE64:"));
+        // EXISTING_WINDOW_FIRST: фокус на уже открытое окно — не открывает и не закрывает ничего.
+        await h.Ok("window_focus", new { window = "explorer" },
+            o => o.Contains("Окно найдено и активировано", StringComparison.Ordinal)
+                 && o.Contains("Ничего не открывалось и не закрывалось", StringComparison.Ordinal));
+        await h.Ok("screen_capture", new { window = "explorer" }, o => o.StartsWith("IMAGE_BASE64:")
+            && o.Contains("Снято окно", StringComparison.Ordinal));
         await h.Ok("page_screenshot", new { url = "https://example.com", width = 800, height = 600 }, o => o.StartsWith("IMAGE_BASE64:"));
+    }
+
+    // EXISTING_WINDOW_FIRST: та же проверка совпадения, что у window_list/screen_capture/window_focus:
+    // заголовок вкладки в заголовке окна браузера важнее имени процесса.
+    private static Task WindowMatchAsync()
+    {
+        // Активное окно браузера: заголовок вкладки «MAX» внутри окна DuckDuckGo.
+        const string title = "MAX — DuckDuckGo";
+        const string process = "DuckDuckGo";
+
+        Assert(ConexyAI.Desktop.Tools.WindowTools.MatchScore(title, process, "duckduckgo") > 0,
+            "a browser is found by its process/title even when another tab is active");
+        Assert(ConexyAI.Desktop.Tools.WindowTools.MatchScore(title, process, "MAX") > 0,
+            "the active tab title in the window title finds the window");
+        Assert(ConexyAI.Desktop.Tools.WindowTools.MatchScore(title, process, "DuckDuckGo.exe") > 0,
+            "a process name with .exe still matches");
+        Assert(ConexyAI.Desktop.Tools.WindowTools.MatchScore(title, process, "firefox") == 0,
+            "an unrelated process does not match");
+        Assert(ConexyAI.Desktop.Tools.WindowTools.MatchScore(title, process, "chlorine") == 0,
+            "an unrelated substring does not match");
+
+        // Заголовок важнее процесса: цель «telegram» в заголовке вкладки — это уже открытый Telegram Web.
+        Assert(ConexyAI.Desktop.Tools.WindowTools.MatchScore("Telegram Web", "firefox", "telegram")
+               > ConexyAI.Desktop.Tools.WindowTools.MatchScore("", "telegram", "telegram"),
+            "a title match must outrank a process-only match");
+        Assert(ConexyAI.Desktop.Tools.WindowTools.MatchScore("", "firefox", "firefox") > 0,
+            "a process can be matched when the title says nothing");
+        return Task.CompletedTask;
+    }
+
+    // EXISTING_WINDOW_FIRST: ошибка поиска окна перечисляет, что открыто, и отправляет в window_list —
+    // вместо запуска второй копии браузера/программы.
+    private static async Task WindowFocusMissingAsync()
+    {
+        using var h = new Harness();
+        var missing = await h.Run("window_focus", new { window = "conexy-win-does-not-exist-42" });
+        Assert(missing.IsError, "focusing a window that does not exist must fail");
+        Assert(missing.Output.Contains("не найдено", StringComparison.Ordinal),
+            "the error says the window was not found: " + missing.Output);
+        Assert(missing.Output.Contains("window_list", StringComparison.Ordinal),
+            "the error points at window_list: " + missing.Output);
+
+        var noQuery = await h.Run("window_focus", new { });
+        Assert(noQuery.IsError, "window_focus without a target must fail");
     }
 
     private static bool NetworkAvailable()

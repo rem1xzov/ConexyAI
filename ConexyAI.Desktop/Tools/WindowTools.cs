@@ -44,21 +44,97 @@ public sealed class WindowTools
 
     private sealed record WindowInfo(IntPtr Handle, string Title, string Process, int Pid, int Width, int Height, bool Minimized);
 
+    /// <summary>Активное (переднее) окно на момент вызова: модель должна знать, где именно она действует.</summary>
+    private sealed record ActiveWindow(IntPtr Handle, string Title, string Process, int Pid);
+
     // ── window_list ─────────────────────────────────────────────────────────
 
+    // EXISTING_WINDOW_FIRST: добавлено 2026-11-30 — живой баг: пользователь сказал «открой duckduckgo, там
+    // вкладка MAX», браузер с нужной вкладкой уже был открыт, а агент запустил Chrome по умолчанию и
+    // зациклился на скриншотах. Список окон — первое, что он обязан посмотреть перед любым открытием.
     public ToolResult List(ToolArgs args)
     {
         if (!OperatingSystem.IsWindows())
             return ToolResult.Fail("Работа с окнами пока только на Windows.");
         var filter = args.Str("filter");
-        var windows = EnumerateWindows()
+        var all = EnumerateWindows().ToList();
+        var windows = all
             .Where(w => filter is null || Matches(w, filter))
             .Take(60)
             .ToList();
+        var active = ForegroundWindow();
+        var header = new StringBuilder();
+        if (active is { Title.Length: > 0 })
+            header.Append($"Сейчас активно: «{active.Title}» ({active.Process}.exe).\n");
         if (windows.Count == 0)
-            return ToolResult.Ok(filter is null ? "Видимых окон нет." : $"Окон по «{filter}» нет — программа не запущена или ещё не открыла окно.");
-        return ToolResult.Ok(string.Join('\n', windows.Select(w =>
+        {
+            header.Append(filter is null
+                ? "Видимых окон нет."
+                : $"Окон по «{filter}» нет — программа не запущена или ещё не открыла окно.");
+            return ToolResult.Ok(header.ToString());
+        }
+
+        // Заголовок окна браузера обычно содержит заголовок активной вкладки: по нему ищется уже открытая
+        // страница. Без этой подсказки модель считает, что «сайт не открыт», и запускает браузер заново.
+        header.Append("В заголовке окна браузера (Chrome, Edge, Firefox, DuckDuckGo и др.) обычно виден заголовок активной вкладки — " +
+                      "по нему ищи уже открытую страницу и переключайся на неё (`window_focus`), а не открывай новую.\n");
+        header.Append(string.Join('\n', windows.Select(w =>
             $"- «{w.Title}» — {w.Process}.exe (pid {w.Pid}), {w.Width}×{w.Height}{(w.Minimized ? ", свёрнуто" : string.Empty)}")));
+        return ToolResult.Ok(header.ToString());
+    }
+
+    // ── window_focus ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Активирует УЖЕ ОТКРЫТОЕ окно по части заголовка или имени процесса. Ничего не открывает и не
+    /// закрывает — только поднимает существующее окно на передний план, чтобы агент работал в нём,
+    /// а не запускал второй браузер/копию программы.
+    /// </summary>
+    public async Task<ToolResult> FocusAsync(ToolArgs args, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+            return ToolResult.Fail("Работа с окнами пока только на Windows.");
+        var query = args.Required("window", "window_focus");
+        var all = EnumerateWindows().ToList();
+        var matches = RankMatches(all, query);
+        if (matches.Count == 0)
+            throw new ToolException(NotFoundMessage(query, all));
+
+        var window = matches[0];
+        var others = matches
+            .Skip(1)
+            .Where(w => !(w.Title.Equals(window.Title, StringComparison.OrdinalIgnoreCase)
+                          && w.Process.Equals(window.Process, StringComparison.OrdinalIgnoreCase)))
+            .Take(5)
+            .Select(w => $"«{w.Title}» ({w.Process}.exe)")
+            .ToList();
+
+        var wasMinimized = window.Minimized;
+        BringToFront(window.Handle);
+        var active = ForegroundWindow();
+        if (active?.Handle != window.Handle)
+        {
+            // Windows иногда не переключает фокус с первого раза (foreground lock) — одна повторная попытка.
+            await Task.Delay(180, ct);
+            BringToFront(window.Handle);
+            active = ForegroundWindow();
+        }
+        if (active?.Handle != window.Handle)
+        {
+            throw new ToolException(
+                $"Окно «{window.Title}» ({window.Process}.exe) найдено, но Windows не дала переключить на него фокус. " +
+                "Попроси пользователя кликнуть по окну и повтори `window_focus` — не открывай второе окно той же программы.");
+        }
+
+        var state = wasMinimized ? "было свёрнуто (восстановлено)" : "было открыто";
+        var text = new StringBuilder();
+        text.Append($"Окно найдено и активировано: «{window.Title}» — {window.Process}.exe (pid {window.Pid}), " +
+                    $"{window.Width}×{window.Height}; состояние: {state}.");
+        text.Append(" Ничего не открывалось и не закрывалось — это существующее окно, работай в нём.");
+        if (others.Count > 0)
+            text.Append(" Другие подходящие окна: " + string.Join(", ", others) + " — уточни запрос, если нужно другое.");
+        text.Append(" Дальше: `screen_capture` с window=\"" + window.Process + "\" (или `computer_screen`), затем действие.");
+        return ToolResult.Ok(text.ToString());
     }
 
     // ── screen_capture ──────────────────────────────────────────────────────
@@ -96,7 +172,14 @@ public sealed class WindowTools
             if (args.Bool("keep_focus") != true && previous != IntPtr.Zero && previous != window.Handle)
                 BringToFront(previous);
         }
-        return ToolResult.Ok($"IMAGE_BASE64:image/png:{Convert.ToBase64String(png)}\n{note}".TrimEnd());
+
+        // TARGET_OBSERVABILITY: добавлено 2026-11-30 — модель должна знать, какое окно снято и что сейчас
+        // активно, иначе она «слепо» делает снимки и не понимает, где оказалась.
+        var meta = new StringBuilder($"Снято окно: «{window.Title}» — {window.Process}.exe (pid {window.Pid}).");
+        if (ForegroundWindow() is { } active && active.Handle != window.Handle)
+            meta.Append($" Сейчас активно другое окно: «{active.Title}» ({active.Process}.exe).");
+        meta.Append(' ').Append(note);
+        return ToolResult.Ok($"IMAGE_BASE64:image/png:{Convert.ToBase64String(png)}\n{meta.ToString().TrimEnd()}");
     }
 
     // ── window_keys ─────────────────────────────────────────────────────────
@@ -199,19 +282,86 @@ public sealed class WindowTools
 
     // ── Поиск окон ──────────────────────────────────────────────────────────
 
-    private static bool Matches(WindowInfo w, string query) =>
-        w.Title.Contains(query, StringComparison.OrdinalIgnoreCase)
-        || w.Process.Equals(query, StringComparison.OrdinalIgnoreCase)
-        || w.Process.Equals(Path.GetFileNameWithoutExtension(query), StringComparison.OrdinalIgnoreCase);
+    // EXISTING_WINDOW_FIRST: единая проверка совпадения для window_list / window_focus / screen_capture /
+    // window_keys. Заголовок важнее процесса: «duckduckgo» — это и процесс DuckDuckGo.exe, и заголовок
+    // вкладки в уже открытом браузере; точное совпадение заголовка — самый сильный признак.
+    internal static int MatchScore(string title, string process, string query)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+            return 0;
+        var q = query.Trim();
+        if (title.Equals(q, StringComparison.OrdinalIgnoreCase))
+            return 4;
+        if (title.Contains(q, StringComparison.OrdinalIgnoreCase))
+            return 3;
+        if (process.Equals(q, StringComparison.OrdinalIgnoreCase)
+            || process.Equals(Path.GetFileNameWithoutExtension(q), StringComparison.OrdinalIgnoreCase))
+            return 2;
+        if (process.Contains(q, StringComparison.OrdinalIgnoreCase))
+            return 1;
+        return 0;
+    }
+
+    private static bool Matches(WindowInfo w, string query) => MatchScore(w.Title, w.Process, query) > 0;
+
+    /// <summary>
+    /// Окна по запросу: сначала точное/частичное совпадение заголовка, потом процесса; из равных — не
+    /// свёрнутые и самые крупные (лаунчер + игра: нужна игра).
+    /// </summary>
+    private static List<WindowInfo> RankMatches(IReadOnlyList<WindowInfo> windows, string query) => windows
+        .Select(w => (Window: w, Score: MatchScore(w.Title, w.Process, query)))
+        .Where(x => x.Score > 0)
+        .OrderByDescending(x => x.Score)
+        .ThenBy(x => x.Window.Minimized)
+        .ThenByDescending(x => (long)x.Window.Width * x.Window.Height)
+        .Select(x => x.Window)
+        .ToList();
 
     private static WindowInfo FindWindow(string query)
     {
         var all = EnumerateWindows().ToList();
-        var found = all.Where(w => Matches(w, query)).ToList();
+        var found = RankMatches(all, query);
         if (found.Count == 0)
-            throw new ToolException($"Окно «{query}» не найдено. Открытые окна: window_list. Возможно, программа ещё запускается — подожди и повтори.");
-        // Несколько совпадений (лаунчер + игра) — берём самое большое окно.
-        return found.OrderByDescending(w => (long)w.Width * w.Height).First();
+            throw new ToolException(NotFoundMessage(query, all));
+        return found[0];
+    }
+
+    /// <summary>
+    /// EXISTING_WINDOW_FIRST: отказ перечисляет реально открытые окна — иначе модель «додумывает», что
+    /// программы нет, и запускает вторую копию/браузер по умолчанию.
+    /// </summary>
+    private static string NotFoundMessage(string query, IReadOnlyList<WindowInfo> windows)
+    {
+        var visible = windows
+            .OrderByDescending(w => (long)w.Width * w.Height)
+            .Take(10)
+            .Select(w => $"«{w.Title}» ({w.Process}.exe)")
+            .ToList();
+        var list = visible.Count > 0 ? "Сейчас открыты: " + string.Join(", ", visible) + "." : "Видимых окон нет.";
+        return $"Окно «{query}» не найдено. {list} Проверь список через `window_list`; не открывай новое окно той же " +
+               "программы и не подменяй её браузером по умолчанию. Если нужного окна действительно нет — спроси " +
+               "пользователя, а открой программу/сайт только если он об этом просил.";
+    }
+
+    /// <summary>Активное окно: заголовок, процесс и pid — для отчёта модели «где я сейчас».</summary>
+    private static ActiveWindow? ForegroundWindow()
+    {
+        var hwnd = GetForegroundWindow();
+        if (hwnd == IntPtr.Zero)
+            return null;
+        GetWindowThreadProcessId(hwnd, out var pid);
+        string process;
+        try
+        {
+            process = pid == (uint)Environment.ProcessId ? "conexy" : Process.GetProcessById((int)pid).ProcessName;
+        }
+        catch (ArgumentException)
+        {
+            process = "?";
+        }
+        var sb = new StringBuilder(512);
+        GetWindowText(hwnd, sb, sb.Capacity);
+        return new ActiveWindow(hwnd, sb.ToString(), process, (int)pid);
     }
 
     private static IEnumerable<WindowInfo> EnumerateWindows()

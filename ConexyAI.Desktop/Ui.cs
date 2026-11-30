@@ -1028,6 +1028,7 @@ public static partial class Ui
             "http_request" => "HTTP",
             "page_screenshot" => "Screenshot",
             "window_list" => "Windows",
+            "window_focus" => "Focus",
             "screen_capture" => "Capture",
             "window_keys" => "Keys",
             "computer_screen" => "Screen",

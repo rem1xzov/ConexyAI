@@ -14877,9 +14877,16 @@ html[data-visual-desktop='true'] .inputbar__visual-chips .modelpicker__target-ba
 html[data-visual-desktop='true'] .inputbar--visual {
   display: grid;
   grid-template-columns: auto auto 1fr auto auto;
+  /* VISUAL_ATTACHMENTS_TOP: у вложений отдельная дорожка НАД полем ввода — как в веб-чате
+     (WhatsApp/Gemini). Раньше `inputbar__attachments` был авто-размещённым элементом: `ta`
+     занимал первый ряд, ряд кнопок — второй, и полноширинные превью падали в третий ряд,
+     то есть ПОД плюсом/доступом/микрофоном/отправкой. Явная область `att` фиксирует порядок:
+     превью -> поле ввода -> ряд действий. */
   grid-template-areas:
+    'att att att att att'
     'ta ta ta ta ta'
     'plus access . mic send';
+  grid-template-rows: auto auto auto;
   align-items: center;
   gap: 8px;
   max-width: 900px;
@@ -14889,6 +14896,15 @@ html[data-visual-desktop='true'] .inputbar--visual {
   background: #141416;
   border: 1px solid rgba(255, 255, 255, 0.09);
 }
+/* VISUAL_ATTACHMENTS_TOP: без вложений `InputBar.tsx` вообще не рендерит `.inputbar__attachments`
+   и не ставит класс `.inputbar--attachments`, поэтому убираем и дорожку `att`. Иначе пустой
+   auto-ряд сохранил бы свой 8px gap и над полем ввода осталась бы мёртвая полоса. */
+html[data-visual-desktop='true'] .inputbar--visual:not(.inputbar--attachments) {
+  grid-template-areas:
+    'ta ta ta ta ta'
+    'plus access . mic send';
+  grid-template-rows: auto auto;
+}
 html[data-visual-desktop='true'] .inputbar--visual:focus-within {
   border-color: rgba(255, 255, 255, 0.16);
 }
@@ -14896,7 +14912,22 @@ html[data-visual-desktop='true'] .inputbar--visual .inputbar__row {
   display: contents;
 }
 html[data-visual-desktop='true'] .inputbar--visual .inputbar__attachments {
+  grid-area: att;
+  /* Фолбэк: даже если именованная линия `att` не разрешится, превью растянуты на всю ширину. */
   grid-column: 1 / -1;
+  min-width: 0;
+  /* VISUAL_ATTACHMENTS_TOP: 1..10 превью — один ряд с горизонтальной прокруткой, как в
+     мобильном веб-чате. Иначе `flex-wrap: wrap` из базового правила переносил бы их на второй
+     ряд и композер раздувался по высоте (а в узком окне превью уезжало бы под поле ввода). */
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+html[data-visual-desktop='true'] .inputbar--visual .inputbar__attachments::-webkit-scrollbar {
+  width: 0;
+  height: 0;
 }
 html[data-visual-desktop='true'] .inputbar--visual .inputbar__textarea {
   grid-area: ta;
@@ -14923,6 +14954,12 @@ html[data-visual-desktop='true'] .inputbar--visual .mic-btn {
 html[data-visual-desktop='true'] .inputbar--visual .send-btn {
   grid-area: send;
   justify-self: end;
+}
+/* VISUAL_DESKTOP: .prompt-btn тоже несёт класс .mic-btn, поэтому попадал в ту же grid-ячейку, что и
+   микрофон (накладывались в широком окне). В референсном композере кнопки библиотеки промптов нет —
+   убираем её из визуального окна, оставляя мик/отправку. */
+html[data-visual-desktop='true'] .inputbar--visual .prompt-btn {
+  display: none;
 }
 /* VISUAL_DESKTOP: без «мутного стекла» — убираем все backdrop-фильтры и декоративные слои в окне
    агента. Чат и ученики этот блок не задевают: атрибут включается только на вкладке агента. */

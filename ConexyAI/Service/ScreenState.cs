@@ -13,12 +13,33 @@ public sealed record ScreenState(
     int? CursorX,
     int? CursorY,
     int? Shot,
-    string? Size);
+    string? Size,
+    string? Window);
 
 public static class ScreenStateParser
 {
     /// <summary>Prefix of the structured line the desktop client appends to a computer-use result.</summary>
     public const string Marker = "screen_state:";
+
+    /// <summary>
+    /// TARGET_OBSERVABILITY: добавлено 2026-11-30 — короткая строка «где сейчас модель» для текстового
+    /// результата инструмента. Раньше заголовок окна терялся в JSON, и агент снимал экран, не понимая,
+    /// что нужное окно уже открыто. Пустая строка — если клиент не прислал активное окно.
+    /// </summary>
+    public static string DescribeWindow(ScreenState? state)
+    {
+        if (state is null)
+            return string.Empty;
+        var title = string.IsNullOrWhiteSpace(state.Window) ? null : state.Window.Trim();
+        var process = string.IsNullOrWhiteSpace(state.Foreground) ? null : state.Foreground.Trim();
+        if (title is null && process is null)
+            return string.Empty;
+        return title is null
+            ? $"Активное окно: процесс {process}.exe."
+            : process is null
+                ? $"Активное окно: «{title}»."
+                : $"Активное окно: «{title}» ({process}.exe).";
+    }
 
     /// <summary>Parses the last structured state line of a tool output; null when it is absent or broken.</summary>
     public static ScreenState? Parse(string? output)
@@ -59,7 +80,8 @@ public static class ScreenStateParser
                 cursorX,
                 cursorY,
                 Number(root, "shot"),
-                Text(root, "size"));
+                Text(root, "size"),
+                Text(root, "window"));
         }
         catch (JsonException)
         {

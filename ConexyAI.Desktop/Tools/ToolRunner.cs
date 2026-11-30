@@ -165,6 +165,8 @@ public sealed class ToolRunner
                 "page_screenshot" => await _pc.ScreenshotAsync(args, ct),
                 "web_verify" => await _webVerify.RunAsync(args, ct),
                 "window_list" => _windows.List(args),
+                // EXISTING_WINDOW_FIRST: переключение на уже открытое окно — без открытия/закрытия чего-либо.
+                "window_focus" => await _windows.FocusAsync(args, ct),
                 "screen_capture" => await _windows.CaptureAsync(args, ct),
                 "window_keys" => await _windows.KeysAsync(args, ct),
                 // PC_CONTROL: мышь, клавиатура, запуск программ — как человек за компьютером.
