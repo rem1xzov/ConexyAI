@@ -1854,24 +1854,23 @@ public class ConexyAgentRunner : IConexyAgentRunner
         }
         var editGuard = new EditAfterReadGuard(FileExistsInWorkspace, ReadFileInWorkspace);
 
-        // TOKEN_BREAKER: остаток квоты на старте прогона. Раньше лимит проверялся ТОЛЬКО до запуска,
+        // TOKEN_BREAKER: остаток бюджета на старте прогона. Раньше лимит проверялся ТОЛЬКО до запуска,
         // и внутри цикла зациклившийся агент выжигал миллионы токенов сверх тарифа (дефект M3:
         // лимит 200k, расход 7M за один запуск).
-        var quota = await _subscriptionService.GetUsageAsync(job.UserId, ct);
-        var isCowork = job.ModelType == ConexyModelType.ConexyCowork;
-        var poolLimit = isCowork ? quota.CoworkLimit : quota.AgentLimit;
-        var poolUsed = isCowork ? quota.CoworkUsed : quota.AgentUsed;
-        var poolResetsAt = isCowork ? quota.CoworkResetsAt : quota.AgentResetsAt;
-
-        // Нулевой бюджет означает «в этом режиме его нет / не настроен», а не «можно ноль токенов»:
-        // такой прогон отсекает проверка ДО старта (CheckBeforeRunAsync), и она же владеет этим
-        // решением. Прерыватель сторожит РАСХОД реального бюджета, поэтому нулевой лимит для него —
-        // не повод обрывать прогон на первом же шаге (раньше так и происходило в тестах с заглушкой).
-        var remainingTokens = poolLimit <= 0 ? long.MaxValue : Math.Max(0, poolLimit - poolUsed);
+        // BUDGET_UNITS: бюджет берём в ТИПИЗОВАННОМ виде, а не из UI-снапшота. Прежний код читал
+        // CoworkLimit/CoworkUsed как «токены», хотя с 2026-10-27 у Cowork это ЗАПРОСЫ: первый же прогон,
+        // потративший >300 токенов, получал ложное «лимит токенов тарифа исчерпан». Запросный лимит
+        // проверяет CheckBeforeRunAsync и списывает AdmitAgentRunAsync ДО запуска, а токен-брейкер
+        // сторожит только реальный токенный бюджет (RunTokenBudget.From ниже).
+        var budget = await _subscriptionService.GetRunBudgetAsync(job.UserId, job.ModelType, ct);
+        var runBudget = RunTokenBudget.From(budget);
+        var remainingTokens = runBudget.RemainingTokens;
+        var poolResetsAt = budget.ResetsAt;
         var runTokens = 0L;
         var tokenBudgetExceeded = false;
         // SUBAGENT_AUTONOMY: запоминаем бюджет прогона, чтобы ограничить самостоятельный запуск команды.
-        _runTokenBudget = remainingTokens == long.MaxValue ? 0 : remainingTokens;
+        // 0 — «не ограничиваем»; у запросного пула токенного бюджета нет вовсе.
+        _runTokenBudget = runBudget.SubagentBudget;
 
 
         // AUTO_COMPACT: с этого сообщения начинаются шаги прогона (всё раньше — устав, история и вопрос).
@@ -2058,12 +2057,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
             // в финале (см. tokenLimitNote). Раньше здесь стоял break, и пользователь получал работу,
             // оборванную на полуслове. Защита от перерасхода не исчезла: цикл всё равно ограничен
             // MaxIterations, а страж цикла и бюджет ошибок инструментов гасят зацикливание.
-            if (!tokenBudgetExceeded && runTokens > remainingTokens)
+            // BUDGET_UNITS: сравнение идёт только с РЕАЛЬНЫМ токенным бюджетом. У Cowork тарифная
+            // единица — запросы, поэтому брейкер у него выключен и tokenBudgetExceeded остаться false.
+            if (!tokenBudgetExceeded && runBudget.IsExceeded(runTokens))
             {
                 tokenBudgetExceeded = true;
                 _logger.LogWarning(
-                    "Agent exceeded the token budget; continuing to completion: task={TaskId} model={Model} runTokens={Run} remaining={Remaining} pool={Pool} step={Step}",
-                    taskId, job.ModelType, runTokens, remainingTokens, poolLimit, step);
+                    "Agent exceeded the token budget; continuing to completion: task={TaskId} model={Model} runTokens={Run} remaining={Remaining} pool={Pool} unit={Unit} limit={Limit} step={Step}",
+                    taskId, job.ModelType, runTokens, remainingTokens, budget.Pool, budget.Unit, budget.Limit, step);
                 await group.SendAsync(
                     HubEvents.OnLog,
                     $"[Token Limit] Лимит токенов тарифа исчерпан (доступно {remainingTokens}, израсходовано за запуск {runTokens}); довожу задачу до конца.",

@@ -152,6 +152,12 @@ public class ConexyBackgroundWorker : BackgroundService
     internal const string InterruptedByRestartMessage =
         "Задача прервана перезапуском сервера. Отправьте запрос ещё раз.";
 
+    // COWORK_REQUESTS: добавлено 2026-11-30 — отказ на ДОПУСКЕ агентского запуска: пока задача
+    // стояла в очереди, квоту Cowork успел израсходовать параллельный запуск. Это не «сбой», а честный
+    // лимит, поэтому пользователь видит понятный текст, а запрос при этом уже не списывается.
+    private const string CoworkAdmissionLimitMessage =
+        "Лимит Cowork на этот период исчерпан — дождитесь сброса лимита, чтобы продолжить.";
+
     // TASK_ORPHAN_RECOVERY: добавлено 2026-09-23
     //
     // Очередь живёт в памяти процесса. Если бэкенд перезапускается посреди задачи (деплой, падение,
@@ -375,6 +381,18 @@ public class ConexyBackgroundWorker : BackgroundService
 
             try
             {
+                // COWORK_REQUESTS: единица квоты Cowork — ЗАПУСК агента, поэтому запрос списывается
+                // ЗДЕСЬ, до старта прогона, и атомарно с проверкой лимита. Раньше RecordRequestAsync
+                // вызывался только для чата, и квота Cowork не расходовалась вообще; списание после
+                // прогона было бы неверным (отмена/падение уже потратили бы запуск, а второй раз
+                // списывать нельзя). Coder/Worker и legacy-токенный Cowork запросов не тратят.
+                if (isAgent)
+                {
+                    var admission = await subscriptionService.AdmitAgentRunAsync(job.UserId, job.ModelType, taskToken);
+                    if (admission.Kind == UsageDecisionKind.LimitExceeded)
+                        throw new SafeUserFacingException(CoworkAdmissionLimitMessage);
+                }
+
                 // Materialize non-graphical attachments into the sandbox before the loop.
                 // ATTACHMENT_ERRORS: failures are reported instead of being swallowed.
                 // INCOGNITO_CHAT: изменено 2026-09-24 — ревью M7: только для агентов. У чат-моделей нет

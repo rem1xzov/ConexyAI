@@ -10,13 +10,34 @@ namespace ConexyAI.Service;
 // SUBSCRIPTION_TIERS: добавлено 2026-09-17
 /// <summary>
 /// Per-user subscription limits and usage tracking. Windows reset lazily on first access
-/// after their reset timestamp; flash/pro counters count requests, the agent counter
-/// accumulates DeepSeek <c>usage.total_tokens</c>.
+/// after their reset timestamp; flash/pro and Cowork counters count requests, the Coder/Worker
+/// counter accumulates DeepSeek <c>usage.total_tokens</c>.
 /// </summary>
 public interface ISubscriptionService
 {
+    /// <summary>
+    /// UI-снапшот расхода: Flash/Pro — запросы, Agent — токены, Cowork — запросы (см. XML-доки DTO).
+    /// BUDGET_UNITS: для решения «сколько ещё можно потратить В ЭТОМ прогоне и в каких единицах» этот
+    /// метод не годится — используйте <see cref="GetRunBudgetAsync"/>.
+    /// </summary>
     Task<SubscriptionUsageDto> GetUsageAsync(Guid userId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Бюджет, против которого пойдёт КОНКРЕТНЫЙ прогон, вместе с явной единицей измерения. Для Cowork
+    /// это запросы (тарифная единица с 2026-10-27) либо legacy-токены, если режим ещё живёт на купленных
+    /// токенах; для Coder/Worker — токены пула агента. Админ получает неограниченный бюджет (Limit=0).
+    /// </summary>
+    Task<UsagePoolBudget> GetRunBudgetAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default);
+
     Task<UsageDecision> CheckBeforeRunAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default);
+
+    // COWORK_REQUESTS: допуск агентского запуска. Для request-режима Cowork атомарно списывает РОВНО
+    // один запрос ДО старта прогона (это тот же счётчик, который читает CheckBeforeRunAsync), поэтому
+    // квота не может «не расходоваться» и не может перелиться за лимит при параллельных запусках.
+    // Coder/Worker и legacy-токенный Cowork запросную квоту не тратят — для них решение принимает
+    // CheckBeforeRunAsync (токены сторожит ещё и токен-брейкер прогона).
+    Task<UsageDecision> AdmitAgentRunAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default);
+
     Task RecordRequestAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default);
 
     // COWORK_BUDGET: с 2026-09-26 у Coder и Cowork разные бюджеты, поэтому тип модели обязателен:
@@ -37,6 +58,10 @@ public class SubscriptionService : ISubscriptionService
     private const string CoworkBudgetLimit = "cowork";
     // DAILY_CAP: отдельный код причины, чтобы UI объяснил «дневной потолок», а не «купи тариф».
     private const string AgentDailyLimit = "agent_daily";
+
+    // BUDGET_UNITS: стабильные имена пулов для GetRunBudgetAsync (уезжают в лог токен-брейкера).
+    private const string AgentPool = "agent";
+    private const string CoworkPool = "cowork";
 
     // LIMIT_ATOMIC: сколько раз пересчитывать сплит «тариф/докупа», если параллельный ход успел
     // изменить счётчик между чтением и атомарной записью. Практически хватает 1–2 повторов.
@@ -86,6 +111,101 @@ public class SubscriptionService : ISubscriptionService
             counter.CoderCachedTokens, counter.CoworkCachedTokens, CacheHitDiscountPercent(),
             // LIMIT_RESET: акция сброса доступна только активному Pro+ и пока не израсходована.
             user.LimitResetAvailable && IsProOrHigher(counter.Tier));
+    }
+
+    // COWORK_MODE_RESOLVER: добавлено 2026-11-30 — ЕДИНОЕ место, где решается, как Cowork допускается и
+    // чем ограничен. Раньше допуск (CheckBeforeRunAsync), брейкер (GetRunBudgetAsync) и начисление
+    // (RecordAgentTokensAsync) вычисляли это по-разному: при CoworkEnabled=true и RequestsPerWindow=0
+    // запуск разрешался без лимита, но токены молча съедали настроенный CoworkTokenBudget, а брейкер
+    // сторожил именно его. Теперь все три пути читают один и тот же CoworkAccess.
+    private enum CoworkMode
+    {
+        /// <summary>Cowork не входит в тариф и не открыт купленными токенами.</summary>
+        NotInPlan,
+
+        /// <summary>Тариф считает ЗАПРОСЫ Cowork (с 2026-10-27) — основная ветка платных тарифов.</summary>
+        Requests,
+
+        /// <summary>Legacy-токенный пул: настроенный CoworkTokenBudget и/или купленные токены.</summary>
+        LegacyTokens,
+
+        /// <summary>Cowork входит в тариф, но ни запросной квоты, ни токенного бюджета у него нет.</summary>
+        Unlimited
+    }
+
+    private readonly record struct CoworkAccess(
+        CoworkMode Mode,
+        long RequestLimit,
+        long RequestUsed,
+        long TokenLimit,
+        long TokenUsed,
+        DateTime ResetsAt);
+
+    // COWORK_MODE_RESOLVER: чистая функция от счётчика/лимитов/пользователя — без БД, чтобы допуск,
+    // брейкер и начисление гарантированно не разъехались.
+    private static CoworkAccess ResolveCoworkAccess(UserUsageCounterEntity counter, TierLimits limits, User? user)
+    {
+        var tokenLimit = (long)limits.CoworkTokenBudget + (user?.CoworkTokenTopUp ?? 0L);
+        var tokenUsed = counter.CoworkTokensUsed + counter.CoworkTopUpUsed;
+
+        // Requests: платный тариф с настроенной запросной квотой.
+        if (limits.CoworkEnabled && limits.CoworkRequestsPerWindow > 0)
+            return new CoworkAccess(CoworkMode.Requests, limits.CoworkRequestsPerWindow,
+                counter.CoworkRequestsUsed, tokenLimit, tokenUsed, counter.CoworkWindowResetAt);
+
+        // Не входит в тариф: legacy-путь открывает режим только купленными токенами.
+        if (!limits.CoworkEnabled)
+            return (user?.CoworkTokenTopUp ?? 0L) > 0
+                ? new CoworkAccess(CoworkMode.LegacyTokens, 0, counter.CoworkRequestsUsed,
+                    tokenLimit, tokenUsed, counter.CoworkWindowResetAt)
+                : new CoworkAccess(CoworkMode.NotInPlan, 0, counter.CoworkRequestsUsed,
+                    tokenLimit, tokenUsed, counter.CoworkWindowResetAt);
+
+        // Входит в тариф, но запросная квота не задана: остаётся legacy-токенный бюджет, если настроен.
+        return tokenLimit > 0
+            ? new CoworkAccess(CoworkMode.LegacyTokens, 0, counter.CoworkRequestsUsed,
+                tokenLimit, tokenUsed, counter.CoworkWindowResetAt)
+            : new CoworkAccess(CoworkMode.Unlimited, 0, counter.CoworkRequestsUsed,
+                tokenLimit, tokenUsed, counter.CoworkWindowResetAt);
+    }
+
+    // BUDGET_UNITS: добавлено 2026-11-30 — единственное место, где решается, В КАКИХ ЕДИНИЦАХ измеряется
+    // бюджет прогона. Раньше раннер агента брал CoworkUsed/CoworkLimit из UI-снапшота и молча считал
+    // запросы токенами: первый прогон Cowork с >300 токенами получал ложное «лимит токенов исчерпан».
+    // GetUsageAsync остаётся для UI (там Cowork по-прежнему показывает запросы), но внутри прогона
+    // потребители обязаны брать единицу отсюда, а не угадывать её по имени поля.
+    public async Task<UsagePoolBudget> GetRunBudgetAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default)
+    {
+        // Резолв пользователя/счётчика/лимитов — ровно как в GetUsageAsync, чтобы оба пути не разъехались.
+        var user = await _userRepository.GetByIdAsync(userId, ct);
+        var counter = await GetOrCreateAsync(userId, user, ct);
+        var limits = GetTierLimits(counter.Tier);
+        // ADMIN_UNLIMITED: админу бюджет не ограничивает; Limit=0 — это «безлимит» в терминах UsagePoolBudget.
+        var unlimited = user?.IsAdmin == true;
+
+        if (modelType == ConexyModelType.ConexyCowork)
+        {
+            var access = ResolveCoworkAccess(counter, limits, user);
+            // COWORK_REQUESTS: основная ветка — тариф считает ЗАПРОСЫ Cowork. Единицу отдаём запросами,
+            // чтобы раннер не сравнил их с токенами.
+            if (access.Mode == CoworkMode.Requests)
+                return new UsagePoolBudget(CoworkPool, UsageBudgetUnit.Requests,
+                    access.RequestUsed,
+                    unlimited || access.RequestLimit <= 0 ? 0L : access.RequestLimit,
+                    access.ResetsAt);
+
+            // COWORK_LEGACY_TOKENS / UNLIMITED: единица — токены. Неограниченный пул отдаётся как Limit=0.
+            return new UsagePoolBudget(CoworkPool, UsageBudgetUnit.Tokens,
+                access.TokenUsed,
+                unlimited || access.Mode == CoworkMode.Unlimited ? 0L : access.TokenLimit,
+                access.ResetsAt);
+        }
+
+        // Coder/Worker и любой другой агентский режим — токенный пул агента (Cowork свой пул не тратит).
+        return new UsagePoolBudget(AgentPool, UsageBudgetUnit.Tokens,
+            counter.AgentTokensUsed + counter.CoderTopUpUsed,
+            unlimited ? 0L : AgentBudget(limits, user),
+            counter.AgentWindowResetAt);
     }
 
     // CACHE_STATS: процент скидки на кэш-хит, выведенный из веса цены (0.02 → 98%).
@@ -148,8 +268,8 @@ public class SubscriptionService : ISubscriptionService
 
         var counter = await GetOrCreateAsync(userId, user, ct);
         var limits = GetTierLimits(counter.Tier);
-        // TOKEN_TOPUP: докупленные токены расширяют лимит пула (см. AgentBudget/CoworkBudget), а
-        // «использовано» включает расход и тарифа (окно), и купленного (бессрочно).
+        // TOKEN_TOPUP: докупленные токены расширяют лимит пула (см. AgentBudget), а «использовано»
+        // включает расход и тарифа (окно), и купленного (бессрочно).
         var agentBudget = AgentBudget(limits, user);
         var agentUsed = counter.AgentTokensUsed + counter.CoderTopUpUsed;
 
@@ -170,25 +290,31 @@ public class SubscriptionService : ISubscriptionService
                 }
                 return new UsageDecision(UsageDecisionKind.Allowed);
 
-            // COWORK_MODE / COWORK_BUDGET: изменено 2026-09-26 — Cowork вынесен в свой пул токенов и
-            // доступен только на платных тарифах. Раньше он шёл по бюджету агента и не был ограничен
-            // по тарифу вообще: на Free режим просто работал.
+            // COWORK_MODE / COWORK_BUDGET: изменено 2026-09-26 — Cowork вынесен в свой пул и доступен
+            // только на платных тарифах. Раньше он шёл по бюджету агента и не был ограничен по тарифу
+            // вообще: на Free режим просто работал.
             // TOKEN_TOPUP: изменено 2026-10-06 — если куплены Cowork-токены, режим открыт и на Free.
-            // «Не входит в тариф» — только когда купленного вообще не было; если покупали и израсходовали,
-            // открывается уже бюджетная причина, чтобы пользователь увидел «докупи», а не «возьми тариф».
+            // COWORK_MODE_RESOLVER: изменено 2026-11-30 — допуск, брейкер и начисление больше не
+            // вычисляют режим по-своему: всё берётся из одного ResolveCoworkAccess.
             case ConexyModelType.ConexyCowork:
-                var coworkTopUpLeft = (user?.CoworkTokenTopUp ?? 0L) - counter.CoworkTopUpUsed;
-                if (!limits.CoworkEnabled)
+            {
+                var access = ResolveCoworkAccess(counter, limits, user);
+                return access.Mode switch
                 {
-                    // Legacy: токены Cowork, купленные до перехода на запросы, продолжают открывать режим.
-                    if (coworkTopUpLeft > 0)
-                        return new UsageDecision(UsageDecisionKind.Allowed);
-                    return new UsageDecision(UsageDecisionKind.LimitExceeded, CoworkPlanLimit, DateTime.UtcNow);
-                }
-                if (limits.CoworkRequestsPerWindow > 0
-                    && counter.CoworkRequestsUsed >= limits.CoworkRequestsPerWindow)
-                    return new UsageDecision(UsageDecisionKind.LimitExceeded, CoworkBudgetLimit, counter.CoworkWindowResetAt);
-                return new UsageDecision(UsageDecisionKind.Allowed);
+                    CoworkMode.NotInPlan =>
+                        new UsageDecision(UsageDecisionKind.LimitExceeded, CoworkPlanLimit, DateTime.UtcNow),
+                    CoworkMode.Requests => access.RequestUsed >= access.RequestLimit
+                        ? new UsageDecision(UsageDecisionKind.LimitExceeded, CoworkBudgetLimit, access.ResetsAt)
+                        : new UsageDecision(UsageDecisionKind.Allowed),
+                    // CoworkEnabled=false: режим открывался купленными токенами — причина «не входит в
+                    // тариф» (как раньше), иначе бюджет пула просто исчерпан.
+                    CoworkMode.LegacyTokens => access.TokenUsed < access.TokenLimit
+                        ? new UsageDecision(UsageDecisionKind.Allowed)
+                        : new UsageDecision(UsageDecisionKind.LimitExceeded,
+                            limits.CoworkEnabled ? CoworkBudgetLimit : CoworkPlanLimit, access.ResetsAt),
+                    _ => new UsageDecision(UsageDecisionKind.Allowed)
+                };
+            }
 
             case ConexyModelType.ConexyCoder:
                 if (agentUsed >= agentBudget)
@@ -203,6 +329,53 @@ public class SubscriptionService : ISubscriptionService
 
             default:
                 return new UsageDecision(UsageDecisionKind.Allowed);
+        }
+    }
+
+    // COWORK_REQUESTS: добавлено 2026-11-30 — допуск агентского запуска. Для request-режима Cowork
+    // списание запроса и проверка лимита — ОДНА атомарная операция (guard в WHERE), поэтому
+    // CheckBeforeRunAsync читает именно тот счётчик, который здесь инкрементируется, параллельные
+    // допуски не переливают квоту, а один запуск = один запрос. Вызывается воркером ДО старта прогона:
+    // отмена/падение после допуска второй раз не списывает (списания после прогона нет вообще).
+    // Идемпотентность: job из очереди обрабатывается ровно один раз (Channel, один читатель), ретраев
+    // того же job'а нет; осознанный повтор — это новый запуск и, значит, новый запрос.
+    public async Task<UsageDecision> AdmitAgentRunAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default)
+    {
+        // Coder/Worker живут на токенах и запросной квоты не имеют: решение о запуске принимает
+        // CheckBeforeRunAsync при постановке в очередь, а перерасход внутри прогона держит RunTokenBudget.
+        if (modelType != ConexyModelType.ConexyCowork)
+            return new UsageDecision(UsageDecisionKind.Allowed);
+
+        var user = await _userRepository.GetByIdAsync(userId, ct);
+        var counter = await GetOrCreateAsync(userId, user, ct);
+        var limits = GetTierLimits(counter.Tier);
+        var access = ResolveCoworkAccess(counter, limits, user);
+
+        switch (access.Mode)
+        {
+            case CoworkMode.NotInPlan:
+                return new UsageDecision(UsageDecisionKind.LimitExceeded, CoworkPlanLimit, DateTime.UtcNow);
+
+            case CoworkMode.LegacyTokens:
+                // Legacy-токенный Cowork: запросов не списываем, допускаем пока есть токены. Точный
+                // остаток токенов сторожит ещё и брейкер прогона.
+                return access.TokenUsed < access.TokenLimit
+                    ? new UsageDecision(UsageDecisionKind.Allowed)
+                    : new UsageDecision(UsageDecisionKind.LimitExceeded,
+                        limits.CoworkEnabled ? CoworkBudgetLimit : CoworkPlanLimit, access.ResetsAt);
+
+            case CoworkMode.Unlimited:
+                return new UsageDecision(UsageDecisionKind.Allowed);
+
+            default:
+                var now = DateTime.UtcNow;
+                // ADMIN_UNLIMITED: админу лимит не мешает, но его запуск всё равно считаем для кружка.
+                var limit = user?.IsAdmin == true || access.RequestLimit <= 0 ? 0 : (int)access.RequestLimit;
+                var admitted = await _repository.TryChargeRequestAsync(userId, UsageRequestPool.Cowork, limit,
+                    now, now.AddDays(limits.CoworkWindowDays), ct);
+                return admitted
+                    ? new UsageDecision(UsageDecisionKind.Allowed)
+                    : new UsageDecision(UsageDecisionKind.LimitExceeded, CoworkBudgetLimit, counter.CoworkWindowResetAt);
         }
     }
 
@@ -241,13 +414,19 @@ public class SubscriptionService : ISubscriptionService
                 break;
 
             case ConexyModelType.ConexyCowork:
+            {
+                // COWORK_REQUESTS: запрос — тарифная единица только в request-режиме. Legacy-токенные
+                // пулы запросов не тратят: иначе купленный токен-кредит съедался бы и запуском, и
+                // токенами. Режим берём из того же резолвера, что и допуск с брейкером.
+                var access = ResolveCoworkAccess(counter, limits, user);
+                if (access.Mode != CoworkMode.Requests)
+                    return;
                 pool = UsageRequestPool.Cowork;
-                // COWORK_REQUESTS: лимит запросов действует только когда он задан и режим идёт по
-                // тарифу. Legacy-путь (купленные токены при CoworkEnabled=false) лимита запросов не
-                // имеет — счётчик там только для показа, поэтому инкремент без guard'а, как раньше.
-                limit = unlimited || !limits.CoworkEnabled ? 0 : limits.CoworkRequestsPerWindow;
+                // ADMIN_UNLIMITED: 0 = «лимита нет», админ пишет расход, но не упирается в него.
+                limit = unlimited || access.RequestLimit <= 0 ? 0 : (int)access.RequestLimit;
                 newWindowResetAt = now.AddDays(limits.CoworkWindowDays);
                 break;
+            }
 
             default:
                 // Coder и прочие агентские модели считаются токенами (RecordAgentTokensAsync), не
@@ -276,6 +455,11 @@ public class SubscriptionService : ISubscriptionService
         // без потолка: его лимиты всё равно не проверяются (CheckBeforeRunAsync).
         var unlimited = user?.IsAdmin == true;
         var pool = modelType == ConexyModelType.ConexyCowork ? UsageTokenPool.Cowork : UsageTokenPool.Agent;
+        // COWORK_MODE_RESOLVER: в request-режиме тарифная единица — ЗАПРОС, поэтому токены Cowork не
+        // оплачиваются и НЕ должны молча съедать купленный legacy-кредит (CoworkTopUpUsed). Счётчик
+        // показного кэша обновляется ниже всегда — он нужен только кольцу/подсказке в UI.
+        var coworkRequestMode = modelType == ConexyModelType.ConexyCowork
+            && ResolveCoworkAccess(counter, limits, user).Mode == CoworkMode.Requests;
 
         // LIMIT_ATOMIC: сплит «тариф/докупа» считается по снапшоту счётчика, но запись — одна атомарная
         // UPDATE с оптимистичной проверкой снапшота в WHERE. Параллельный ход, успевший записать
@@ -291,15 +475,21 @@ public class SubscriptionService : ISubscriptionService
             long toTopUp;
             if (pool == UsageTokenPool.Cowork)
             {
-                // COWORK_REQUESTS: лимит теперь по запросам, поэтому токены Cowork считаем только
-                // для показа (кэш и сырой расход) — на доступ они больше не влияют.
-                if (unlimited)
+                if (coworkRequestMode)
+                {
+                    // COWORK_REQUESTS: запрос уже списан при допуске прогона (AdmitAgentRunAsync).
+                    // Токены здесь только показные: бюджеты не двигаем, купленное не расходуем.
+                    toTier = 0L;
+                    toTopUp = 0L;
+                }
+                else if (unlimited)
                 {
                     toTier = billed;
                     toTopUp = 0L;
                 }
                 else
                 {
+                    // Legacy-токенный пул (настроенный CoworkTokenBudget и/или купленные токены).
                     (toTier, toTopUp) = Split(billed, limits.CoworkTokenBudget, counter.CoworkTokensUsed,
                         user?.CoworkTokenTopUp ?? 0L, counter.CoworkTopUpUsed);
                 }

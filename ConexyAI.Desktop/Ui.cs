@@ -224,7 +224,9 @@ public static partial class Ui
             var (used, limit, resets) = cowork ? (u.CoworkUsed, u.CoworkLimit, u.CoworkResetsAt) : (u.AgentUsed, u.AgentLimit, u.AgentResetsAt);
             var tokens = limit >= long.MaxValue / 2 ? $"{FormatTokens(used)} / ∞" : $"{FormatTokens(used)} / {FormatTokens(limit)}";
             var reset = resets.Year > 2000 ? $" · сброс {resets.ToLocalTime():dd.MM}" : string.Empty;
-            return $"{u.Tier} · {(cowork ? "cowork" : "агент")}: {tokens} токенов{reset}";
+            // BUDGET_UNITS: поля Cowork в DTO несут ЗАПРОСЫ (тарифная единица с 2026-10-27), а не токены —
+            // подпись обязана говорить о запросах, иначе «0 / 300 токенов» читается как исчерпанный токен-бюджет.
+            return $"{u.Tier} · {(cowork ? "cowork" : "агент")}: {tokens} {(cowork ? "запросов" : "токенов")}{reset}";
         }
     }
 

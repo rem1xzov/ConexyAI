@@ -1738,6 +1738,13 @@ sealed class FakeSubscriptionService : ISubscriptionService
     public Task<UsageDecision> CheckBeforeRunAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default) =>
         Task.FromResult(new UsageDecision(UsageDecisionKind.Allowed));
 
+    // BUDGET_UNITS: этим тестам лимиты не важны — отдаём неограниченный токенный бюджет.
+    public Task<UsagePoolBudget> GetRunBudgetAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default) =>
+        Task.FromResult(new UsagePoolBudget("agent", UsageBudgetUnit.Tokens, 0, 0, DateTime.UtcNow));
+
+    public Task<UsageDecision> AdmitAgentRunAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default) =>
+        Task.FromResult(new UsageDecision(UsageDecisionKind.Allowed));
+
     public Task RecordRequestAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default) =>
         Task.CompletedTask;
 

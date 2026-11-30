@@ -16,8 +16,10 @@ public sealed record TranscriptMessage(string Role, string Content, DateTime Cre
 public sealed record ClientInfo(string? DownloadUrl, string? Version, string? GoogleClientId = null, string? GoogleClientSecret = null, string? Sha256 = null);
 
 /// <summary>
-/// Тариф и расход токенов: те же счётчики, что и на сайте. У Coder и Cowork разные пулы; «использовано» —
-/// уже с учётом скидки на кэш (взвешенная сумма), а *CachedTokens — сырой объём, прочитанный из кэша.
+/// Тариф и расход: те же счётчики, что и на сайте. У Coder и Cowork разные пулы, причём ЕДИНИЦЫ
+/// разные: AgentUsed/AgentLimit — токены, а CoworkUsed/CoworkLimit — ЗАПРОСЫ Cowork (с 2026-10-27).
+/// «Использовано» в токенном пуле — уже с учётом скидки на кэш (взвешенная сумма), а *CachedTokens —
+/// сырой объём, прочитанный из кэша.
 /// </summary>
 public sealed record UsageInfo(string Tier, long AgentUsed, long AgentLimit, DateTime AgentResetsAt,
     long CoworkUsed = 0, long CoworkLimit = 0, DateTime CoworkResetsAt = default,

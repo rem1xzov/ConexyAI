@@ -1609,6 +1609,14 @@ internal static class AgentCapabilityTests
         public Task<UsageDecision> CheckBeforeRunAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default) =>
             Task.FromResult(new UsageDecision(UsageDecisionKind.Allowed));
 
+        // BUDGET_UNITS: бюджет отдаётся токенами: остаток 0 против расхода 100_000 за ход — лимит рвётся
+        // на первом же шаге, ровно как раньше (GET usage больше не единственный источник бюджета).
+        public Task<UsagePoolBudget> GetRunBudgetAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default) =>
+            Task.FromResult(new UsagePoolBudget("agent", UsageBudgetUnit.Tokens, 100_000, 50, DateTime.UtcNow));
+
+        public Task<UsageDecision> AdmitAgentRunAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default) =>
+            Task.FromResult(new UsageDecision(UsageDecisionKind.Allowed));
+
         public Task RecordRequestAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default) =>
             Task.CompletedTask;
 

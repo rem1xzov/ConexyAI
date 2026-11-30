@@ -27,6 +27,10 @@ internal static class SubscriptionTests
         TestRegistry.Add("subs COWORK: paid plans only, counted in requests", CoworkAsync);
         TestRegistry.Add("subs DAILY: the daily agent cap stops a single-day burn, purchased tokens bypass it", AgentDailyCapAsync);
         TestRegistry.Add("subs ADMIN: admins are unlimited but their usage is tracked", AdminAsync);
+        TestRegistry.Add("subs BUDGET_UNITS: GetRunBudgetAsync names the unit of every pool", RunBudgetUnitsAsync);
+        TestRegistry.Add("subs COWORK_ADMISSION: one admitted run charges exactly one request", CoworkAdmissionAsync);
+        TestRegistry.Add("subs COWORK_ADMISSION: request-mode Cowork never spends purchased tokens", CoworkRequestModeKeepsTopUpAsync);
+        TestRegistry.Add("subs COWORK_ADMISSION: legacy token Cowork keeps its own budget and reason", CoworkLegacyTokenAdmissionAsync);
         TestRegistry.Add("subs BILLING: cache hits are cheap and output is priced up (weighted tokens)", BillingAsync);
         TestRegistry.Add("subs LIMIT_RESET: Pro+ resets every pool once, others cannot", LimitResetAsync);
         // LIMIT_ATOMIC: счётчик меняется атомарной UPDATE вместо read-modify-write под процессным локом.
@@ -47,7 +51,9 @@ internal static class SubscriptionTests
     /// Лимиты ровно так, как их собирает Program.cs. По умолчанию — на InMemory-базе; с именем
     /// базы — на реальном Postgres (для теста настоящей параллельности LIMIT_ATOMIC).
     /// </summary>
-    private static ServiceProvider BuildServices(string? postgresDatabaseName = null)
+    private static ServiceProvider BuildServices(
+        string? postgresDatabaseName = null,
+        Action<SubscriptionLimitsOptions>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -75,6 +81,8 @@ internal static class SubscriptionTests
             o.Pro = Limits(250, 150, 3_000 * K, coworkRequests: 2, coworkEnabled: true, agentDaily: 1_000);
             o.ProMax = Limits(300, 200, 5_000 * K, coworkRequests: 200, coworkEnabled: true);
             o.Ultra = Limits(300, 200, 5_500 * K, coworkRequests: 300, coworkEnabled: true);
+            // Точечные отклонения для отдельных тестов (legacy-конфиг Cowork и т. п.).
+            configure?.Invoke(o);
         });
         services.AddScoped<ISubscriptionService, SubscriptionService>();
         return services.BuildServiceProvider();
@@ -253,6 +261,275 @@ internal static class SubscriptionTests
             "an admin must never be blocked by the agent budget");
         Assert((await subs.CheckBeforeRunAsync(admin.Id, ConexyModelType.ConexyCowork)).Kind == UsageDecisionKind.Allowed,
             "an admin always has Cowork");
+    }
+
+    // BUDGET_UNITS: добавлено 2026-11-30 — регрессия на «Cowork 0/300, а написано, что лимит токенов
+    // исчерпан». GetRunBudgetAsync обязан называть ЕДИНИЦУ пула, а не отдавать смешанные поля UI-снапшота.
+    private static async Task RunBudgetUnitsAsync()
+    {
+        await using var provider = BuildServices();
+        await using (var scope = provider.CreateAsyncScope())
+        {
+            var sp = scope.ServiceProvider;
+            var subs = sp.GetRequiredService<ISubscriptionService>();
+            var users = sp.GetRequiredService<IUserRepository>();
+            var db = sp.GetRequiredService<DbConexy>();
+
+            // ── Cowork на платном тарифе: и расход, и лимит — ЗАПРОСЫ (тарифная единица с 2026-10-27).
+            var ultra = await AddUserAsync(sp, SubscriptionTier.Ultra);
+            await subs.RecordRequestAsync(ultra, ConexyModelType.ConexyCowork);
+            await subs.RecordRequestAsync(ultra, ConexyModelType.ConexyCowork);
+
+            var usage = await subs.GetUsageAsync(ultra);
+            var cowork = await subs.GetRunBudgetAsync(ultra, ConexyModelType.ConexyCowork);
+            var counter = await db.UserUsageCounters.AsNoTracking().SingleAsync(x => x.UserId == ultra);
+            Assert(cowork.Unit == UsageBudgetUnit.Requests,
+                $"a request-based Cowork tier must report Requests, got {cowork.Unit}");
+            Assert(cowork.Pool == "cowork", $"the cowork pool must be named, got {cowork.Pool}");
+            Assert(cowork.Used == 2 && usage.CoworkUsed == 2,
+                $"the budget must carry the request count, got budget={cowork.Used} dto={usage.CoworkUsed}");
+            Assert(cowork.Limit == 300 && usage.CoworkLimit == 300,
+                $"the limit must be the tier's request quota, got budget={cowork.Limit} dto={usage.CoworkLimit}");
+            Assert(cowork.ResetsAt == counter.CoworkWindowResetAt,
+                "the cowork budget must report the cowork window reset");
+            Assert(cowork.Remaining == 298,
+                $"the remaining requests must be 298, got {cowork.Remaining}");
+
+            // ── Coder/Worker: ТОКЕНЫ пула агента (тарифное окно + докупка).
+            var coderUsage = await subs.GetUsageAsync(ultra);
+            var agent = await subs.GetRunBudgetAsync(ultra, ConexyModelType.ConexyCoder);
+            Assert(agent.Unit == UsageBudgetUnit.Tokens && agent.Pool == "agent",
+                $"the coding agent must report a token budget, got {agent.Unit}/{agent.Pool}");
+            Assert(agent.Limit == 5_500 * K && agent.Limit == coderUsage.AgentLimit,
+                $"the agent budget must be the tier token budget, got {agent.Limit}");
+            Assert(agent.Used == 0 && agent.ResetsAt == coderUsage.AgentResetsAt,
+                "the agent budget must report the agent window with no spend");
+
+            // TOKEN_TOPUP: докупленные токены расширяют лимит пула агента, а расход остаётся суммой обоих.
+            var ultraRow = (await users.GetByIdAsync(ultra))!;
+            ultraRow.CoderTokenTopUp = 1_000 * K;
+            await users.UpdateAsync(ultraRow);
+            await subs.RecordAgentTokensAsync(ultra, ConexyModelType.ConexyCoder, new LlmTokenUsage(UncachedInput: 500 * K));
+            var agentWithTopUp = await subs.GetRunBudgetAsync(ultra, ConexyModelType.ConexyCoder);
+            Assert(agentWithTopUp.Used == 500 * K && agentWithTopUp.Limit == 6_500 * K,
+                $"a Coder top-up must extend the agent token limit, got {agentWithTopUp.Used}/{agentWithTopUp.Limit}");
+            Assert(agentWithTopUp.Remaining == 6_000 * K,
+                $"the remaining agent tokens must include the top-up, got {agentWithTopUp.Remaining}");
+
+            // ── Legacy Cowork на Free: режим открыт КУПЛЕННЫМИ токенами => единица — токены.
+            var free = await AddUserAsync(sp, SubscriptionTier.Free);
+            var freeRow = (await users.GetByIdAsync(free))!;
+            freeRow.CoworkTokenTopUp = 1_000 * K;
+            await users.UpdateAsync(freeRow);
+
+            var legacy = await subs.GetRunBudgetAsync(free, ConexyModelType.ConexyCowork);
+            Assert(legacy.Unit == UsageBudgetUnit.Tokens,
+                $"legacy Cowork lives on tokens, got {legacy.Unit}");
+            Assert(legacy.Used == 0 && legacy.Limit == 1_000 * K,
+                $"the legacy Cowork budget must be the purchased tokens, got {legacy.Used}/{legacy.Limit}");
+
+            await subs.RecordAgentTokensAsync(free, ConexyModelType.ConexyCowork,
+                new LlmTokenUsage(UncachedInput: 250 * K));
+            var legacyAfter = await subs.GetRunBudgetAsync(free, ConexyModelType.ConexyCowork);
+            Assert(legacyAfter.Used == 250 * K && legacyAfter.Remaining == 750 * K,
+                $"the legacy token spend must land in the Cowork budget, got {legacyAfter.Used}");
+        }
+
+        // ── Конфиг с CoworkTokenBudget>0 и без запросов: тоже legacy-токены, а не «0 запросов».
+        await using (var configured = BuildServices(configure: o =>
+        {
+            o.Pro.CoworkRequestsPerWindow = 0;
+            o.Pro.CoworkTokenBudget = 500 * K;
+        }))
+        {
+            await using var scope = configured.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            var subs = sp.GetRequiredService<ISubscriptionService>();
+            var pro = await AddUserAsync(sp, SubscriptionTier.Pro);
+            var budget = await subs.GetRunBudgetAsync(pro, ConexyModelType.ConexyCowork);
+            Assert(budget.Unit == UsageBudgetUnit.Tokens && budget.Limit == 500 * K,
+                $"a configured CoworkTokenBudget must map to tokens, got {budget.Unit}/{budget.Limit}");
+        }
+
+        // ── Админ: любая единица, но бюджет НЕ ограничен (Limit=0 => unlimited в терминах контракта).
+        await using (var adminProvider = BuildServices())
+        {
+            await using var scope = adminProvider.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            var subs = sp.GetRequiredService<ISubscriptionService>();
+            var users = sp.GetRequiredService<IUserRepository>();
+            var admin = new User
+            {
+                Id = Guid.NewGuid(),
+                Email = $"admin-{Guid.NewGuid():N}@example.com",
+                EmailConfirmed = true,
+                IsAdmin = true,
+                SubscriptionTier = SubscriptionTier.Free,
+            };
+            await users.AddAsync(admin);
+
+            var adminAgent = await subs.GetRunBudgetAsync(admin.Id, ConexyModelType.ConexyCoder);
+            Assert(adminAgent.Unit == UsageBudgetUnit.Tokens && adminAgent.IsUnlimited && adminAgent.Limit == 0,
+                $"an admin token budget must be unlimited, got {adminAgent.Unit}/{adminAgent.Limit}");
+            Assert(adminAgent.Remaining == long.MaxValue,
+                "an unlimited budget must report unconstrained remaining");
+
+            var adminCowork = await subs.GetRunBudgetAsync(admin.Id, ConexyModelType.ConexyCowork);
+            Assert(adminCowork.IsUnlimited && adminCowork.Limit == 0,
+                $"an admin Cowork budget must be unlimited, got {adminCowork.Limit}");
+        }
+    }
+
+    // COWORK_REQUESTS: добавлено 2026-11-30 — квота Cowork обязана РАСХОДОВАТЬСЯ на агентском пути.
+    // RecordRequestAsync вызывался только для чата, поэтому CoworkRequestsUsed всегда оставался 0 и
+    // лимит не срабатывал никогда. Допуск запуска теперь списывает ровно один запрос атомарно.
+    private static async Task CoworkAdmissionAsync()
+    {
+        await using var provider = BuildServices();
+        await using var scope = provider.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var subs = sp.GetRequiredService<ISubscriptionService>();
+        var db = sp.GetRequiredService<DbConexy>();
+
+        // В тестовом конфиге у Pro квота Cowork — 2 запроса.
+        var pro = await AddUserAsync(sp, SubscriptionTier.Pro);
+
+        var first = await subs.AdmitAgentRunAsync(pro, ConexyModelType.ConexyCowork);
+        var second = await subs.AdmitAgentRunAsync(pro, ConexyModelType.ConexyCowork);
+        Assert(first.Kind == UsageDecisionKind.Allowed && second.Kind == UsageDecisionKind.Allowed,
+            $"the first two Cowork runs must be admitted, got {first.Kind}/{second.Kind}");
+
+        var counter = await db.UserUsageCounters.AsNoTracking().SingleAsync(x => x.UserId == pro);
+        Assert(counter.CoworkRequestsUsed == 2,
+            $"each admitted run must charge exactly one request, got {counter.CoworkRequestsUsed}");
+        Assert(counter.CoworkTokensUsed == 0 && counter.CoworkTopUpUsed == 0,
+            "request-mode admission must not touch the token pools");
+
+        // 300/300 (в тесте 2/2): следующий запуск не допускается, и CheckBeforeRunAsync читает тот же
+        // счётчик, который инкрементирует допуск.
+        var refused = await subs.AdmitAgentRunAsync(pro, ConexyModelType.ConexyCowork);
+        Assert(refused.Kind == UsageDecisionKind.LimitExceeded && refused.LimitName == "cowork"
+               && refused.ResetsAt is not null,
+            $"an exhausted Cowork quota must refuse admission, got {refused.Kind}/{refused.LimitName}");
+        var check = await subs.CheckBeforeRunAsync(pro, ConexyModelType.ConexyCowork);
+        Assert(check.Kind == UsageDecisionKind.LimitExceeded && check.LimitName == "cowork",
+            $"CheckBeforeRunAsync must read the charged request counter, got {check.Kind}/{check.LimitName}");
+
+        var afterRefusal = await db.UserUsageCounters.AsNoTracking().SingleAsync(x => x.UserId == pro);
+        Assert(afterRefusal.CoworkRequestsUsed == 2,
+            $"a refused admission must not overcharge, got {afterRefusal.CoworkRequestsUsed}");
+
+        // Coder/Worker не должны получать запросную квоту даже когда квота Cowork выбрана.
+        var coder = await subs.AdmitAgentRunAsync(pro, ConexyModelType.ConexyCoder);
+        Assert(coder.Kind == UsageDecisionKind.Allowed,
+            $"Coder stays on tokens and must not be blocked by the Cowork quota, got {coder.Kind}");
+        Assert((await db.UserUsageCounters.AsNoTracking().SingleAsync(x => x.UserId == pro)).CoworkRequestsUsed == 2,
+            "a Coder admission must not charge a Cowork request");
+
+        // Бюджет прогона обязан быть запросным и указывать на тот же счётчик.
+        var budget = await subs.GetRunBudgetAsync(pro, ConexyModelType.ConexyCowork);
+        Assert(budget.Unit == UsageBudgetUnit.Requests && budget.Used == 2 && budget.Limit == 2 && budget.Remaining == 0,
+            $"the run budget must report the exhausted request quota, got {budget.Unit} {budget.Used}/{budget.Limit}");
+    }
+
+    // COWORK_ADMISSION: request-режим считает ЗАПРОСЫ, поэтому токены Cowork — только показ (кэш) и
+    // НЕ должны молча съедать купленный legacy-кредит CoworkTokenTopUp.
+    private static async Task CoworkRequestModeKeepsTopUpAsync()
+    {
+        await using var provider = BuildServices();
+        await using var scope = provider.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var subs = sp.GetRequiredService<ISubscriptionService>();
+        var users = sp.GetRequiredService<IUserRepository>();
+        var db = sp.GetRequiredService<DbConexy>();
+
+        var pro = await AddUserAsync(sp, SubscriptionTier.Pro);
+        var row = (await users.GetByIdAsync(pro))!;
+        row.CoworkTokenTopUp = 1_000 * K; // купленный legacy-кредит, который не должен тратиться
+        await users.UpdateAsync(row);
+
+        var billed = await subs.RecordAgentTokensAsync(pro, ConexyModelType.ConexyCowork,
+            new LlmTokenUsage(CachedInput: 100 * K, UncachedInput: 500 * K));
+        Assert(billed > 0, "the priced token amount is still reported to the token breaker");
+
+        var counter = await db.UserUsageCounters.AsNoTracking().SingleAsync(x => x.UserId == pro);
+        Assert(counter.CoworkTokensUsed == 0 && counter.CoworkTopUpUsed == 0,
+            $"request-mode Cowork must not bill tokens or spend purchased credit, got {counter.CoworkTokensUsed}/{counter.CoworkTopUpUsed}");
+        Assert(counter.CoworkCachedTokens == 100 * K,
+            $"the cached display volume must still be recorded, got {counter.CoworkCachedTokens}");
+        Assert((await users.GetByIdAsync(pro))!.CoworkTokenTopUp == 1_000 * K,
+            "the purchased Cowork credit must stay untouched");
+
+        var usage = await subs.GetUsageAsync(pro);
+        Assert(usage.CoworkLimit == 2 && usage.CoworkUsed == 0,
+            $"the request quota stays the tariff unit, got {usage.CoworkUsed}/{usage.CoworkLimit}");
+        Assert(usage.CoworkCachedTokens == 100 * K, "the UI still shows the cached volume");
+    }
+
+    // COWORK_ADMISSION: единый резолвер режима. Конфиг CoworkEnabled=true + RequestsPerWindow=0 +
+    // CoworkTokenBudget>0 раньше давал три разных ответа (допуск без лимита, брейкер по токенам,
+    // начисление в токенный бюджет). Теперь допуск и брейкер читают один legacy-токенный бюджет.
+    private static async Task CoworkLegacyTokenAdmissionAsync()
+    {
+        await using (var provider = BuildServices(configure: o =>
+        {
+            o.Pro.CoworkRequestsPerWindow = 0;
+            o.Pro.CoworkTokenBudget = 500 * K;
+        }))
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            var subs = sp.GetRequiredService<ISubscriptionService>();
+            var db = sp.GetRequiredService<DbConexy>();
+            var pro = await AddUserAsync(sp, SubscriptionTier.Pro);
+
+            var admitted = await subs.AdmitAgentRunAsync(pro, ConexyModelType.ConexyCowork);
+            Assert(admitted.Kind == UsageDecisionKind.Allowed,
+                $"a funded legacy Cowork token budget must admit, got {admitted.Kind}");
+
+            await subs.RecordAgentTokensAsync(pro, ConexyModelType.ConexyCowork,
+                new LlmTokenUsage(UncachedInput: 500 * K));
+            var counter = await db.UserUsageCounters.AsNoTracking().SingleAsync(x => x.UserId == pro);
+            Assert(counter.CoworkRequestsUsed == 0, "legacy token Cowork must not charge requests");
+            Assert(counter.CoworkTokensUsed == 500 * K,
+                $"the legacy token budget must absorb the spend, got {counter.CoworkTokensUsed}");
+
+            var refused = await subs.AdmitAgentRunAsync(pro, ConexyModelType.ConexyCowork);
+            Assert(refused.Kind == UsageDecisionKind.LimitExceeded && refused.LimitName == "cowork",
+                $"an exhausted legacy token budget must refuse admission, got {refused.Kind}/{refused.LimitName}");
+            var check = await subs.CheckBeforeRunAsync(pro, ConexyModelType.ConexyCowork);
+            Assert(check.Kind == UsageDecisionKind.LimitExceeded && check.LimitName == "cowork",
+                $"the pre-run check must agree with admission, got {check.Kind}/{check.LimitName}");
+            var budget = await subs.GetRunBudgetAsync(pro, ConexyModelType.ConexyCowork);
+            Assert(budget.Unit == UsageBudgetUnit.Tokens && budget.Used == 500 * K && budget.Limit == 500 * K,
+                $"the breaker must see the same legacy token budget, got {budget.Unit} {budget.Used}/{budget.Limit}");
+        }
+
+        // Legacy-путь Free: режим открывают купленные токены, они же его и закрывают — запросов нет.
+        await using (var provider = BuildServices())
+        {
+            await using var scope = provider.CreateAsyncScope();
+            var sp = scope.ServiceProvider;
+            var subs = sp.GetRequiredService<ISubscriptionService>();
+            var users = sp.GetRequiredService<IUserRepository>();
+            var db = sp.GetRequiredService<DbConexy>();
+            var free = await AddUserAsync(sp, SubscriptionTier.Free);
+            var row = (await users.GetByIdAsync(free))!;
+            row.CoworkTokenTopUp = 1_000 * K;
+            await users.UpdateAsync(row);
+
+            var admitted = await subs.AdmitAgentRunAsync(free, ConexyModelType.ConexyCowork);
+            Assert(admitted.Kind == UsageDecisionKind.Allowed,
+                "purchased Cowork tokens must admit the run on Free");
+            Assert((await db.UserUsageCounters.AsNoTracking().SingleAsync(x => x.UserId == free)).CoworkRequestsUsed == 0,
+                "purchased-token Cowork must not charge a request");
+
+            await subs.RecordAgentTokensAsync(free, ConexyModelType.ConexyCowork,
+                new LlmTokenUsage(UncachedInput: 1_000 * K));
+            var refused = await subs.AdmitAgentRunAsync(free, ConexyModelType.ConexyCowork);
+            Assert(refused.Kind == UsageDecisionKind.LimitExceeded && refused.LimitName == "cowork_plan",
+                $"spent purchased tokens keep closing Cowork with the plan reason, got {refused.Kind}/{refused.LimitName}");
+        }
     }
 
     // PRICED_BILLING: добавлено 2026-10-06 — бюджет считается по цене, а не по сырому total_tokens.
@@ -565,6 +842,22 @@ internal static class SubscriptionTests
             var freshCounter = await ReadCounterAsync(provider, freshUserId);
             Assert(freshCounter.FlashRequestsUsed == 12,
                 $"parallel first charges on a brand-new row must not lose usage, got {freshCounter.FlashRequestsUsed}");
+
+            // Фаза 6: параллельные ДОПУСКИ Cowork (агентский путь) не переливают квоту: у Pro она 2.
+            // Допуск — атомарный инкремент с guard'ом в WHERE, поэтому ровно два запуска получают
+            // «Allowed», остальные — «LimitExceeded», а счётчик встаёт ровно на лимит.
+            var admitUserId = await AddUserInNewScopeAsync(provider, SubscriptionTier.Pro);
+            await using (var seed = provider.CreateAsyncScope())
+                _ = await seed.ServiceProvider.GetRequiredService<ISubscriptionService>().GetUsageAsync(admitUserId);
+            var admissions = await RunParallelAdmissionsAsync(provider, 8, admitUserId);
+            var allowedAdmissions = admissions.Count(d => d.Kind == UsageDecisionKind.Allowed);
+            Assert(allowedAdmissions == 2,
+                $"parallel Cowork admissions must admit exactly the request limit, got {allowedAdmissions}");
+            Assert(admissions.Count(d => d.Kind == UsageDecisionKind.LimitExceeded) == 6,
+                "the remaining parallel admissions must be refused with the limit decision");
+            var admitCounter = await ReadCounterAsync(provider, admitUserId);
+            Assert(admitCounter.CoworkRequestsUsed == 2,
+                $"parallel admissions must never exceed the limit, got {admitCounter.CoworkRequestsUsed}");
         }
         finally
         {
@@ -633,5 +926,28 @@ internal static class SubscriptionTests
         await using var scope = provider.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<DbConexy>();
         return await db.UserUsageCounters.AsNoTracking().SingleAsync(x => x.UserId == userId);
+    }
+
+    /// <summary>Параллельные допуски агентских запусков: каждый в своём scope (как реплики бэкенда).</summary>
+    private static async Task<UsageDecision[]> RunParallelAdmissionsAsync(
+        ServiceProvider provider,
+        int count,
+        Guid userId)
+    {
+        var decisions = new UsageDecision[count];
+        var tasks = new Task[count];
+        for (var i = 0; i < count; i++)
+        {
+            var index = i;
+            tasks[index] = Task.Run(async () =>
+            {
+                await using var scope = provider.CreateAsyncScope();
+                decisions[index] = await scope.ServiceProvider.GetRequiredService<ISubscriptionService>()
+                    .AdmitAgentRunAsync(userId, ConexyModelType.ConexyCowork);
+            });
+        }
+
+        await Task.WhenAll(tasks);
+        return decisions;
     }
 }
