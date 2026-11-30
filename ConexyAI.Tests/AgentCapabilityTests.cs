@@ -1483,7 +1483,7 @@ internal static class AgentCapabilityTests
 
     internal static (ConexyAgentRunner Runner, ConexyJob Job, ConversationContext Context) CreateRunner(
         string workspaceRoot,
-        ScriptLlm llm,
+        IConexyLlmClient llm,
         IHubContext<ConexyHub> hub,
         ConexyModelType mode = ConexyModelType.ConexyCoder,
         IConexyBashService? bash = null,
@@ -1506,7 +1506,9 @@ internal static class AgentCapabilityTests
         // HOOK_TRUST: канал подтверждений нужен хукам проекта (согласие на код из репозитория).
         IPendingActionService? pendingActions = null,
         // ORCHESTRA_STATE: изоляция состояния команды между тестами (свежий реестр по умолчанию).
-        ITeamExecutionRegistry? teamRegistry = null)
+        ITeamExecutionRegistry? teamRegistry = null,
+        // TURN_ANSWER: короткий предел шагов для тестов, где важен именно финальный ход, а не путь до него.
+        int maxIterations = 12)
     {
         var workspace = new ConexyWorkspaceService(
             Options.Create(new WorkspaceOptions { RootPath = workspaceRoot }),
@@ -1530,7 +1532,7 @@ internal static class AgentCapabilityTests
             new StaticConversationService(),
             NullLogger<ConexyAgentRunner>.Instance,
             documentService: null!,
-            Options.Create(new AgentOptions { MaxIterations = 12, AuditTimeoutSeconds = 5, MaxSelfCorrectionAttempts = maxSelfCorrections }),
+            Options.Create(new AgentOptions { MaxIterations = maxIterations, AuditTimeoutSeconds = 5, MaxSelfCorrectionAttempts = maxSelfCorrections }),
             fetcher!,
             chatSearch!,
             hooksService: hooks,
@@ -1645,6 +1647,10 @@ internal static class AgentCapabilityTests
     }
 
     internal static (List<LlmToolCall>? Calls, string? Text) Turn(params LlmToolCall[] calls) => (calls.ToList(), null);
+
+    /// <summary>TURN_ANSWER: ход, в котором есть и текст ответа, и вызовы инструментов (десктопный Coder).</summary>
+    internal static (List<LlmToolCall>? Calls, string? Text) TurnWithText(string text, params LlmToolCall[] calls) =>
+        (calls.ToList(), text);
 
     internal static (List<LlmToolCall>? Calls, string? Text) Text(string text) => (null, text);
 

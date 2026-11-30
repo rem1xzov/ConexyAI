@@ -187,8 +187,52 @@ export function applyPlanBlock(blocks: readonly TurnBlock[], items: TodoItem[], 
 }
 
 /**
+ * FINAL_ANSWER_MERGE: добавлено 2026-11-30 — итоговый ответ, который пришёл в OnCompleted, должен
+ * ДОПИСЫВАТЬ уже показанный текст, а не затирать его. Бэкенд раньше собирал сохранённый ответ из
+ * последнего (пустого) хода, поэтому payload мог состоять из одних системных приписок и Change
+ * Summary — и заменял собой черновик, который пользователь уже видел. Правила:
+ *  - пустой payload никогда не затирает живой текст;
+ *  - payload, продолжающий живой текст (ответ + приписки + Change Summary), побеждает целиком;
+ *  - payload, который короче живого текста и не продолжает его, — ухудшенная копия: живой ответ
+ *    остаётся, а его недостающие блоки (приписки, Change Summary) дописываются в конец.
+ */
+export function mergeFinalAnswer(streamed: string, result?: string): string {
+  const live = streamed.trim();
+  const stored = result?.trim() ?? '';
+  if (!stored) return streamed;
+  if (!live) return result as string;
+  if (stored === live || stored.startsWith(live)) return result as string;
+  if (live.startsWith(stored)) return streamed;
+  // A longer result is the authoritative full answer (it can carry tokens the stream dropped).
+  if (stored.length >= live.length) return result as string;
+
+  // A shorter result that does not extend the live text lost the drafted answer. Keep the live
+  // answer and append the stored sections (notes, Change Summary) it does not contain yet. Sections
+  // are separated by blank lines on the backend.
+  const missing = stored
+    .split(/\n{2,}/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0 && !live.includes(part));
+  return missing.length === 0 ? streamed : `${live}\n\n${missing.join('\n\n')}`;
+}
+
+/**
+ * The flat answer of a finished turn. An agent turn merges the server result into the live text
+ * (see `mergeFinalAnswer`), so notes and the Change Summary are appended and the drafted answer is
+ * never erased. A chat turn is replaced by the stored result when it is not shorter — that result is
+ * the authoritative full answer; an empty or shorter one never clobbers what is already on screen.
+ */
+export function resolveFinalContent(streamed: string, result: string | undefined, agentTurn: boolean): string {
+  if (!result || !result.trim()) return streamed;
+  if (!streamed || !streamed.trim()) return result;
+  return agentTurn ? mergeFinalAnswer(streamed, result) : result.length >= streamed.length ? result : streamed;
+}
+
+/**
  * A finished turn: the server's answer is authoritative, so it replaces the text of the last text
- * block (the streamed copy can miss tokens that went by while the socket was down).
+ * block (the streamed copy can miss tokens that went by while the socket was down). ONCOMPLETED_NO_CLOBBER:
+ * it never replaces the block with an empty or shorter answer — `mergeFinalAnswer` keeps the drafted
+ * text and appends the missing notes / Change Summary instead.
  */
 export function applyFinalAnswer(blocks: readonly TurnBlock[], result: string, now = Date.now()): TurnBlock[] {
   const next = closeThoughts([...blocks], now);
@@ -197,7 +241,9 @@ export function applyFinalAnswer(blocks: readonly TurnBlock[], result: string, n
   for (let i = next.length - 1; i >= 0; i--) {
     const block = next[i];
     if (block.type !== 'text') continue;
-    next[i] = { ...(block as TurnTextBlock), content: answer };
+    const content = mergeFinalAnswer(block.content, answer);
+    if (content === block.content) return next;
+    next[i] = { ...(block as TurnTextBlock), content };
     return next;
   }
   next.push({ id: nextId('text'), type: 'text', content: answer });

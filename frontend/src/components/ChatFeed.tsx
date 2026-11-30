@@ -69,6 +69,17 @@ export function ChatFeed({
   const messageCount = session?.messages.length ?? 0;
   const lastMessage = session?.messages[messageCount - 1] ?? null;
 
+  // GEOMETRY_SYNC: кнопка «вниз» позиционируется App'ом по измеренному блоку композера
+  // (`--scroll-right`/`--scroll-bottom`), а не по краю ленты. Лента с сообщениями появляется и
+  // меняется БЕЗ изменения размера своего слота (загрузка транскрипта заменяет заглушку, смена
+  // чата переставляет обёртку), поэтому ни ResizeObserver, ни scroll/resize этот момент не видят.
+  // Здесь только просим пересчитать геометрию — сам замер остаётся одним (App).
+  const hasMessages = Boolean(session && session.messages.length > 0);
+  useEffect(() => {
+    if (!hasMessages) return;
+    window.dispatchEvent(new Event('dsh:composer-geometry'));
+  }, [hasMessages, sessionId]);
+
   const prevSessionIdRef = useRef<string | null>(null);
   // While a programmatic smooth scroll is running, its own scroll events must not be mistaken for
   // the user moving away from the bottom — otherwise clicking the button instantly re-shows it.

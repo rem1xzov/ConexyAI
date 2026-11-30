@@ -137,6 +137,7 @@ import {
   applyPlanBlock,
   applyToolEvent,
   closeFeedBlocks,
+  resolveFinalContent,
 } from './utils/turnBlocks';
 // DEPLOY_WINDOW_GRACEFUL_ERRORS: добавлено 2026-09-23
 import { deviceErrorCode, humanError } from './utils/humanError';
@@ -428,6 +429,136 @@ export default function App() {
         isDangerous: pendingAction.isDangerous,
       }
     : null;
+  // DEVICE_APPROVAL: та же карточка (и только она), что рендерится слоем над композером ниже.
+  const deviceConfirmVisible = Boolean(devicePendingEvent) && !pendingActionInFeed;
+  const deviceConfirmRef = useRef<HTMLDivElement | null>(null);
+
+  // COMPOSER_GEOMETRY: единственный источник геометрии композерного блока для transient-слоёв
+  // (карточка подтверждения, тост) и кнопки «вниз». Публикуем РЕАЛЬНЫЕ прямоугольники, а не
+  // предполагаем «композер прижат к низу окна»: на стартовом экране он отцентрован, в агентских
+  // вкладках под ним стоит statusbar, на телефоне — нижняя навигация. Из-за этих полос прежний
+  // расчёт (высота обёртки InputBar + отступы) промахивался и карточка наезжала на визуальные чипы.
+  // Всё, что двигает композер (лента, hero/tail, вложения, клавиатура), триггерит перезамер.
+  useEffect(() => {
+    const root = document.documentElement;
+    let frame = 0;
+    const apply = () => {
+      frame = 0;
+      const appEl = document.querySelector<HTMLElement>('.app');
+      const composerEl = document.querySelector<HTMLElement>('.chat-stage__composer');
+      const fieldEl = document.querySelector<HTMLElement>('.inputbar');
+      if (!appEl || !composerEl || !fieldEl) return;
+      const appRect = appEl.getBoundingClientRect();
+      const composerRect = composerEl.getBoundingClientRect();
+      const fieldRect = fieldEl.getBoundingClientRect();
+      // От низа окна приложения до ВЕРХА композерного блока (чипы + поле + служебные строки).
+      root.style.setProperty(
+        '--composer-total-h',
+        `${Math.max(0, Math.round(appRect.bottom - composerRect.top))}px`,
+      );
+      // Карточка центрируется над реальным полем ввода и не бывает шире него.
+      root.style.setProperty('--composer-center-x', `${Math.round(fieldRect.left + fieldRect.width / 2)}px`);
+      root.style.setProperty('--composer-field-w', `${Math.max(0, Math.round(fieldRect.width))}px`);
+      const feedEl = document.querySelector<HTMLElement>('.chat-feed-wrap');
+      if (feedEl) {
+        const feedRect = feedEl.getBoundingClientRect();
+        // Кнопка «вниз»: 20px внутрь правого края поля ввода (16–24px по макету) и на том же
+        // зазоре над композером. `--scroll-bottom` — служебные строки между лентой и композером.
+        root.style.setProperty(
+          '--scroll-right',
+          `${Math.max(16, Math.round(feedRect.right - fieldRect.right) + 20)}px`,
+        );
+        root.style.setProperty(
+          '--scroll-bottom',
+          `${Math.max(0, Math.round(feedRect.bottom - composerRect.top))}px`,
+        );
+      }
+    };
+    const schedule = () => {
+      if (frame === 0) frame = window.requestAnimationFrame(apply);
+    };
+    apply();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
+    if (observer) {
+      observer.observe(document.documentElement);
+      for (const selector of [
+        '.chat-stage',
+        '.chat-stage__feed',
+        '.chat-stage__hero',
+        '.chat-stage__tail',
+        '.chat-stage__composer',
+        '.inputbar-wrap',
+        '.inputbar',
+        '.chat-feed-wrap',
+      ]) {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (el) observer.observe(el);
+      }
+    }
+    // Лента и композер появляются/меняются позже (загрузка транскрипта, стартовый экран ->
+    // активный чат, баннеры в слоте композера) — перезапускаем замер. Наблюдаем только прямых
+    // детей и класс .chat-stage: без subtree, чтобы стриминг текста не дёргал перезамер на токен.
+    const mo = typeof MutationObserver === 'undefined' ? null : new MutationObserver(schedule);
+    if (mo) {
+      const stageRoot = document.querySelector<HTMLElement>('.chat-stage');
+      const feedSlot = document.querySelector<HTMLElement>('.chat-stage__feed');
+      const composerSlot = document.querySelector<HTMLElement>('.chat-stage__composer');
+      if (stageRoot) mo.observe(stageRoot, { childList: true, attributes: true, attributeFilter: ['class'] });
+      if (feedSlot) mo.observe(feedSlot, { childList: true });
+      if (composerSlot) mo.observe(composerSlot, { childList: true });
+    }
+    window.addEventListener('resize', schedule);
+    window.visualViewport?.addEventListener('resize', schedule);
+    window.visualViewport?.addEventListener('scroll', schedule);
+    // ChatFeed сигналит, когда лента с сообщениями появилась/сменилась без изменения размеров
+    // слота (загрузка транскрипта, смена чата) — см. GEOMETRY_SYNC в ChatFeed.tsx.
+    window.addEventListener('dsh:composer-geometry', schedule);
+    // Стартовый экран переезжает в активный анимацией flex-grow — финальный замер после переезда.
+    document.addEventListener('transitionend', schedule, true);
+    return () => {
+      observer?.disconnect();
+      mo?.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.visualViewport?.removeEventListener('resize', schedule);
+      window.visualViewport?.removeEventListener('scroll', schedule);
+      window.removeEventListener('dsh:composer-geometry', schedule);
+      document.removeEventListener('transitionend', schedule, true);
+      if (frame) window.cancelAnimationFrame(frame);
+      for (const name of [
+        '--composer-total-h',
+        '--composer-center-x',
+        '--composer-field-w',
+        '--scroll-right',
+        '--scroll-bottom',
+      ]) {
+        root.style.removeProperty(name);
+      }
+    };
+  }, []);
+
+  // DEVICE_APPROVAL: высота видимой карточки публикуется в CSS, чтобы кнопка «вниз» вставала НАД
+  // карточкой, а не пересекалась с ней (на телефоне карточка и кнопка всегда попадают в одну полосу).
+  useEffect(() => {
+    const root = document.documentElement;
+    const layer = deviceConfirmRef.current;
+    if (!deviceConfirmVisible || !layer) {
+      root.style.removeProperty('--transient-stack-h');
+      return;
+    }
+    const apply = () => {
+      const gap = Number.parseFloat(getComputedStyle(root).getPropertyValue('--composer-gap')) || 16;
+      const height = Math.round(layer.getBoundingClientRect().height);
+      root.style.setProperty('--transient-stack-h', `${height > 0 ? height + gap : 0}px`);
+    };
+    apply();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(apply);
+    observer?.observe(layer);
+    return () => {
+      observer?.disconnect();
+      root.style.removeProperty('--transient-stack-h');
+    };
+  }, [deviceConfirmVisible]);
+
   const [allowAllTaskId, setAllowAllTaskId] = useState<string | null>(null);
   // SUBSCRIPTION_TIERS: добавлено 2026-09-17
   const [usage, setUsage] = useState<SubscriptionUsage | null>(null);
@@ -1150,8 +1281,16 @@ export default function App() {
         if (outcome === 'complete') {
           // H7: the stored result is the FULL answer. The streamed text can miss tokens that went by
           // while the socket or the page was down, so it no longer wins over the result.
-          const result = opts.result;
-          return stampVersion({ ...base, status: 'complete', content: result && result.trim() ? result : m.content, error: undefined });
+          // ONCOMPLETED_NO_CLOBBER: но пустой или более короткий результат не имеет права стирать
+          // уже показанный ответ — бэкенд раньше собирал итог из последнего пустого хода, и payload
+          // состоял из одних приписок + Change Summary. Для агентской ленты результат ДОПОЛНЯЕТ
+          // живой текст (приписки и Change Summary), для чата — заменяет, если он не короче.
+          return stampVersion({
+            ...base,
+            status: 'complete',
+            content: resolveFinalContent(base.content, opts.result, isAgentSession(target.sessionId)),
+            error: undefined,
+          });
         }
         if (outcome === 'stopped') return stampVersion({ ...base, status: 'stopped' });
         return stampVersion({ ...base, status: 'error', error: opts.error || translate('agent.taskFailed') });
@@ -4450,8 +4589,8 @@ export default function App() {
 
       {/* WEB_DEVICE: добавлено 2026-10-18 — «ПК не в сети» при отправке хода на ПК.
           VISUAL_DESKTOP: в окне десктопа песочницы нет — там только «в очередь» или «отмена». */}
-      {devicePendingEvent && !pendingActionInFeed && (
-        <div className="device-confirm-layer">
+      {deviceConfirmVisible && devicePendingEvent && (
+        <div className="device-confirm-layer" ref={deviceConfirmRef}>
           <CommandConfirmCard events={[devicePendingEvent]} onDecision={handleCommandDecision} />
         </div>
       )}

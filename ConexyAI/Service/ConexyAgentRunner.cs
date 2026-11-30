@@ -979,6 +979,21 @@ public class ConexyAgentRunner : IConexyAgentRunner
         "неприменима (изменён только текст или конфиг без проекта для сборки) — прямо скажи это и завершай.";
     private const int MaxVerificationNudges = 1;
 
+    // EMPTY_ANSWER: добавлено 2026-11-30 — финальный ход без текста не является ответом. Это не
+    // «модель закончила», а «модель не отдала пользователю результат»: раньше такой ход молча
+    // финализировался, и итог состоял только из системных приписок + Change Summary. Один короткий
+    // возврат просит именно текст ответа, после чего прогон финализируется с сохранённым черновиком.
+    private const string EmptyAnswerPrompt =
+        "[Answer Missing] В этом ходе нет текста для пользователя. Прямо сейчас напиши сам итоговый ответ: " +
+        "что сделано, где лежит результат (файл/ссылка), как он проверен и что осталось. " +
+        "Если в этом ходе ты уже писал ответ пользователю — повтори его полностью, не ограничивайся служебной фразой. " +
+        "Без вызовов инструментов, без служебной разметки и без просьб написать «продолжи».";
+
+    // EMPTY_ANSWER_HISTORY: пустой ответ модели остаётся в истории хода. Assistant-сообщение с
+    // content=null без tool_calls — невалидный запрос для части OpenAI-совместимых апстримов,
+    // поэтому перед возвратом помечаем его текстом, а не оставляем «дыру» в диалоге.
+    private const string EmptyAnswerMarker = "(пустой ответ: текста не было)";
+
     // ANTI_LIE: добавлено 2026-10-10 — модель повторила ложный отчёт о выполнении GitHub-операции
     // (трижды подряд вживую): писала «git pull выполнен / папка удалена», не вызвав ни одного
     // инструмента. Пассивной приписки внизу было мало — теперь ответ с таким расхождением
@@ -1590,6 +1605,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
         _webCallsThisRun = 0;
         // TURN_OUTCOME: новый прогон — прошлая причина завершения больше не актуальна.
         LastOutcome = null;
+        // PARTIAL_TURN_PERSIST: буфер «всё, что успело уйти в поток» принадлежит ОДНОМУ прогону.
+        // Раннер scoped, но на экземпляр может прийтись несколько прогонов (раунды цели): без очистки
+        // аварийный итог следующего прогона начинался бы текстом предыдущего.
+        _streamedOutput.Clear();
         _phoneOffline = false;
         // ORCHESTRA: ведущий агент — единственный, кому разрешён инструмент spawn_agents.
         _agent = AgentIdentity.Lead;
@@ -1790,6 +1809,19 @@ public class ConexyAgentRunner : IConexyAgentRunner
         var runGateNudged = 0;
         // WEB_FIRST: сколько раз возвращали ответ, отрицающий существование без поиска.
         var webFirstPushbacks = 0;
+
+        // TURN_ANSWER: добавлено 2026-11-30 — у хода ОДИН ответ. Гейты завершения (definition-of-done,
+        // incomplete-work, no-edit, verify-claims, план, аудитор…) отправляют модель на доработку уже
+        // после того, как она написала ответ. Финальный ход после такого возврата часто приходит пустым
+        // или содержит лишь реплику про проверку — и старое финальное сообщение перезаписывало черновик:
+        // пользователь видел только системные приписки + Change Summary, а сам ответ пропадал.
+        // Теперь последний непустой текст-кандидат (ход без вызовов инструментов) сохраняется на весь ход.
+        var turnAnswer = string.Empty;
+        // Последний непустой текст модели за прогон, в том числе рядом с вызовами инструментов: это
+        // последний рубеж, если ни один ход так и не дал текстового финала.
+        var lastAssistantText = string.Empty;
+        // EMPTY_ANSWER: один возврат, если финальный ход пришёл вообще без текста ответа.
+        var emptyAnswerNudged = false;
 
         // ITERATION_WRAPUP: добавлено 2026-10-06 — на последнем шаге просим модель подвести итог,
         // и только один раз (иначе на перезапуске этого же шага подсказка добавилась бы дважды).
@@ -2078,6 +2110,13 @@ public class ConexyAgentRunner : IConexyAgentRunner
             // токенов без единого действия (реальный прогон: 7.2M токенов, ноль созданных файлов).
             var answerText = ExtractTextContent(responseMessage);
             var noToolCalls = responseMessage.ToolCalls is null || responseMessage.ToolCalls.Count == 0;
+            // TURN_ANSWER: каждый непустой текст модели — потенциальный ответ пользователю (в том числе
+            // реплика рядом с вызовами инструментов). Запоминаем последний: если финальный ход окажется
+            // пустым или будет состоять только из вызовов, ответом станет он. Служебную DSML-разметку
+            // вызовов не сохраняем — она не текст ответа.
+            var strippedTurnText = StripToolMarkup(answerText);
+            if (!string.IsNullOrWhiteSpace(strippedTurnText))
+                lastAssistantText = strippedTurnText;
             if (noToolCalls && answerText.Length > 0)
             {
                 var signature = TextSignature(answerText);
@@ -2158,6 +2197,13 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
             if (responseMessage.ToolCalls == null || responseMessage.ToolCalls.Count == 0)
             {
+                // TURN_ANSWER: финальный (без вызовов) ход — кандидат в ответ хода. Запоминаем его ДО
+                // гейтов: гейт может отправить ход на доработку, но написанный ответ пользователь уже
+                // видел в потоке — он не должен исчезнуть из итогового ответа.
+                var finalText = strippedTurnText;
+                if (!string.IsNullOrWhiteSpace(finalText))
+                    turnAnswer = finalText;
+
                 // COMPLETION_GUARD: не выпускаем ход, пока система видит неразрешённые улики. Это
                 // единственный гейт завершения, который работает и после принудительного итога: там
                 // инструменты снова открываются, иначе модели нечем исправить найденный сбой.
@@ -2298,7 +2344,25 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     continue;
                 }
 
-                var finalText = StripToolMarkup(ExtractTextContent(responseMessage));
+                // EMPTY_ANSWER: ход без текста — это не готовый ответ. Раньше он молча финализировался:
+                // answer становился пустым, и пользователь получал одни системные приписки + Change Summary
+                // (а текст, написанный в предыдущем ходе, терялся). Даём модели один шанс сформулировать
+                // ответ; если и он пуст — финализируем с сохранённым черновиком (см. finalText/answer ниже).
+                if (string.IsNullOrWhiteSpace(finalText) && step < stepLimit && !emptyAnswerNudged)
+                {
+                    emptyAnswerNudged = true;
+                    _logger.LogWarning(
+                        "Agent empty-answer gate: the finishing turn carried no text; asking once. task={TaskId} step={Step}",
+                        taskId, step);
+                    await group.SendAsync(HubEvents.OnLog,
+                        "[Answer] Ход завершился без текста ответа — прошу итог ещё раз.", ct);
+                    await SendAgentStatusAsync(taskId, "thinking", "Формулирую итог…", ct: ct);
+                    // EMPTY_ANSWER_HISTORY: не оставляем в истории assistant-сообщение с content=null.
+                    if (messages.Count > 0 && messages[^1].Role == "assistant" && string.IsNullOrWhiteSpace(messages[^1].Text))
+                        messages[^1] = messages[^1] with { Content = EmptyAnswerMarker };
+                    messages.Add(new ChatMessage("system", EmptyAnswerPrompt));
+                    continue;
+                }
 
                 // ANTI_LIE: модель заявляет о GitHub-операции, которой не было — это не финал, а отказ:
                 // отправляем на доработку (сделай реально или скажи честно), а не завершаем с пассивной
@@ -2468,15 +2532,27 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 // «не проверено» или подтверждённый зелёный результат.
                 var verificationNote = BuildVerificationNote(changedFiles.Count, buildHealth, selfCorrections, _profile.AuditsCode);
 
-                // STREAM_TOKENS: добавлено 2026-09-20 — the answer already reached the client
-                // token by token while the turn streamed, so only a turn that produced no text
-                // at all needs a fallback line here (and never "done" while unverified or red).
-                var answer = string.IsNullOrWhiteSpace(finalText)
-                    ? verificationNote is not null && !buildHealth.IsGreen ? string.Empty : "Готово. Задача выполнена."
-                    : finalText;
+                // TURN_ANSWER: ответ хода — текст ЭТОГО финального хода. Если модель закончила ход без
+                // текста (или только вызовами инструментов), ответом остаётся сохранённый черновик
+                // (turnAnswer — последний текстовый финал, lastAssistantText — последний текст вообще),
+                // а синтетическая строка «Готово» — только самый последний рубеж. Раньше пустой finalText
+                // давал итог из одних приписок и Change Summary, а написанный ранее ответ терялся.
+                var answer = !string.IsNullOrWhiteSpace(finalText)
+                    ? finalText
+                    : !string.IsNullOrWhiteSpace(turnAnswer)
+                        ? turnAnswer
+                        : !string.IsNullOrWhiteSpace(lastAssistantText)
+                            ? lastAssistantText
+                            : verificationNote is not null && !buildHealth.IsGreen ? string.Empty : "Готово. Задача выполнена.";
+                // Текст модели уже ушёл в чат токенами во время стрима — повторно его не досылаем,
+                // иначе он задвоится в ленте. Досылается только синтетическая заглушка.
+                var answerAlreadyStreamed = !string.IsNullOrWhiteSpace(finalText)
+                                            || !string.IsNullOrWhiteSpace(turnAnswer)
+                                            || !string.IsNullOrWhiteSpace(lastAssistantText);
 
-                // TOOL_INTEGRITY: машинная (не модельная) приписка о том, что реально вызывалось
-                // (integrityNote посчитан выше и уже использован для гейта ANTI_LIE).
+                // TOOL_INTEGRITY: машинная (не модельная) приписка о том, что реально вызывалось.
+                // Считается по ИТОГОВОМУ ответу: сохранённый черновик тоже может заявлять «push прошёл».
+                var answerIntegrityNote = BuildToolIntegrityNote(executedToolCounts, toolFailureCounts, answer);
                 // TOKEN_SOFT_LIMIT: если по ходу прогона лимит был превышен, сообщаем об этом припиской —
                 // но задача уже доведена до конца (прогон не обрывался).
                 var naturalTokenNote = tokenBudgetExceeded ? TokenLimitNote(remainingTokens, runTokens, poolResetsAt) : null;
@@ -2487,11 +2563,11 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     : null;
                 // INCOMPLETE_WORK: бюджет доработок исчерпан, а ответ всё ещё признаёт работу незавершённой
                 // без явной внешней блокировки — говорим об этом прямо, а не выдаём отписку за готовое.
-                var incompleteWorkNote = unfinishedPlan.Count == 0 && DetectIncompleteWork(finalText) is not null
+                var incompleteWorkNote = unfinishedPlan.Count == 0 && DetectIncompleteWork(answer) is not null
                     ? "Проверено системой: в ответе заявлена незавершённая работа — задача не доведена до конца."
                     : null;
                 // VERIFY_CLAIMS: бюджет доработок исчерпан, а утверждение о проверенном результате так и не подтверждено.
-                var unverifiedClaimNote = HasUnverifiedSuccessClaim(finalText, changedFiles.Count > 0,
+                var unverifiedClaimNote = HasUnverifiedSuccessClaim(answer, changedFiles.Count > 0,
                     buildHealth.AnyVerificationRan, runtimeChecked)
                     ? "Проверено системой: в ответе сказано, что всё работает, но за прогон не было ни сборки, ни тестов, " +
                       "ни запуска приложения с проверкой окна — утверждение не подтверждено."
@@ -2504,59 +2580,30 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     : null;
                 // NO_EDIT_GATE: бюджет доработок исчерпан, а правок так и нет — говорим прямо, чтобы
                 // «готово» в ответе не выдавалось за сделанную работу.
-                var noEditNote = _profile.AuditsCode && changedFiles.Count == 0 && !HasHonestFailure(finalText)
-                                 && (LooksLikeEditDemand(job.Prompt) || ClaimsEdits(finalText))
+                var noEditNote = _profile.AuditsCode && changedFiles.Count == 0 && !HasHonestFailure(answer)
+                                 && (LooksLikeEditDemand(job.Prompt) || ClaimsEdits(answer))
                     ? "Проверено системой: за прогон ни один файл не изменён — правок в проекте нет, несмотря на текст выше."
                     : null;
+
+                // NOTES: приписки только ДОПИСЫВАЮТСЯ к ответу. Один и тот же упорядоченный список
+                // уходит и в live-поток, и в сохранённый ответ (OnCompleted), поэтому итог продолжает
+                // уже показанный текст, а не заменяет его, и каждая приписка встречается ровно один раз.
+                var turnNotes = new[]
+                {
+                    verificationNote, answerIntegrityNote, naturalTokenNote, planIncompleteNote,
+                    incompleteWorkNote, unverifiedClaimNote, runNotCheckedNote, noEditNote, completionNote,
+                };
+
                 await SendAgentStatusAsync(taskId, "idle", "Готово", ct: ct);
-                if (string.IsNullOrWhiteSpace(finalText) && answer.Length > 0)
+                if (!answerAlreadyStreamed && answer.Length > 0)
                 {
                     await group.SendAsync(HubEvents.OnContentToken, answer, ct);
                 }
 
-                if (verificationNote is not null)
+                foreach (var turnNote in turnNotes)
                 {
-                    await StreamNoteAsync(group, answer, verificationNote, ct);
-                }
-
-                if (integrityNote is not null)
-                {
-                    await StreamNoteAsync(group, answer, integrityNote, ct);
-                }
-
-                if (naturalTokenNote is not null)
-                {
-                    await StreamNoteAsync(group, answer, naturalTokenNote, ct);
-                }
-
-                if (planIncompleteNote is not null)
-                {
-                    await StreamNoteAsync(group, answer, planIncompleteNote, ct);
-                }
-
-                if (incompleteWorkNote is not null)
-                {
-                    await StreamNoteAsync(group, answer, incompleteWorkNote, ct);
-                }
-
-                if (unverifiedClaimNote is not null)
-                {
-                    await StreamNoteAsync(group, answer, unverifiedClaimNote, ct);
-                }
-
-                if (runNotCheckedNote is not null)
-                {
-                    await StreamNoteAsync(group, answer, runNotCheckedNote, ct);
-                }
-
-                if (noEditNote is not null)
-                {
-                    await StreamNoteAsync(group, answer, noEditNote, ct);
-                }
-
-                if (completionNote is not null)
-                {
-                    await StreamNoteAsync(group, answer, completionNote, ct);
+                    if (!string.IsNullOrWhiteSpace(turnNote))
+                        await StreamNoteAsync(group, answer, turnNote, ct);
                 }
 
                 await group.SendAsync(HubEvents.OnLog, "[Agent Completed] Solution finalized.", ct);
@@ -2564,21 +2611,23 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 // AGENT_TERMINATION: без этой строки нельзя было отличить «модель закончила» от
                 // «гейт отправил на доработку» — теперь виден и шаг, и число доработок.
                 _logger.LogInformation(
-                    "Agent loop finished at step {Step}/{Max} task={TaskId} selfCorrections={Corrections} red={Red} auditReworks={Reworks} changedFiles={Files} textChars={Chars}",
-                    step, stepLimit, taskId, selfCorrections, buildHealth.IsRed, auditReworks, changedFiles.Count, finalText.Length);
+                    "Agent loop finished at step {Step}/{Max} task={TaskId} selfCorrections={Corrections} red={Red} auditReworks={Reworks} changedFiles={Files} textChars={Chars} draft={Draft}",
+                    step, stepLimit, taskId, selfCorrections, buildHealth.IsRed, auditReworks, changedFiles.Count, answer.Length,
+                    !answerAlreadyStreamed);
 
                 // AGENT_HOOKS: after_task — финальный хук проекта перед завершением прогона.
                 await RunHooksAsync(taskId, chatId, "after_task", HookValues(chatId, "after_task"), null, ct);
 
+                var finalAnswer = AppendNote(answer, JoinNotes(turnNotes));
+
                 // No file modifications were made: the model's text is the whole answer.
                 if (changedFiles.Count == 0)
                 {
-                    return await FinishAsync(AppendNote(answer, JoinNotes(naturalTokenNote, verificationNote, integrityNote, unverifiedClaimNote, completionNote)), TurnOutcome.Completed);
+                    return await FinishAsync(finalAnswer, TurnOutcome.Completed);
                 }
 
                 // File changes were made: return the final report (only the changed files) plus a summary card.
-                // BACKGROUND_AGENTS: перед итогом даём фоновым помощникам шанс дописать файлы.
-                return await FinishAsync(BuildFinalReport(AppendNote(finalText, JoinNotes(naturalTokenNote, verificationNote, integrityNote, unverifiedClaimNote, completionNote)), changedFiles), TurnOutcome.Completed);
+                return await FinishAsync(BuildFinalReport(finalAnswer, changedFiles), TurnOutcome.Completed);
             }
 
             // AGENT_TOOL_FAILURES: инструменты, упавшие именно в этом ходе (для одного сообщения
@@ -3167,7 +3216,16 @@ public class ConexyAgentRunner : IConexyAgentRunner
             }
         }
 
-        var accumulated = budgetWrapText ?? StripToolMarkup(_streamedOutput.ToString().Trim());
+        // TURN_ANSWER: аварийный итог тоже начинается с ОТВЕТА хода, а не со «всего, что успело уйти
+        // в поток»: _streamedOutput склеивает тексты всех ходов (включая промежуточные реплики), тогда
+        // как turnAnswer — последний осмысленный текстовый финал. Порядок: финальный ход без инструментов
+        // (budgetWrapText) → сохранённый черновик → последний текст модели → сырой поток.
+        var accumulated = budgetWrapText
+                          ?? (!string.IsNullOrWhiteSpace(turnAnswer)
+                              ? turnAnswer
+                              : !string.IsNullOrWhiteSpace(lastAssistantText)
+                                  ? lastAssistantText
+                                  : StripToolMarkup(_streamedOutput.ToString().Trim()));
         // P2_DEFINITION_OF_DONE: и на аварийном завершении приписка о проверке строится системой.
         var stillFailing = BuildVerificationNote(changedFiles.Count, buildHealth, selfCorrections, _profile.AuditsCode);
         // TOKEN_SOFT_LIMIT: изменено 2026-10-06 — прогон больше НЕ обрывается на лимите, поэтому

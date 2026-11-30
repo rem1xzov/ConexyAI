@@ -15,6 +15,8 @@ public static class DeviceTurnDiff
     public const string Tool = "turn_diff";
 
     public const string Heading = "**Изменения на ПК:**";
+    /// <summary>DESKTOP_TASK_CHANGES: подпись, которой десктоп помечает бинарный файл вместо diff'а.</summary>
+    public const string BinaryPlaceholder = "Бинарный файл";
     private const int MaxStoredChars = 100_000;
     private const int MaxFiles = 500;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
@@ -105,7 +107,7 @@ public static class DeviceTurnDiff
         var diff = new StringBuilder();
         foreach (var file in files)
         {
-            var text = string.IsNullOrEmpty(file.Diff) ? $"# {file.Status}: {file.Path}" : file.Diff.TrimEnd('\n');
+            var text = FileEntry(file);
             if (diff.Length + text.Length + 1 > MaxStoredChars)
             {
                 diff.Append("# ... diff обрезан\n");
@@ -120,4 +122,35 @@ public static class DeviceTurnDiff
             fence += "`";
         return $"\n\n{Heading}\n\n{fence}diff\n{diff}{fence}";
     }
+
+    /// <summary>
+    /// BINARY_DOCUMENT_REPORT: у .docx/.xlsx/.pptx/.pdf нет текстового diff'а, и строка «Бинарный файл»
+    /// в сохранённом ответе не сообщает пользователю ничего (живой случай: резюме .docx — в итоге
+    /// только «Бинарный файл»). Для документа пишем понятную строку: какой файл изменён и в каком он
+    /// формате; для прочих бинарников — что diff недоступен.
+    /// </summary>
+    private static string FileEntry(FileDiff file)
+    {
+        if (string.IsNullOrEmpty(file.Diff))
+            return $"# {file.Status}: {file.Path}";
+
+        if (!string.Equals(file.Diff.Trim(), BinaryPlaceholder, StringComparison.Ordinal))
+            return file.Diff.TrimEnd('\n');
+
+        var kind = DocumentKind(file.Path);
+        return kind is null
+            ? $"# {file.Status}: {file.Path} — бинарный файл, текстовый diff недоступен."
+            : $"# {file.Status}: {file.Path} — документ {kind} (бинарный формат, текстовый diff недоступен).";
+    }
+
+    private static string? DocumentKind(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".docx" => "Word",
+            ".xlsx" => "Excel",
+            ".pptx" => "PowerPoint",
+            ".pdf" => "PDF",
+            ".doc" or ".xls" or ".ppt" => "Office",
+            _ => null,
+        };
 }

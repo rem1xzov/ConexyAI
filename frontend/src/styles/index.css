@@ -64,14 +64,30 @@
   /* TAP_TARGET: минимальная сторона тач-цели (WCAG 2.5.5 / HIG) — только для coarse pointer. */
   --tap-min: 44px;
 
-  /* COMPOSER_GEOMETRY: высота композера (вместе с его нижним отступом) и зазор до системной
-     панели. По этим токенам позиционируются transient-слои (тост, карточка подтверждения на ПК),
-     поэтому им не нужны собственные «магические» 90/104px. Мобильный композер — двухрядный,
-     поэтому в его медиа-блоке --composer-h переопределяется. */
+  /* COMPOSER_GEOMETRY: единственный источник геометрии композерного блока — для transient-слоёв
+     (тост, карточка подтверждения на ПК) и кнопки «вниз». `--composer-total-h` — расстояние от низа
+     окна приложения до ВЕРХА всего блока композера: визуальные чипы рабочей области/модели, поле
+     ввода и служебные строки под ним. Его публикует App (ResizeObserver по реальным прямоугольникам),
+     потому что блок композера НЕ всегда прижат к низу окна: на стартовом экране он отцентрован,
+     в агентских вкладках под ним стоит statusbar, на телефоне — нижняя навигация. Прежний расчёт
+     «измеренная высота обёртки InputBar + safe-area + зазор» ошибался ровно на эти полосы — карточка
+     съезжала вниз и наезжала на чипы.
+     `--composer-h` (его публикует InputBar по своей обёртке) остаётся фолбэком на первый кадр. */
   --composer-h: 74px;
   --composer-gap: 16px;
+  --composer-total-h: calc(var(--composer-h) + var(--safe-bottom-effective) + 20px);
+  /* Горизонтальная геометрия того же блока: центр и ширина реального поля ввода (карточка
+     центрируется над ним), плюс отступы кнопки «вниз» — от края ленты до её правого края и от низа
+     обёртки ленты до верха композерного блока. */
+  --composer-center-x: 50vw;
+  --composer-field-w: calc(100vw - 48px);
+  --scroll-right: 16px;
+  --scroll-bottom: 0px;
+  /* Высота видимой карточки подтверждения + зазор (0, когда карточки нет): кнопка «вниз» встаёт
+     НАД карточкой, а не под ней. Публикует App по ResizeObserver слоя карточки. */
+  --transient-stack-h: 0px;
   --transient-bottom: calc(
-    var(--composer-h) + var(--safe-bottom-effective) + var(--kb-inset, 0px) + var(--composer-gap)
+    var(--composer-total-h) + var(--kb-inset, 0px) + var(--composer-gap)
   );
 }
 
@@ -521,7 +537,7 @@ body {
 
 /* SCROLL_TO_BOTTOM: добавлено 2026-09-22 — обёртка вокруг ленты, задающая контекст
    позиционирования для кнопки «вниз». Кнопка лежит ВНЕ скроллящегося .feed, поэтому не уезжает
-   вместе с контентом, и по центру той же колонки, что и поле ввода. */
+   вместе с контентом. */
 .chat-feed-wrap {
   position: relative;
   flex: 1;
@@ -530,12 +546,17 @@ body {
   flex-direction: column;
 }
 
+/* SCROLL_TO_BOTTOM_GEOMETRY: кнопка привязана к РЕАЛЬНОМУ блоку композера, а не к правому краю
+   ленты. `--scroll-right` — от правого края ленты до правого края поля ввода минус 16–24px
+   (публикует App по getBoundingClientRect), поэтому кнопка стоит у правой границы композера на
+   любой ширине и в любой раскладке. Снизу: обёртка ленты кончается ровно над композером
+   (`--scroll-bottom` — остаток служебных строк между ними, обычно 0), отступ = `--composer-gap`;
+   если над композером висит карточка подтверждения, `--transient-stack-h` поднимает кнопку
+   над ней. */
 .scroll-to-bottom {
   position: absolute;
-  left: 50%;
-  /* Отступ от низа ленты = над полем ввода: safe-area уже учтён в padding у .inputbar-wrap,
-     поэтому кнопка гарантированно выше системных элементов на мобильном. */
-  bottom: 12px;
+  right: var(--scroll-right);
+  bottom: calc(var(--scroll-bottom) + var(--composer-gap) + var(--transient-stack-h));
   z-index: 15;
   display: inline-flex;
   align-items: center;
@@ -550,14 +571,14 @@ body {
   cursor: pointer;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   opacity: 0;
-  transform: translateX(-50%) translateY(6px);
+  transform: translateY(6px);
   pointer-events: none;
   transition: opacity 0.18s ease, transform 0.18s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
 .scroll-to-bottom--visible {
   opacity: 1;
-  transform: translateX(-50%) translateY(0);
+  transform: translateY(0);
   pointer-events: auto;
 }
 
@@ -572,12 +593,10 @@ body {
 }
 
 @media (max-width: 820px) {
-  /* Touch target a bit bigger on phones; the safe-area inset is already handled by the
-     composer's own bottom padding, which sits below this button. */
+  /* Touch target a bit bigger on phones. */
   .scroll-to-bottom {
-    width: 40px;
-    height: 40px;
-    bottom: 8px;
+    width: 42px;
+    height: 42px;
   }
 }
 
@@ -14644,15 +14663,12 @@ html:not([data-theme="light"]) .inputbar:focus-within .send-btn:not(:disabled) {
   overflow: hidden;
 }
 
-/* Кнопка «вниз» не висит на последнем абзаце. */
+/* Кнопка «вниз» не висит на последнем абзаце: лента оставляет место под неё. Геометрия самой
+   кнопки живёт в одном месте — в базовом правиле .scroll-to-bottom. */
 .chat-feed-wrap .feed {
   padding-bottom: 84px;
 }
-.scroll-to-bottom {
-  bottom: 16px;
-}
 @media (max-width: 820px) {
-  .scroll-to-bottom { bottom: 14px; }
   .chat-feed-wrap .feed { padding-bottom: 88px; }
 }
 
@@ -14678,28 +14694,6 @@ html:not([data-theme="light"]) .inputbar:focus-within .send-btn:not(:disabled) {
 }
 @media (prefers-reduced-motion: reduce) {
   .stream-word { animation: none !important; opacity: 1; }
-}
-/* SCROLL_BUTTON_RIGHT: справа над полем, не по центру текста; видна только при отдалении. */
-.scroll-to-bottom {
-  left: auto;
-  right: 16px;
-  bottom: 12px;
-  transform: translateY(6px);
-  background: var(--surface-solid);
-  border: 1px solid var(--border);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
-}
-.scroll-to-bottom--visible {
-  transform: translateY(0);
-}
-@media (max-width: 820px) {
-  .scroll-to-bottom {
-    right: 14px;
-    bottom: 12px;
-    width: 42px;
-    height: 42px;
-  }
-  .scroll-to-bottom--visible { transform: translateY(0); }
 }
 /* ================= ARTIFACT_DOCK ================= */
 /* На ПК артефакт — вторая IDE-колонка справа: .app резервирует ширину, панель стоит в этой
@@ -15083,22 +15077,26 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
    уходит тем же ConfirmAction. Никаких матовых подложек: только сама карточка. */
 .device-confirm-layer {
   position: fixed;
-  left: 50%;
-  /* TRANSIENT_ANCHOR: тот же расчёт, что у тоста (композер + safe-area + зазор) + 14px,
-     чтобы карточка не наезжала ни на композер, ни на двухрядную мобильную раскладку. */
-  bottom: calc(var(--transient-bottom) + 14px);
+  /* TRANSIENT_ANCHOR: геометрия — из единственного измеренного блока композера. `--composer-total-h`
+     (App) — от низа окна приложения до ВЕРХА композерного блока (чипы + поле + служебные строки),
+     так что карточка всегда целиком выше композера: и когда он у нижней грани (активный чат с
+     statusbar), и когда отцентрован (стартовый экран), и когда поднят клавиатурой. */
+  bottom: calc(var(--composer-total-h) + var(--kb-inset, 0px) + var(--composer-gap));
+  /* По горизонтали — над реальным полем ввода, а не над центром окна: в агентской вкладке с
+     открытой IDE-панелью поле смещено влево, и карточка раньше уезжала на редактор. */
+  left: var(--composer-center-x);
   transform: translateX(-50%);
   z-index: 45;
-  width: min(680px, calc(100vw - 28px));
+  width: min(680px, max(var(--composer-field-w), 280px), calc(100vw - 28px));
+  /* Очень высокий вариант карточки (длинный вывод) не должен упираться в верх экрана: лишнее
+     прокручивается внутри слоя, сама карточка остаётся полностью доступной. */
+  max-height: calc(100dvh - var(--composer-total-h) - var(--kb-inset, 0px) - var(--composer-gap) * 2 - 8px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   pointer-events: none;
 }
 .device-confirm-layer > * {
   pointer-events: auto;
-}
-@media (max-width: 640px) {
-  .device-confirm-layer {
-    width: calc(100vw - 20px);
-  }
 }
 
 /* ================= MOBILE_LAYOUT_TOKENS: единый слой мобильной геометрии =================
