@@ -433,6 +433,12 @@ public sealed class AgentSession : IAsyncDisposable
         {
             _inTurn = false;
             _turnCts.Cancel();
+            // AGENT_CURSOR: ход закончился — стрелки этого сеанса больше не нужны, иначе они висят
+            // до TTL (а при падении — до перезапуска). Чистим ленту только если в ней что-то было:
+            // файл общий на ПК, и пустой записью не нужно затирать курсоры демона. Задачи с сайта
+            // локального хода не имеют — для них остаётся TTL оверлея (20 с без обновления).
+            if (CursorFeed.Snapshot().Count > 0)
+                CursorFeed.Clear();
             if (!Headless)
             {
                 Ui.Idle();
