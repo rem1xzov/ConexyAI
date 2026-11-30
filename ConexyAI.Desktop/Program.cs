@@ -552,6 +552,12 @@ static int HooksCommand(string[] args)
 
 static async Task<int> ChatAsync(string[] args)
 {
+    // CONSOLE_OWNERSHIP: интерактивный клиент стартует в консольном режиме — терминал принадлежит
+    // подсказке ввода и локальным ходам. Визуальное окно (если включено) переключит владельца в OpenAsync.
+    ConsoleOutput.SetOwner(ConsoleOwner.InteractiveConsole, consoleVisible: true);
+    // CONSOLE_OWNERSHIP: прямые Console.Write (журнал демона, меню, команды, обновление) тоже должны
+    // уважать владельца TUI — ставим единый гейт на Console.Out/Error. Демон, headless и CLI его не ставят.
+    ConsoleOutput.InstallConsoleGate();
     // VISUAL_DESKTOP: запоминаем окно терминала, пока фокус в нём: после открытия визуального
     // десктопа Chromium забирает фокус, и найти терминал, чтобы скрыть/вернуть его, уже сложно.
     VisualDesktop.CaptureConsoleWindow();
@@ -673,7 +679,9 @@ static async Task<int> ChatAsync(string[] args)
     var openVisual = args.Contains("--visual")
                      || (!args.Contains("--console") && ClientConfig.LoadVisualDefault());
     if (openVisual)
-        Ui.Info("  " + await VisualDesktop.OpenAsync(server));
+        // CONSOLE_OWNERSHIP: окно уже открылось и спрятало консоль; сообщение о переключении — осознанный
+        // ответ на команду/флаг пользователя, поэтому оно пишется в консоль даже в скрытом виде (Notice).
+        Ui.Notice("  " + await VisualDesktop.OpenAsync(server));
 
     var approver = new ConsoleApprover { AutoMode = args.Contains("--auto") };
     // EFFORT: флаг на запуск важнее сохранённого значения; /effort меняет его на лету.
@@ -1405,7 +1413,9 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                         }
                         default:
                             Ui.Info("  Открываю визуальный десктоп…");
-                            Ui.Info("  " + await VisualDesktop.OpenAsync(server));
+                            // CONSOLE_OWNERSHIP: после открытия окна консоль скрыта — сообщение о
+                            // результате всё равно печатаем (Notice), пользователь ждёт ответа на /visual.
+                            Ui.Notice("  " + await VisualDesktop.OpenAsync(server));
                             break;
                     }
                     break;

@@ -40,7 +40,9 @@ public static class DeviceTurnDiff
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(Timeout);
-            var outcome = await bridge.ExecuteAsync(job.UserId, job.TaskId, Tool, "{}", timeout.Token, job.DeviceProjectId);
+            // SERVICE_CALL_REMOTE: turn_diff — служебный вызов с сервера, а не локальный ход консоли. Явно
+            // помечаем его ToolRemote, иначе клиент считает результат локальным и печатает сырой JSON в TUI.
+            var outcome = await bridge.ExecuteAsync(job.UserId, job.TaskId, Tool, "{}", timeout.Token, job.DeviceProjectId, remoteApprovals: true);
             if (outcome.IsError)
                 return string.Empty;
 

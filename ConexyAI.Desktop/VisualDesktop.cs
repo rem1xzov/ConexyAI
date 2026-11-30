@@ -300,6 +300,9 @@ public static class VisualDesktop
     {
         if (!OperatingSystem.IsWindows())
             return;
+        // CONSOLE_OWNERSHIP: с этого момента интерфейсом владеет визуальное окно. Владельца переключаем
+        // ДО любых сообщений: Ui сам решит, что можно писать в (скрытую) консоль, а что — нет.
+        ConsoleOutput.SetOwner(ConsoleOwner.VisualDesktop, consoleVisible: false);
         var console = ConsoleWindowForHide();
         if (console == IntPtr.Zero)
         {
@@ -307,8 +310,8 @@ public static class VisualDesktop
             // Раньше это молчало, и подтверждения уходили в терминал, который пользователь не видит.
             // Теперь они маршрутизируются по IsOpen, а пользователю говорим, где их искать.
             if (notify && Interlocked.Exchange(ref _consoleHideNoticeShown, 1) == 0)
-                Ui.Info("  ◦ Окно терминала не удалось скрыть (так бывает в терминале IDE) — " +
-                        "подтверждения будут открываться в визуальном окне ConexyAI.");
+                Ui.Notice("  ◦ Окно терминала не удалось скрыть (так бывает в терминале IDE) — " +
+                          "подтверждения будут открываться в визуальном окне ConexyAI.");
             return;
         }
         _consoleWindow = console;
@@ -326,7 +329,11 @@ public static class VisualDesktop
     public static bool RestoreConsoleWindow()
     {
         if (!OperatingSystem.IsWindows())
+        {
+            // Визуального окна здесь нет: консоль — единственный интерфейс, владение не меняется.
+            ConsoleOutput.SetOwner(ConsoleOwner.InteractiveConsole, consoleVisible: true);
             return false;
+        }
 
         // Скрытое окно не находится перебором видимых окон — держим его handle, а при протухании
         // ищем заново (например, после перезапуска терминала).
@@ -334,6 +341,7 @@ public static class VisualDesktop
         if (console == IntPtr.Zero)
         {
             Volatile.Write(ref _consoleHidden, 0);
+            RestoreConsoleOwnership();
             return false;
         }
 
@@ -341,7 +349,19 @@ public static class VisualDesktop
         ShowWindow(console, SwRestore);
         FocusWindow(console);
         Volatile.Write(ref _consoleHidden, 0);
+        RestoreConsoleOwnership();
         return true;
+    }
+
+    /// <summary>
+    /// CONSOLE_OWNERSHIP: консоль снова активный интерфейс. Владельца переключаем и сразу же просим Ui
+    /// стереть недорисованные элементы и перерисовать рамку ввода, чтобы на экране не осталось мусора
+    /// от вывода, который шёл, пока окно было открыто.
+    /// </summary>
+    private static void RestoreConsoleOwnership()
+    {
+        ConsoleOutput.SetOwner(ConsoleOwner.InteractiveConsole, consoleVisible: true);
+        Ui.AfterVisualReturn();
     }
 
     /// <summary>
@@ -368,7 +388,11 @@ public static class VisualDesktop
         while (true)
         {
             Thread.Sleep(700);
-            if (!ConsoleHiddenByVisual || OwnedWindow() != IntPtr.Zero)
+            if (OwnedWindow() != IntPtr.Zero)
+                continue;
+            // CONSOLE_OWNERSHIP: окно закрыто, но консоль может оставаться скрытой (или владение ещё
+            // числится за окном, если терминал в IDE спрятать не удалось) — возвращаем терминал.
+            if (!ConsoleHiddenByVisual && !ConsoleOutput.IsVisualOwner)
                 continue;
             // Окно визуального десктопа закрыто внешне — возвращаем терминал.
             if (RestoreConsoleWindow())

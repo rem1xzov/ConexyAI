@@ -64,7 +64,7 @@ public sealed partial class MarkdownWriter
     {
         if (_firstLine)
         {
-            Console.WriteLine();
+            Ui.OutLine();
             _firstLine = false;
         }
     }
@@ -82,7 +82,7 @@ public sealed partial class MarkdownWriter
                 EnsureLineStart();
                 var lang = trimmed.TrimStart('`').Trim();
                 if (lang.Length > 0)
-                    Console.WriteLine("  " + Ui.Muted(lang));
+                    Ui.OutLine("  " + Ui.Muted(lang));
             }
             _lastBlank = false;
             return;
@@ -99,7 +99,7 @@ public sealed partial class MarkdownWriter
         if (trimmed.Length == 0)
         {
             if (!_firstLine && !_lastBlank)
-                Console.WriteLine();
+                Ui.OutLine();
             _lastBlank = !_firstLine;
             return;
         }
@@ -107,7 +107,7 @@ public sealed partial class MarkdownWriter
         if (HorizontalRule().IsMatch(trimmed))
         {
             EnsureLineStart();
-            Console.WriteLine("  " + Ui.Muted(new string('─', Math.Max(10, Ui.Width() - 4))));
+            Ui.OutLine("  " + Ui.Muted(new string('─', Math.Max(10, Ui.Width() - 4))));
             _lastBlank = false;
             return;
         }
@@ -116,7 +116,7 @@ public sealed partial class MarkdownWriter
         if (heading.Success)
         {
             if (!_firstLine && !_lastBlank)
-                Console.WriteLine();
+                Ui.OutLine();
             var level = heading.Groups[1].Length;
             var style = level <= 2 ? "1;38;5;209" : "1;38;5;255";
             var headLead = Lead();
@@ -131,7 +131,7 @@ public sealed partial class MarkdownWriter
             if (!TableSeparator().IsMatch(trimmed))
             {
                 var cells = trimmed.Trim('|').Split('|').Select(c => c.Trim());
-                Console.WriteLine("  " + string.Join(Ui.Muted("  │  "), cells.Select(c => Render(Parse(c), null))));
+                Ui.OutLine("  " + string.Join(Ui.Muted("  │  "), cells.Select(c => Render(Parse(c), null))));
             }
             _lastBlank = false;
             return;
@@ -177,7 +177,7 @@ public sealed partial class MarkdownWriter
         for (var i = 0; i < line.Length; i += width)
         {
             var chunk = line.Substring(i, Math.Min(width, line.Length - i));
-            Console.WriteLine("  " + (Ui.Ansi ? $"\x1b[38;5;252;48;5;236m {chunk.PadRight(Math.Min(width, Math.Max(chunk.Length, 1)))} \x1b[0m" : "  " + chunk));
+            Ui.OutLine("  " + (Ui.Ansi ? $"\x1b[38;5;252;48;5;236m {chunk.PadRight(Math.Min(width, Math.Max(chunk.Length, 1)))} \x1b[0m" : "  " + chunk));
         }
     }
 
@@ -287,7 +287,7 @@ public sealed partial class MarkdownWriter
             var gap = sp && col > lineStart ? 1 : 0;
             if (col > lineStart && col + gap + visible > width)
             {
-                Console.WriteLine(sb.ToString());
+                Ui.OutLine(sb.ToString());
                 sb.Clear().Append(nextPrefix);
                 col = lineStart = nextLen;
                 gap = 0;
@@ -300,7 +300,7 @@ public sealed partial class MarkdownWriter
             sb.Append(Style(text, kind, baseStyle));
             col += visible;
         }
-        Console.WriteLine(sb.ToString());
+        Ui.OutLine(sb.ToString());
     }
 
     [GeneratedRegex(@"^(#{1,6})\s+(.*)$")]

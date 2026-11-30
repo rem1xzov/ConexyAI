@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using ConexyAI.Desktop.Tools;
 
 namespace ConexyAI.Desktop;
@@ -186,15 +187,57 @@ public static partial class Ui
         return sb.ToString();
     }
 
+    // CONSOLE_OWNERSHIP: единственная точка вывода TUI. Все методы Ui пишут только через эти помощники,
+    // поэтому владелец консоли (интерактивный ход или визуальное окно) проверяется в одном месте, а не
+    // в каждой точке вывода. Ambient-происхождение (Console/Remote/Notice) задаёт ConsoleOutput.
+    internal static bool CanRender => ConsoleOutput.Surface.CanRenderUi;
+
+    internal static void Out(string text, OutputOrigin? origin = null) =>
+        ConsoleOutput.Surface.TryWrite(text, origin ?? ConsoleOutput.CurrentOrigin);
+
+    internal static void OutLine(string text = "", OutputOrigin? origin = null) =>
+        ConsoleOutput.Surface.TryWriteLine(text, origin ?? ConsoleOutput.CurrentOrigin);
+
+    internal static void OutErrorLine(string text) =>
+        ConsoleOutput.Surface.TryWriteErrorLine(text, ConsoleOutput.CurrentOrigin);
+
+    /// <summary>
+    /// Сообщение о переключении режима (/visual, /console): пользователь его ждёт, поэтому оно пишется даже
+    /// в скрытую консоль (это обычный вывод в scrollback, а не буфер задач с сайта).
+    /// </summary>
+    public static void Notice(string text) => OutLine(Muted(text), OutputOrigin.Notice);
+
+    /// <summary>
+    /// Возврат из визуального окна: стирает недорисованные TUI-элементы (спиннер/панель команды), которые
+    /// остались в скрытой консоли, чтобы восстановленная строка ввода была чистой.
+    /// </summary>
+    internal static void AfterVisualReturn()
+    {
+        lock (Gate)
+        {
+            if (!Ansi || _prompting || !CanRender)
+                return;
+            if (_drawn > 0)
+                EraseTeam();
+            else if (_spinnerDrawn)
+                Out("\r\x1b[2K");
+            _spinnerDrawn = false;
+        }
+    }
+
     public static void Banner(string root, string server)
     {
+        // CONSOLE_OWNERSHIP: при старте сразу в визуальном окне консоль скрыта — баннер в неё не рисуем
+        // (он появился бы мусором при возврате в терминал). /visual печатает своё сообщение через Notice.
+        if (!CanRender)
+            return;
         // CLEAN_START: clear the launch lines before the logo so the chat starts clean.
         // Only in an interactive terminal: escape codes break piped output.
         if (Ansi && !Console.IsOutputRedirected)
         {
             try { Console.Clear(); } catch (IOException) { }
         }
-        Console.WriteLine();
+        OutLine();
         var info = new[]
         {
             string.Empty,
@@ -204,8 +247,8 @@ public static partial class Ui
             string.Empty,
         };
         for (var i = 0; i < 5; i++)
-            Console.WriteLine("  " + (Ansi ? CrowRow(i) : new string(' ', 16)) + "  " + info[i]);
-        Console.WriteLine();
+            OutLine("  " + (Ansi ? CrowRow(i) : new string(' ', 16)) + "  " + info[i]);
+        OutLine();
     }
 
     // ── Тариф и токены (строка состояния под вводом) ───────────────────────────────────────
@@ -247,9 +290,9 @@ public static partial class Ui
     {
         if (DesktopSessionScope.Current.Usage is not { } usage || _status.Length == 0)
             return;
-        Console.WriteLine("  " + C(Cyan, _status));
+        OutLine("  " + C(Cyan, _status));
         var cached = AgentMode == "cowork" ? usage.CoworkCachedTokens : usage.AgentCachedTokens;
-        Console.WriteLine("  " + Muted("Учитывается по цене: повторно отправленный контекст берётся из кэша со скидкой"
+        OutLine("  " + Muted("Учитывается по цене: повторно отправленный контекст берётся из кэша со скидкой"
             + (usage.CacheHitDiscountPercent > 0 ? $" {usage.CacheHitDiscountPercent}%" : string.Empty)
             + (cached > 0 ? $" (из кэша прочитано {FormatTokens(cached)} — они почти не тратят лимит)" : string.Empty)
             + ", ответ модели дороже входа."));
@@ -348,11 +391,15 @@ public static partial class Ui
 
     public static void TeamRoster(IReadOnlyList<(string Id, string Role, string Brief, string Scope)> agents)
     {
+        // CONSOLE_OWNERSHIP: состав команды — часть локального TUI; пока интерфейс у визуального окна,
+        // консоль не засоряем (панель потом нарисуется, если ход продолжится в консоли).
+        if (!CanRender)
+            return;
         Idle();
         FlushText();
         var width = Width();
-        Console.WriteLine();
-        Console.WriteLine(C(Orange, "● ") + Bold($"Оркестр: ведущий + {agents.Count} субагента(ов)"));
+        OutLine();
+        OutLine(C(Orange, "● ") + Bold($"Оркестр: ведущий + {agents.Count} субагента(ов)"));
         lock (Gate)
         {
             var team = Team ??= new TeamState();
@@ -362,20 +409,20 @@ public static partial class Ui
                 var brief = a.Brief.Replace('\n', ' ');
                 if (brief.Length > width - 8)
                     brief = brief[..Math.Max(0, width - 9)] + "…";
-                Console.WriteLine("  " + C(box.Color, ">_ " + box.Role) + (a.Scope.Length > 0 ? Muted("  [" + a.Scope + "]") : string.Empty));
-                Console.WriteLine("     " + Muted(brief));
+                OutLine("  " + C(box.Color, ">_ " + box.Role) + (a.Scope.Length > 0 ? Muted("  [" + a.Scope + "]") : string.Empty));
+                OutLine("     " + Muted(brief));
             }
             team.Lead.Push("собрал команду: " + string.Join(", ", agents.Select(a => a.Role)));
         }
-        Console.WriteLine();
+        OutLine();
     }
 
     public static void AgentStatus(string id, string role, string stage, string label)
     {
-        if (label.Length == 0)
+        if (!CanRender || label.Length == 0)
             return;
         if (!Ansi && stage != "thinking")
-            Console.WriteLine($"  [{role}] {(stage == "idle" ? "√ " : string.Empty)}{label}");
+            OutLine($"  [{role}] {(stage == "idle" ? "√ " : string.Empty)}{label}");
         var finishedAll = false;
         lock (Gate)
         {
@@ -399,7 +446,9 @@ public static partial class Ui
     /// <summary>Локальный инструмент субагента завершился — короткий итог в его карточку, а не в общую ленту.</summary>
     public static void AgentToolResult(string id, string role, ToolResult result)
     {
-        var first = result.Output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        if (!CanRender)
+            return;
+        var first = FirstHumanToolLine(result);
         lock (Gate)
         {
             var box = Worker(Team ??= new TeamState(), id, role);
@@ -407,6 +456,14 @@ public static partial class Ui
             box.ToolSince = null;
             box.Push((first ?? (result.IsError ? "ошибка" : "готово")) + took, result.IsError ? "error" : "result");
         }
+    }
+
+    /// <summary>Первая строка результата, пригодная человеку: сырой JSON-пейлоад (turn_diff) в консоль не идёт.</summary>
+    private static string? FirstHumanToolLine(ToolResult result)
+    {
+        if (TryHumanizeTurnDiff(result.Output, out var summary))
+            return summary;
+        return result.Output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
     }
 
     /// <summary>
@@ -419,12 +476,18 @@ public static partial class Ui
         {
             if (Team is not { } team)
                 return;
-            if (Ansi && team.Workers.Count > 0)
+            // CONSOLE_OWNERSHIP: если интерфейс у визуального окна, панель в скрытую консоль не рисуем —
+            // только чистим состояние. _drawn НЕ сбрасываем: он говорит, что на скрытом экране осталась
+            // панель, и её сотрёт AfterVisualReturn при возврате в терминал.
+            if (CanRender)
             {
-                DrawTeam(frame: 0, final: true);
-                Console.WriteLine();
+                if (Ansi && team.Workers.Count > 0)
+                {
+                    DrawTeam(frame: 0, final: true);
+                    OutLine();
+                }
+                _drawn = 0;
             }
-            _drawn = 0;
             Team = null;
             Label = "Думаю";
         }
@@ -545,7 +608,7 @@ public static partial class Ui
             sb.Append("\x1b[2K").Append(lines[i]);
         }
         sb.Append("\x1b[J");
-        Console.Write(sb.ToString());
+        Out(sb.ToString());
         _drawn = lines.Count;
     }
 
@@ -553,7 +616,7 @@ public static partial class Ui
     {
         if (_drawn == 0)
             return;
-        Console.Write("\r" + (_drawn > 1 ? $"\x1b[{_drawn - 1}A" : string.Empty) + "\x1b[J");
+        Out("\r" + (_drawn > 1 ? $"\x1b[{_drawn - 1}A" : string.Empty) + "\x1b[J");
         _drawn = 0;
     }
 
@@ -564,7 +627,7 @@ public static partial class Ui
         var max = role == "user" ? 160 : 260;
         if (flat.Length > max)
             flat = flat[..max] + "…";
-        Console.WriteLine(role == "user"
+        OutLine(role == "user"
             ? "  " + C(Orange, "› ") + C(Dim, flat)
             : "  " + C("1;37", "● ") + C(Dim, flat));
     }
@@ -573,12 +636,12 @@ public static partial class Ui
 
     public static string Green_(string text) => C(Green, text);
 
-    public static void Info(string text) => Console.WriteLine(Muted(text));
+    public static void Info(string text) => OutLine(Muted(text));
 
     public static void Error(string text)
     {
         Idle();
-        Console.Error.WriteLine(C(Red, "× " + text));
+        OutErrorLine(C(Red, "× " + text));
     }
 
     // ── Ввод ────────────────────────────────────────────────────────────────
@@ -586,9 +649,14 @@ public static partial class Ui
     /// <summary>Рисует рамку ввода с подсказкой под ней и возвращает введённую строку.</summary>
     public static string? ReadPrompt(bool autoMode, string root)
     {
+        // CONSOLE_OWNERSHIP: пока интерфейсом владеет визуальное окно, рамку ввода в скрытую консоль не
+        // рисуем — ждём, когда пользователь вернётся в терминал (/console, кнопка «В консоль», закрытие
+        // окна). Тогда рамка появляется сразу в чистом виде, а не поверх мусора задач с сайта.
+        WaitForConsoleOwnership();
+
         if (!Ansi || Console.IsInputRedirected)
         {
-            Console.Write("> ");
+            Out("> ");
             return Console.ReadLine();
         }
 
@@ -609,16 +677,16 @@ public static partial class Ui
         // PROMPT_GUARD: спиннер агента (если ещё жив после остановки) стираем ДО отрисовки рамки.
         Idle();
         _prompting = true;
-        Console.WriteLine();
+        OutLine();
         if (Attachments.Pending.Count > 0)
         {
             var chips = Attachments.Describe();
-            Console.WriteLine("  " + C(Cyan, chips.Length > Width() - 4 ? chips[..(Width() - 5)] + "…" : chips) + Muted("  /detach"));
+            OutLine("  " + C(Cyan, chips.Length > Width() - 4 ? chips[..(Width() - 5)] + "…" : chips) + Muted("  /detach"));
         }
-        Console.WriteLine(Rule());
-        Console.WriteLine(C(Orange, "› "));
-        Console.WriteLine(Rule());
-        Console.Write(footer);
+        OutLine(Rule());
+        OutLine(C(Orange, "› "));
+        OutLine(Rule());
+        Out(footer);
         var row = Console.CursorTop - 2; // строка ввода (абсолютный номер, не зависит от прокрутки)
 
         var text = new StringBuilder();
@@ -627,26 +695,72 @@ public static partial class Ui
 
         void Redraw()
         {
+            // CONSOLE_OWNERSHIP: отрисовка рамки ввода — вывод самого владельца: гейт прямого Console.Write
+            // (он молчит, пока рамка на экране) для этих строк обходим.
+            using var direct = ConsoleOutput.BeginTerminalWrite();
             var avail = Math.Max(10, Width() - 3);
             if (pos < start) start = pos;
             if (pos > start + avail) start = pos - avail;
             var shown = text.ToString(start, Math.Min(avail, text.Length - start));
-            Console.SetCursorPosition(0, row);
-            Console.Write(C(Orange, "› ") + shown + "\x1b[K");
-            Console.SetCursorPosition(2 + pos - start, row);
+            lock (Gate)
+            {
+                Console.SetCursorPosition(0, row);
+                Console.Write(C(Orange, "› ") + shown + "\x1b[K");
+                Console.SetCursorPosition(2 + pos - start, row);
+            }
+        }
+
+        // CONSOLE_OWNERSHIP: при возврате из визуального окна рамка ввода перерисовывается ЦЕЛИКОМ: сначала
+        // стираем всё ниже её начала, затем заново рисуем линейку/строку/линейку/подсказку. Так на экране
+        // не остаётся обрезанных строк от прежнего вывода (спиннер, панель команды).
+        void RepaintPrompt()
+        {
+            // См. Redraw: это отрисовка владельца, а не фоновый вывод.
+            using var direct = ConsoleOutput.BeginTerminalWrite();
+            var width = Width();
+            var avail = Math.Max(10, width - 3);
+            lock (Gate)
+            {
+                try
+                {
+                    var top = Math.Max(0, row - 1);
+                    Console.SetCursorPosition(0, top);
+                    Console.Write("\x1b[J");
+                    Console.Write(Rule() + Environment.NewLine);
+                    if (pos < start) start = pos;
+                    if (pos > start + avail) start = pos - avail;
+                    var shown = text.ToString(start, Math.Min(avail, text.Length - start));
+                    Console.Write(C(Orange, "› ") + shown + "\x1b[K" + Environment.NewLine);
+                    Console.Write(Rule() + Environment.NewLine);
+                    Console.Write(footer);
+                    Console.SetCursorPosition(2 + pos - start, top + 1);
+                }
+                catch (Exception ex) when (ex is IOException or ArgumentOutOfRangeException or InvalidOperationException)
+                {
+                    // Окно терминала могло исчезнуть/переехать/изменить размер — перерисовка не должна
+                    // ломать ввод и не должна ронять поток, который вернул консоль.
+                }
+            }
         }
 
         // Сообщение в строку подсказки под рамкой («Прикреплено: …» или ошибка).
         void Hint(string message, bool ok)
         {
+            using var direct = ConsoleOutput.BeginTerminalWrite();
             var full = ok
                 ? $"{message} · вложений: {Attachments.Pending.Count} · добавьте ещё или допишите текст, Enter — отправить"
                 : message;
             if (full.Length > Width() - 3)
                 full = full[..(Width() - 4)] + "…";
-            Console.SetCursorPosition(0, row + 2);
-            Console.Write("\x1b[2K  " + C(ok ? Green : Red, full));
+            lock (Gate)
+            {
+                Console.SetCursorPosition(0, row + 2);
+                Console.Write("\x1b[2K  " + C(ok ? Green : Red, full));
+            }
         }
+
+        // Рамка уже на экране: с этого момента возврат консоли из визуального окна обязан её перерисовать.
+        ConsoleOutput.Surface.SetPrompt(true, RepaintPrompt);
 
         // Терминал присылает вставку (Ctrl+V в Windows Terminal, перетаскивание файла) как пачку нажатий.
         // В ней может быть перевод строки — раньше он срабатывал как Enter и картинка сразу улетала
@@ -812,21 +926,62 @@ public static partial class Ui
 
         var line = text.ToString();
 
+        // Рамка больше не на экране: возврат из визуального окна уже не должен её перерисовывать.
+        ConsoleOutput.Surface.SetPrompt(false);
+
         // Заменяем рамку на выделенную строку ввода и чистим нижнюю линию с подсказкой.
-        Console.SetCursorPosition(0, row);
-        if (line.Length > 0 && line.Length + 3 < Width())
-            Console.Write($"\x1b[{PromptBg}m\x1b[38;5;255m› {line}\x1b[K\x1b[0m");
-        else
-            Console.Write(C(Orange, "› ") + line + "\x1b[K");
-        Console.SetCursorPosition(0, row + 1);
-        Console.Write("\x1b[2K");
-        Console.SetCursorPosition(0, row + 2);
-        Console.Write("\x1b[2K");
-        Console.SetCursorPosition(0, row + 1);
+        using (ConsoleOutput.BeginTerminalWrite())
+        {
+            lock (Gate)
+            {
+                Console.SetCursorPosition(0, row);
+                if (line.Length > 0 && line.Length + 3 < Width())
+                    Console.Write($"\x1b[{PromptBg}m\x1b[38;5;255m› {line}\x1b[K\x1b[0m");
+                else
+                    Console.Write(C(Orange, "› ") + line + "\x1b[K");
+                Console.SetCursorPosition(0, row + 1);
+                Console.Write("\x1b[2K");
+                Console.SetCursorPosition(0, row + 2);
+                Console.Write("\x1b[2K");
+                Console.SetCursorPosition(0, row + 1);
+            }
+        }
         if (Attachments.Pending.Count > 0)
-            Console.WriteLine("  " + C(Cyan, "+ " + Attachments.Describe()));
+            OutLine("  " + C(Cyan, "+ " + Attachments.Describe()));
         _prompting = false;
         return line;
+    }
+
+    /// <summary>
+    /// CONSOLE_OWNERSHIP: ждёт, пока терминал снова станет активным интерфейсом (возврат из визуального
+    /// окна), и только тогда разрешает рисовать рамку ввода. Если окно закрыли внешне, а наблюдатель ещё
+    /// не успел вернуть консоль, возвращаем владение сами — иначе клиент «завис» бы без подсказки.
+    /// </summary>
+    private static void WaitForConsoleOwnership()
+    {
+        var waited = false;
+        while (!ConsoleOutput.Surface.IsConsoleOwner)
+        {
+            if (ConsoleOutput.Surface.Owner == ConsoleOwner.None)
+                return; // демон/headless: понятия «рамка ввода» нет, поведение прежнее
+            if (!VisualDesktop.IsSupported)
+            {
+                // Визуального окна на этой ОС нет: владение не может принадлежать ему, не ждём вечно.
+                ConsoleOutput.SetOwner(ConsoleOwner.InteractiveConsole);
+                break;
+            }
+            waited = true;
+            if (!VisualDesktop.IsOpen)
+            {
+                // Окно визуального десктопа уже закрыто, но наблюдатель ещё не вернул терминал: делаем это
+                // сами (RestoreConsoleWindow и переключит владельца, и покажет окно терминала).
+                VisualDesktop.RestoreConsoleWindow();
+                break;
+            }
+            Thread.Sleep(150);
+        }
+        if (waited)
+            ConsoleOutput.Surface.RedrawPrompt();
     }
 
     // ── Спиннер ─────────────────────────────────────────────────────────────
@@ -841,9 +996,15 @@ public static partial class Ui
     // которого не видно.
     private static volatile bool _confirming;
 
+    // CONSOLE_OWNERSHIP: на экране сейчас нарисована строка спиннера. Нужна, чтобы при возврате из
+    // визуального окна стереть недорисованную строку, а не оставить её над чистой подсказкой.
+    private static bool _spinnerDrawn;
+
     public static void Busy(string? label = null)
     {
-        if (!Ansi || _prompting)
+        // CONSOLE_OWNERSHIP: спиннер — элемент локального TUI; пока интерфейсом владеет визуальное окно,
+        // он не должен ни рисоваться, ни крутиться в скрытую консоль.
+        if (!Ansi || _prompting || !CanRender)
             return;
 
         CancellationTokenSource cts;
@@ -876,6 +1037,10 @@ public static partial class Ui
                     // Рамка ввода на экране — ничего не пишем: иначе строка статуса затрёт поле ввода.
                     if (cts.IsCancellationRequested || _confirming || _prompting)
                         break;
+                    // Визуальное окно забрало интерфейс — молча выходим; после возврата консоли ход
+                    // снова вызовет Busy, если он ещё идёт.
+                    if (!CanRender)
+                        break;
                     // Пока работает команда — вместо строки спиннера живая панель агентов.
                     if (Team is { Workers.Count: > 0 })
                     {
@@ -886,13 +1051,15 @@ public static partial class Ui
                     {
                         // Идёт инструмент: первые 10 с — только точка, дальше таймер рядом с командой.
                         var running = RunningFor(toolSince);
-                        Console.Write($"\r\x1b[2K  {C(Orange, frames[i++ % frames.Length])} " + (running is null
+                        Out($"\r\x1b[2K  {C(Orange, frames[i++ % frames.Length])} " + (running is null
                             ? C(Dim, "выполняется…")
                             : C(Dim, "выполняется ") + C(Yellow, $"⏱ {running}") + C(Dim, " · Ctrl+C — остановить")));
+                        _spinnerDrawn = true;
                     }
                     else
                     {
-                        Console.Write($"\r\x1b[2K{C(Orange, frames[i++ % frames.Length])} {C(Dim, $"{Label}… ({(int)watch.Elapsed.TotalSeconds} с · Ctrl+C — остановить)")}");
+                        Out($"\r\x1b[2K{C(Orange, frames[i++ % frames.Length])} {C(Dim, $"{Label}… ({(int)watch.Elapsed.TotalSeconds} с · Ctrl+C — остановить)")}");
+                        _spinnerDrawn = true;
                     }
                 }
                 await Task.Delay(teamMode ? 250 : 120);
@@ -910,10 +1077,14 @@ public static partial class Ui
             // PROMPT_GUARD: после остановки агента спиннер уже не наш — рамку ввода не трогаем.
             if (!Ansi || _prompting)
                 return;
+            // CONSOLE_OWNERSHIP: в скрытую консоль не пишем; недорисованную строку сотрёт AfterVisualReturn.
+            if (!CanRender)
+                return;
             if (_drawn > 0)
                 EraseTeam();
             else
-                Console.Write("\r\x1b[2K");
+                Out("\r\x1b[2K");
+            _spinnerDrawn = false;
         }
     }
 
@@ -942,12 +1113,13 @@ public static partial class Ui
                 return;
             _spin.Cancel();
             _spin = null;
-            if (!Ansi || _prompting)
+            if (!Ansi || _prompting || !CanRender)
                 return;
             if (_drawn > 0)
                 EraseTeam();
             else
-                Console.Write("\r\x1b[2K");
+                Out("\r\x1b[2K");
+            _spinnerDrawn = false;
         }
     }
 
@@ -956,12 +1128,18 @@ public static partial class Ui
     public static void AssistantStart()
     {
         Idle();
-        Console.Write("\n" + C("1;37", "● "));
+        Out("\n" + C("1;37", "● "));
+        // Буфер оформления ведём всегда (даже когда вывод скрыт): LastAnswer должен оставаться полным.
         Md.Begin();
     }
 
     public static void ToolCall(string described)
     {
+        // CONSOLE_OWNERSHIP: инструменты локального хода — часть TUI. Пока интерфейс у визуального окна,
+        // ленту не трогаем; после возврата в консоль ход продолжит рисоваться в ней.
+        if (!CanRender)
+            return;
+
         // Инструмент субагента — в его карточку, общую ленту ведущего не засоряем.
         if (CurrentAgent is { } worker)
         {
@@ -990,7 +1168,7 @@ public static partial class Ui
         var space = described.IndexOf(' ');
         var tool = space < 0 ? described : described[..space];
         var arg = space < 0 ? string.Empty : described[(space + 1)..];
-        Console.WriteLine("\n" + C(Green, "● ") + Bold(ToolName(tool)) + (arg.Length > 0 ? Muted("(" + arg + ")") : string.Empty));
+        OutLine("\n" + C(Green, "● ") + Bold(ToolName(tool)) + (arg.Length > 0 ? Muted("(" + arg + ")") : string.Empty));
 
         // Пока инструмент выполняется — строка под ним с таймером (после 10 с), иначе долгая сборка выглядит как зависание.
         lock (Gate)
@@ -1062,7 +1240,7 @@ public static partial class Ui
         return ToolName(tool) + (arg.Length > 0 ? " " + arg : string.Empty);
     }
 
-    public static void ShowToolResult(ToolResult result)
+    public static void ShowToolResult(ToolResult result, string? tool = null)
     {
         string took;
         lock (Gate)
@@ -1072,11 +1250,32 @@ public static partial class Ui
             if (Team is { } team)
                 team.Lead.ToolSince = null;
         }
+        // CONSOLE_OWNERSHIP: результат локального инструмента — часть TUI; в скрытую консоль не пишем.
+        // Таймер инструмента сбрасываем всегда (выше), чтобы не «тикать» на скрытой консоли.
+        if (!CanRender)
+            return;
+
+        // RAW_PAYLOAD: служебный ответ turn_diff — это JSON `{"files":[...],"truncated":...}`, а не текст для
+        // человека. Раньше он печатался как три строки сырого JSON (в том числе в скрытую консоль). Теперь
+        // такой ответ превращается в компактную человеческую строку «изменений: N · файл (статус)».
+        if (TryHumanizeTurnDiff(result.Output, out var diffSummary))
+        {
+            var diffColor = result.IsError ? Red : Dim;
+            OutLine(C(diffColor, "  └  " + diffSummary) + Muted(took));
+            return;
+        }
+        // Служебный отчёт turn_diff в любой другой форме — тоже не сырой JSON: максимум «отчёт скрыт».
+        if (tool == "turn_diff" && result.Output.TrimStart().StartsWith('{'))
+        {
+            OutLine(C(Dim, "  └  изменения на ПК (служебный отчёт, подробности в веб-окне)") + Muted(took));
+            return;
+        }
+
         var lines = result.Output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         var color = result.IsError ? Red : Dim;
         if (lines.Length == 0)
         {
-            Console.WriteLine(C(color, "  └  " + (result.IsError ? "ошибка" : "готово")) + Muted(took));
+            OutLine(C(color, "  └  " + (result.IsError ? "ошибка" : "готово")) + Muted(took));
             return;
         }
 
@@ -1084,11 +1283,71 @@ public static partial class Ui
         for (var i = 0; i < Math.Min(show, lines.Length); i++)
         {
             var text = lines[i].Length > 110 ? lines[i][..110] + "…" : lines[i];
-            Console.WriteLine(C(color, (i == 0 ? "  └  " : "     ") + text) + (i == 0 ? Muted(took) : string.Empty));
+            OutLine(C(color, (i == 0 ? "  └  " : "     ") + text) + (i == 0 ? Muted(took) : string.Empty));
         }
         if (lines.Length > show)
-            Console.WriteLine(C(Dim, $"     … ещё {lines.Length - show} строк"));
+            OutLine(C(Dim, $"     … ещё {lines.Length - show} строк"));
     }
+
+    /// <summary>
+    /// Контракт turn_diff: <c>{"files":[{"path","status","diff"}],"truncated":bool}</c>. Возвращает true и
+    /// человеческую сводку (пути и статусы, без diff и без JSON), если ответ имеет этот вид.
+    /// </summary>
+    internal static bool TryHumanizeTurnDiff(string output, out string summary)
+    {
+        summary = string.Empty;
+        var trimmed = output.TrimStart();
+        if (trimmed.Length < 2 || trimmed[0] != '{')
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(trimmed);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("files", out var files)
+                || files.ValueKind != JsonValueKind.Array)
+                return false;
+
+            var names = new List<string>();
+            var count = 0;
+            var statuses = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var file in files.EnumerateArray())
+            {
+                count++;
+                if (file.ValueKind != JsonValueKind.Object)
+                    continue;
+                var path = file.TryGetProperty("path", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
+                var status = file.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+                var human = status switch
+                {
+                    "added" => "добавлен",
+                    "deleted" => "удалён",
+                    _ => "изменён",
+                };
+                if (status is not null)
+                    statuses[human] = statuses.GetValueOrDefault(human) + 1;
+                if (names.Count < 3 && !string.IsNullOrWhiteSpace(path))
+                    names.Add($"{Path.GetFileName(path)} ({human})");
+            }
+
+            var truncated = root.TryGetProperty("truncated", out var t) && t.ValueKind == JsonValueKind.True;
+            var breakdown = statuses.Count > 1
+                ? " · " + string.Join(", ", statuses.Select(s => $"{s.Key}: {s.Value}"))
+                : string.Empty;
+            summary = count == 0
+                ? "изменений нет"
+                : $"изменений: {count}{breakdown}"
+                  + (names.Count > 0 ? " · " + string.Join(", ", names) + (count > names.Count ? "…" : string.Empty) : string.Empty)
+                  + (truncated ? " (список обрезан)" : string.Empty);
+            return true;
+        }
+        catch (JsonException)
+        {
+            // Не JSON-контракт turn_diff — печатаем как обычный текст, ничего не выдумываем.
+            return false;
+        }
+    }
+
 
     // ── Подтверждение команды ───────────────────────────────────────────────
 
@@ -1127,19 +1386,19 @@ public static partial class Ui
         if (CurrentAgent is { } asker)
             title = $"{title} · {asker.Role}";
         var width = Width();
-        Console.WriteLine();
-        Console.WriteLine(C(Yellow, $"╭─ {title} ") + C(Yellow, new string('─', Math.Max(0, width - 4 - title.Length))));
+        OutLine();
+        OutLine(C(Yellow, $"╭─ {title} ") + C(Yellow, new string('─', Math.Max(0, width - 4 - title.Length))));
         // BASH_DESCRIPTION: сначала «что это за шаг» по-человечески, потом сама команда.
         if (!string.IsNullOrWhiteSpace(description))
         {
             foreach (var line in description.Split('\n'))
-                Console.WriteLine(C(Yellow, "│ ") + C(Dim, line.TrimEnd('\r')));
-            Console.WriteLine(C(Yellow, "│"));
+                OutLine(C(Yellow, "│ ") + C(Dim, line.TrimEnd('\r')));
+            OutLine(C(Yellow, "│"));
         }
         foreach (var line in command.Split('\n'))
-            Console.WriteLine(C(Yellow, "│ ") + line.TrimEnd('\r'));
-        Console.WriteLine(C(Yellow, "╰" + new string('─', width - 1)));
-        Console.WriteLine(Muted(allowAuto ? "  в " + folder : "  " + folder));
+            OutLine(C(Yellow, "│ ") + line.TrimEnd('\r'));
+        OutLine(C(Yellow, "╰" + new string('─', width - 1)));
+        OutLine(Muted(allowAuto ? "  в " + folder : "  " + folder));
 
         // Коды ответа: 0 — да, 3 — да и запомнить правило, 1 — авто-режим, 2 — нет.
         var options = new List<(string Label, int Code)> { ("Да", 0) };
@@ -1165,5 +1424,5 @@ public static partial class Ui
     }
 
     public static void Decision(bool allowed) =>
-        Console.WriteLine(allowed ? C(Green, "  √ разрешено") : C(Red, "  × отклонено"));
+        OutLine(allowed ? C(Green, "  √ разрешено") : C(Red, "  × отклонено"));
 }

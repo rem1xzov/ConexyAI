@@ -21,11 +21,11 @@ public static partial class Ui
         {
             var layout = LayoutMenu(options, index);
             if (redraw && drawnLines > 0)
-                Console.Write($"\r\x1b[{drawnLines}A");
+                Ui.Out($"\r\x1b[{drawnLines}A");
             foreach (var line in layout)
-                Console.WriteLine("\x1b[2K" + line);
+                Ui.OutLine("\x1b[2K" + line);
             // Если новая раскладка короче прежней (сузилось окно), стираем остаток ниже.
-            Console.Write("\x1b[J");
+            Ui.Out("\x1b[J");
             drawnLines = layout.Count;
         }
 
@@ -196,7 +196,7 @@ public static partial class Ui
                     var i => options[i.Value],
                 };
             }
-            Console.WriteLine(answer is null ? C(Red, "  × без ответа") : C(Green, "  √ " + answer));
+            Ui.OutLine(answer is null ? C(Red, "  × без ответа") : C(Green, "  √ " + answer));
             return string.IsNullOrWhiteSpace(answer) ? null : answer.Trim();
         }
         finally
@@ -213,19 +213,19 @@ public static partial class Ui
     private static void DrawBox(string title, string body, string color)
     {
         var width = Width();
-        Console.WriteLine();
-        Console.WriteLine(C(color, $"╭─ {title} ") + C(color, new string('─', Math.Max(0, width - 4 - title.Length))));
+        Ui.OutLine();
+        Ui.OutLine(C(color, $"╭─ {title} ") + C(color, new string('─', Math.Max(0, width - 4 - title.Length))));
         // MENU_WRAP: длинная строка вопроса переносится по словам, и рамка "│ " стоит на КАЖДОЙ строке —
         // раньше продолжение выпадало из рамки и шло от левого края.
         foreach (var line in WrapPlain(Sanitize(body), Math.Max(10, width - 2)))
-            Console.WriteLine(C(color, "│ ") + line.TrimEnd());
-        Console.WriteLine(C(color, "╰" + new string('─', width - 1)));
+            Ui.OutLine(C(color, "│ ") + line.TrimEnd());
+        Ui.OutLine(C(color, "╰" + new string('─', width - 1)));
     }
 
     /// <summary>Ввод строки с эхом через ReadKey: Console.ReadLine в conhost ломает кириллицу.</summary>
     public static string? ReadLineEcho(CancellationToken ct)
     {
-        Console.Write(C(Orange, "  › "));
+        Ui.Out(C(Orange, "  › "));
         var sb = new StringBuilder();
         while (!ct.IsCancellationRequested)
         {
@@ -233,23 +233,23 @@ public static partial class Ui
             switch (key.Key)
             {
                 case ConsoleKey.Enter:
-                    Console.WriteLine();
+                    Ui.OutLine();
                     return sb.ToString();
                 case ConsoleKey.Escape:
-                    Console.WriteLine();
+                    Ui.OutLine();
                     return null;
                 case ConsoleKey.Backspace:
                     if (sb.Length > 0)
                     {
                         sb.Length--;
-                        Console.Write("\b \b");
+                        Ui.Out("\b \b");
                     }
                     break;
                 default:
                     if (!char.IsControl(key.KeyChar))
                     {
                         sb.Append(key.KeyChar);
-                        Console.Write(key.KeyChar);
+                        Ui.Out(key.KeyChar.ToString());
                     }
                     break;
             }

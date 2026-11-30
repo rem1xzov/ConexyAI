@@ -26,6 +26,9 @@ public static class Headless
 
     public static async Task<int> RunAsync(string[] args)
     {
+        // CONSOLE_OWNERSHIP: у headless-прогона нет консольного TUI-владельца — его вывод идёт в stdout
+        // как раньше (текст/JSON), и правила скрытия/перерисовки терминала к нему не применяются.
+        ConsoleOutput.SetOwner(ConsoleOwner.None, consoleVisible: true);
         var prompt = Prompt(args);
         if (string.IsNullOrWhiteSpace(prompt))
         {

@@ -204,6 +204,8 @@ public sealed class AgentSession : IAsyncDisposable
             {
                 // Старый сервер/битое событие: без id ответ не сопоставить с запросом — диалог не
                 // открываем, иначе пользователь добавит папку, а веб об этом не узнает.
+                // CONSOLE_OWNERSHIP: событие пришло из веб-окна — в консольный TUI его не печатаем.
+                using var remoteOutput = ConsoleOutput.BeginRemote();
                 Ui.Error("  ◦ не удалось добавить рабочую область: сервер не передал id запроса (обновите Conexy на ПК и сервер)");
                 return;
             }
@@ -223,6 +225,8 @@ public sealed class AgentSession : IAsyncDisposable
                 try { await RegisterAsync(); }
                 catch (Exception ex) when (ex is not OperationCanceledException) { }
             });
+            // CONSOLE_OWNERSHIP: переключатель пришёл из веб-окна — задача с сайта; в консольный TUI не печатаем.
+            using var remoteOutput = ConsoleOutput.BeginRemote();
             Ui.Info(full
                 ? "  ◦ полный доступ к ПК включён из визуального десктопа (как /control on)"
                 : "  ◦ доступ к ПК: запись в рабочей области с подтверждениями");
@@ -243,6 +247,8 @@ public sealed class AgentSession : IAsyncDisposable
                 try { await RegisterAsync(); }
                 catch (Exception ex) when (ex is not OperationCanceledException) { }
             });
+            // CONSOLE_OWNERSHIP: выбор сделан в веб-окне — в консольный TUI не печатаем.
+            using var remoteOutput = ConsoleOutput.BeginRemote();
             Ui.Info(visual
                 ? "  ◦ по умолчанию будет открываться визуальный десктоп"
                 : "  ◦ по умолчанию будет открываться консоль");
@@ -432,7 +438,7 @@ public sealed class AgentSession : IAsyncDisposable
                 Ui.Idle();
                 Ui.TeamEnd();
                 Ui.FlushText();
-                Console.WriteLine();
+                Ui.OutLine();
                 // ATTENTION_BADGE: агент закончил, а окно не на переднем плане — на круге загорается значок.
                 Attention.SetIfUnfocused("Агент закончил работу");
             }
@@ -456,7 +462,10 @@ public sealed class AgentSession : IAsyncDisposable
     /// </summary>
     private void FeedReportTail(string? result)
     {
-        if (_reportTailAppended || string.IsNullOrWhiteSpace(result))
+        // CONSOLE_OWNERSHIP: хвост отчёта — часть ответа ЛОКАЛЬНОГО хода. Событие OnCompleted для задачи
+        // с сайта приходит на это же соединение без активного хода; раньше его отчёт печатался в консоль
+        // (иногда вместе с diff'ом). Без активного хода в TUI ничего не пишем.
+        if (_reportTailAppended || string.IsNullOrWhiteSpace(result) || !_inTurn)
             return;
 
         var report = result.Trim();
@@ -692,6 +701,9 @@ public sealed class AgentSession : IAsyncDisposable
     /// </summary>
     private async Task AddWorkspaceFromDialogAsync(Guid requestId)
     {
+        // CONSOLE_OWNERSHIP: диалог и его сообщения инициированы веб-окном (задача с сайта) — в консольный
+        // TUI они не попадают; исход уходит обратно в веб через WorkspaceAddResult.
+        using var remoteOutput = ConsoleOutput.BeginRemote();
         if (!OperatingSystem.IsWindows())
         {
             // VISUAL_DESKTOP: диалог выбора папки — Windows-only (PowerShell + WinForms). Веб-окну всё
@@ -858,7 +870,7 @@ public sealed class AgentSession : IAsyncDisposable
             _callRemote.TryRemove(callId, out _);
             _callProjects.TryRemove(callId, out _);
             _callAgents.TryRemove(callId, out _);
-            await SendResultAsync(callId, await TelegramLoginToolAsync(tool, argumentsJson));
+            await SendResultAsync(callId, await TelegramLoginToolAsync(tool, argumentsJson), remote: true);
             return;
         }
 
@@ -867,7 +879,15 @@ public sealed class AgentSession : IAsyncDisposable
         Event?.Invoke(new AgentTool(tool, "started", ShortArguments(argumentsJson), false));
 
         // WEB_DEVICE: добавлено 2026-10-18 — выбор проекта и того, кто подтверждает (консоль или сайт).
-        var remote = _callRemote.TryRemove(callId, out _) || _device.Daemon;
+        // CONSOLE_OWNERSHIP: вызов принадлежит задаче с сайта, если это не вызов открытого локального хода.
+        // Событие ToolRemote приходит не для всех служебных вызовов (turn_diff сервер шлёт отдельно, без
+        // пометки) — раньше из-за этого его JSON печатался в консоль как результат локального инструмента.
+        var remote = ConsoleOwnership.IsWebTaskCall(
+            markedRemote: _callRemote.TryRemove(callId, out _),
+            daemon: _device.Daemon,
+            inLocalTurn: _inTurn,
+            localTaskId: LastTaskId,
+            taskId: taskId);
         var projectId = _callProjects.TryRemove(callId, out var pid) ? pid : null;
         ToolRunner? runner = null;
         ToolResult? routeError = null;
@@ -899,7 +919,12 @@ public sealed class AgentSession : IAsyncDisposable
         if (firstCallOfTask && !_device.Daemon)
             Event?.Invoke(new AgentStatus("task", $"задача с сайта {taskId.ToString()[..8]} на {runner?.Root ?? "—"}"));
         if (firstCallOfTask && !_device.Daemon && !Headless)
+        {
+            // CONSOLE_OWNERSHIP: анонс задачи с сайта принадлежит веб-интерфейсу и в консольный TUI не
+            // попадает (Remote-происхождение консольная поверхность отбрасывает в одной точке — Ui).
+            using var remoteOutput = ConsoleOutput.BeginRemote();
             Ui.Info($"  ◦ с сайта выполняется задача {taskId.ToString()[..8]} на этом ПК ({runner?.Root ?? "—"})");
+        }
 
         ToolResult result;
         try
@@ -928,7 +953,7 @@ public sealed class AgentSession : IAsyncDisposable
             if (_device.Daemon && tool is not ("project_rules" or "turn_diff"))
                 _device.Log($"  → {(result.IsError ? "ошибка" : "ok")}: {FirstLine(result.Output)}");
             Event?.Invoke(new AgentTool(tool, "completed", FirstLine(result.Output), result.IsError));
-            await SendResultAsync(callId, result);
+            await SendResultAsync(callId, result, remote: true);
             return;
         }
 
@@ -953,7 +978,9 @@ public sealed class AgentSession : IAsyncDisposable
         else
         {
             Ui.Idle();
-            Ui.ShowToolResult(shown);
+            // CONSOLE_OWNERSHIP: имя инструмента нужно Ui, чтобы служебный ответ turn_diff превратить в
+            // человеческую строку, а не печатать сырой JSON.
+            Ui.ShowToolResult(shown, tool);
             _needBullet = true;
             Ui.Busy();
         }
@@ -975,7 +1002,7 @@ public sealed class AgentSession : IAsyncDisposable
     private static string ShortArguments(string argumentsJson) =>
         argumentsJson.Length <= 300 ? argumentsJson : argumentsJson[..300] + "…";
 
-    private async Task SendResultAsync(Guid callId, ToolResult result)
+    private async Task SendResultAsync(Guid callId, ToolResult result, bool remote = false)
     {
         // Результат не должен теряться при кратком разрыве: ждём переподключения и повторяем.
         for (var attempt = 0; ; attempt++)
@@ -995,7 +1022,9 @@ public sealed class AgentSession : IAsyncDisposable
                     _device.Log("Не удалось отправить результат инструмента: " + ex.Message);
                 else if (Headless)
                     Console.Error.WriteLine("Не удалось отправить результат инструмента: " + ex.Message);
-                else
+                else if (!remote)
+                    // CONSOLE_OWNERSHIP: сбой отправки результата задачи с сайта — не повод писать в
+                    // консольный TUI; веб-окно само покажет, что задача не получила ответ.
                     Ui.Error("Не удалось отправить результат инструмента: " + ex.Message);
                 return;
             }
