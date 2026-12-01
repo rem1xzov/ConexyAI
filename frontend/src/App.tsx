@@ -2695,13 +2695,14 @@ export default function App() {
     guardLeaveRef.current(() => handleTabChange(liveRef.current.activeTab));
   }, [handleTabChange]);
 
+  // REASONING_DEFAULT_PRO: у «Pro» рассуждение — часть модели, поэтому тумблер включается сам при
+  // выборе этой модели/сессии. Пользователь может выключить его вручную, но при следующем
+  // переключении на Pro значение снова по умолчанию включено, а у Flash/агентских моделей — выкл.
+  const defaultThinkingForModel = (value: ConexyModel) => value === 'ConexyV1-pro';
+
   function handleModelChange(next: ConexyModel) {
     setModel(next);
-    // The reasoning/thinking toggle is only meaningful for ConexyV1-pro. Drop its state
-    // when switching to a model that ignores it, so a stale value can't leak into a request.
-    if (next !== 'ConexyV1-pro') {
-      setThinking(false);
-    }
+    setThinking(defaultThinkingForModel(next));
   }
 
   // COWORK_MODE / CHAT_MODEL_SYNC: изменено 2026-09-24 (M18) — открытый чат восстанавливает свою
@@ -2713,10 +2714,11 @@ export default function App() {
       setModel(isAgentModel(s.model) ? s.model : 'conexy-coder');
     } else if (kind === 'students') {
       setModel('ConexyV1-pro');
+      setThinking(true); // Ученики всегда Pro — рассуждение по умолчанию включено.
     } else {
       const next = s.model === 'ConexyV1-pro' ? 'ConexyV1-pro' : 'ConexyV1-flash';
       setModel(next);
-      if (next !== 'ConexyV1-pro') setThinking(false);
+      setThinking(defaultThinkingForModel(next));
     }
   }
 
