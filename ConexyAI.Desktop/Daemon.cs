@@ -124,7 +124,8 @@ public static class Daemon
         Log($"Локальные инструменты: {local.WantedToolCount} (Google: {(local.Google.Connected ? "подключён" : "нет")}, почта: {(local.Mail.Connected ? "подключена" : "нет")})");
         Log($"Демон запущен (v{Ui.Version}), сервер {server.BaseUrl}, проектов: {device.Projects.Projects.Count}. Журнал: {LogPath}");
         // FLOAT_BUBBLE: чёрный круг с логотипом поверх всех окон — открыть Conexy и бросить файлы.
-        Bubble.Show();
+        if (ClientConfig.LoadBubbleEnabled())
+            Bubble.Show();
         // AGENT_CURSOR: демон тоже показывает курсоры агентов — иначе оверлей пропадает без окна клиента.
         CursorOverlay.Start();
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Bubble.Hide();
@@ -134,7 +135,8 @@ public static class Daemon
         {
             while (!cts.IsCancellationRequested)
             {
-                Bubble.Show();
+                if (ClientConfig.LoadBubbleEnabled())
+                    Bubble.Show();
                 try { await Task.Delay(TimeSpan.FromSeconds(10), cts.Token); }
                 catch (OperationCanceledException) { break; }
             }

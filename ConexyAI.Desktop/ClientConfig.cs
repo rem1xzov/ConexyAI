@@ -36,6 +36,9 @@ public sealed class ClientConfig
     /// </summary>
     public bool VisualDefault { get; set; }
 
+    /// <summary>FLOAT_BUBBLE: показывать ли круг-компаньон на рабочем столе (по умолчанию включён).</summary>
+    public bool BubbleEnabled { get; set; } = true;
+
     /// <summary>EFFORT: low | high — сколько «думает» модель на каждом шаге агента (medium = high).</summary>
     public string? ReasoningEffort { get; set; }
 
@@ -281,6 +284,39 @@ public sealed class ClientConfig
     }
 
     /// <summary>VISUAL_DESKTOP: открывать визуальный десктоп по умолчанию при обычном запуске.</summary>
+    /// <summary>FLOAT_BUBBLE: круг включён по умолчанию; явный off сохраняется между запусками.</summary>
+    public static bool LoadBubbleEnabled()
+    {
+        try
+        {
+            if (!File.Exists(FilePath))
+                return true;
+            // Старый config без поля: десериализатор оставляет true из инициализатора свойства.
+            return JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(FilePath))?.BubbleEnabled ?? true;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
+    public static void SaveBubbleEnabled(bool enabled)
+    {
+        ClientConfig config;
+        try
+        {
+            config = File.Exists(FilePath)
+                ? JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(FilePath)) ?? new ClientConfig()
+                : new ClientConfig();
+        }
+        catch (JsonException)
+        {
+            config = new ClientConfig();
+        }
+        config.BubbleEnabled = enabled;
+        config.Save();
+    }
+
     public static bool LoadVisualDefault()
     {
         try

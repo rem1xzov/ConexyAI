@@ -581,7 +581,7 @@ static async Task<int> ChatAsync(string[] args)
     // (GetConsoleWindow в Windows Terminal возвращает невидимое окно).
     try { Console.Title = Bubble.WindowTitle; } catch (IOException) { }
     Bubble.MarkInteractive();
-    Bubble.Show();
+    // FLOAT_BUBBLE: круг включён по умолчанию, /bubble off сохраняется между запусками.     if (ClientConfig.LoadBubbleEnabled())         Bubble.Show();     else         Bubble.Hide();
     // AGENT_CURSOR: разноцветные курсоры агентов поверх экрана (один экземпляр на ПК).
     CursorOverlay.Start();
     Attention.Watch();
@@ -989,7 +989,7 @@ static void PrintHelp()
             ("/auto", "выполнять команды без подтверждения — вкл/выкл (или флаг --auto)"),
             ("/proxy [url|off|reset]", "прокси для Telegram (если он заблокирован); по умолчанию у администратора — прокси сервера"),
             ("/http-proxy [url|off]", "прокси для сервера и SignalR (корпоративная сеть); нужен перезапуск клиента"),
-            ("/bubble", "круг с логотипом на рабочем столе: клик открывает Conexy, файлы можно бросить на него"),
+            ("/bubble on|off|status", "круг с логотипом на рабочем столе (по умолчанию on): клик открывает Conexy, файлы можно бросить на него. /bubble off — выключить и не показывать при следующих запусках"),
             ("/control on|off", "полный доступ к ПК: агент сам открывает программы и сайты, кликает, печатает, жмёт клавиши без вопросов; вы видите всё на экране. Стоп — курсор в левый верхний угол"),
             // LOCAL_WORKER: локальная модель ПК как субагент облачного агента.
             ("/local [on|off|url|model|test]", "локальная модель на этом ПК (Ollama/LM Studio): облачный ведущий может запускать на ней субагента"),
@@ -1353,22 +1353,41 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                 // PC_CONTROL: полный доступ агента к экрану, мыши и клавиатуре (сохраняется, действует и на задачи с сайта).
                 // FLOAT_BUBBLE: круг — кружка нет — показываем и добавляем команду.
                 case "/bubble":
-                    if (arg.Equals("off", StringComparison.OrdinalIgnoreCase))
+                {
+                    // FLOAT_BUBBLE: on/off сохраняются в конфиг — «выключил и не появляется при
+                    // следующем запуске», «включил» сразу показывает круг и запоминает выбор.
+                    var mode = arg.Trim().ToLowerInvariant();
+                    if (mode is "on" or "вкл" or "включить" or "show" or "показать")
                     {
-                        Bubble.Hide();
-                        Ui.Info("Круг убран (появится снова при следующем запуске клиента).");
-                    }
-                    else if (arg.Equals("status", StringComparison.OrdinalIgnoreCase) || arg.Length == 0)
-                    {
+                        ClientConfig.SaveBubbleEnabled(true);
                         Bubble.Show();
-                        Ui.Info("Круг на рабочем столе: он всегда поверх окон, его можно перетащить, а файлы бросать прямо на него. Журнал: " + Bubble.LogPath);
+                        Ui.Info("Круг на рабочем столе включён и останется включённым при следующих запусках.");
+                    }
+                    else if (mode is "off" or "выкл" or "выключить" or "hide" or "убрать")
+                    {
+                        ClientConfig.SaveBubbleEnabled(false);
+                        Bubble.Hide();
+                        Ui.Info("Круг на рабочем столе выключен — он не появится и при следующем запуске. Вернуть: /bubble on.");
+                    }
+                    else if (mode is "status" or "статус" or "")
+                    {
+                        var enabled = ClientConfig.LoadBubbleEnabled();
+                        if (enabled)
+                        {
+                            Bubble.Show();
+                            Ui.Info("Круг на рабочем столе: включён (по умолчанию). Он всегда поверх окон, его можно перетащить, а файлы бросать прямо на него. Журнал: " + Bubble.LogPath);
+                        }
+                        else
+                        {
+                            Ui.Info("Круг на рабочем столе: выключен. Включить: /bubble on.");
+                        }
                     }
                     else
                     {
-                        Ui.Info("/bubble — показать круг · /bubble off — убрать · /bubble status — журнал.");
+                        Ui.Info("Использование: /bubble on|off|status — круг на рабочем столе (по умолчанию on).");
                     }
                     break;
-                // VISUAL_DESKTOP: веб-версия ConexyAI в отдельном окне рядом с консолью.
+                }                // VISUAL_DESKTOP: веб-версия ConexyAI в отдельном окне рядом с консолью.
                 case "/visual" or "/gui":
                 {
                     // /visual default [on|off] — две части: разбираем глагол и значение отдельно.
