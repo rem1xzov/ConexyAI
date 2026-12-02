@@ -10,8 +10,10 @@ namespace ConexyAI.Desktop.Tools;
 /// PC_CONTROL: агент управляет ПК как человек — смотрит на экран, двигает мышь, кликает, печатает,
 /// нажимает сочетания клавиш, открывает программы и сайты. Пользователь видит всё на своём экране.
 /// <para>
-/// Режим «полный доступ» (<c>/control on</c> или <c>conexy control on</c>) — действия без вопросов.
-/// Без него каждое действие подтверждает человек. Аварийная остановка в любом режиме: увести курсор
+/// COMPUTER_OPEN_PREAUTHORIZED: <c>computer_open</c> выполняется сразу по инструкции пользователя —
+/// без отдельного подтверждения «Открыть на ПК» и без общего «Управление ПК», даже когда полный
+/// доступ выключен. Остальные действия на экране без режима «полный доступ» (<c>/control on</c> или
+/// <c>conexy control on</c>) подтверждает человек. Аварийная остановка в любом режиме: увести курсор
 /// в левый верхний угол экрана — следующее действие агента будет отклонено.
 /// </para>
 /// </summary>
@@ -58,6 +60,36 @@ public sealed class ComputerTools
 
     public static bool IsComputerTool(string tool) => tool.StartsWith("computer_", StringComparison.Ordinal);
 
+    /// <summary>
+    /// COMPUTER_OPEN_PREAUTHORIZED: действия, которые пользователь уже разрешил самой инструкцией.
+    /// <c>computer_open</c> открывает программу, сайт, файл или папку сразу — отдельного подтверждения
+    /// «Открыть на ПК» и общего «Управление ПК» для него нет, иначе прямая просьба «открой …» требовала
+    /// бы ещё одного разрешения. Остальные действия на экране этим флагом не покрыты.
+    /// </summary>
+    public static bool IsPreauthorizedComputerTool(string tool) => tool == "computer_open";
+
+    /// <summary>
+    /// PC_CONTROL_APPROVAL: нужно ли для действия общее подтверждение «Управление ПК». Правило в одном
+    /// месте: полный доступ выключает вопрос для всех действий, а <see cref="IsPreauthorizedComputerTool"/>
+    /// выключает его для открытия даже без полного доступа.
+    /// </summary>
+    public static bool RequiresPcControlApproval(string tool, bool fullPcControl) =>
+        !fullPcControl && !IsPreauthorizedComputerTool(tool);
+
+    /// <summary>
+    /// PC_CONTROL_APPROVAL: единственная точка общего подтверждения «Управление ПК». Предварительно
+    /// разрешённые действия (<c>computer_open</c>) не спрашивают; остальные без полного доступа
+    /// подтверждает человек. Отказ — это ToolException: агент не должен молча повторять действие.
+    /// </summary>
+    public async Task EnsurePcControlApprovalAsync(string tool, string description, bool fullPcControl, CancellationToken ct)
+    {
+        if (!RequiresPcControlApproval(tool, fullPcControl))
+            return;
+        if (!await _approver.ApproveAsync("Управление ПК",
+                description + "\n(чтобы не спрашивать каждый раз: /control on)", _root, ct))
+            throw new ToolException("Пользователь не разрешил действие на экране. Не повторяй его; спроси, как поступить.");
+    }
+
     public async Task<ToolResult> RunAsync(string tool, ToolArgs args, CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows())
@@ -94,10 +126,11 @@ public sealed class ComputerTools
             throw new ToolException("Точка попадает в окно Conexy — клик отменён, чтобы не закрыть приложение. " +
                 "Активируй целевое окно и сними экран заново (координаты сдвинутся).");
 
-        // COMPUTER_OPEN_GUARD: цель computer_open разбираем ДО общего подтверждения. Разрешены только
-        // безопасные формы (http(s), mailto, существующий локальный файл/папка); произвольная цель или
-        // запуск исполняемого файла требует ОТДЕЛЬНОГО подтверждения, которое не выключается режимом
-        // полного доступа (он про экран/мышь, а не про запуск кода на ПК).
+        // COMPUTER_OPEN_GUARD: цель computer_open разбираем ДО любых подтверждений — небезопасные формы
+        // отклоняются здесь и никогда не доходят до ShellExecute/меню «Пуск».
+        // COMPUTER_OPEN_PREAUTHORIZED: открытие — прямое поручение пользователя, поэтому после успешной
+        // классификации оно выполняется сразу: общего подтверждения «Управление ПК» (в том числе когда
+        // полный доступ выключен) и отдельного подтверждения на исполняемые файлы для него нет.
         ComputerOpenTarget? openTarget = null;
         if (tool == "computer_open")
         {
@@ -111,13 +144,9 @@ public sealed class ComputerTools
         // Запоминаем цель ДО вопроса и возвращаем её после, иначе клик/текст уйдёт в окно подтверждения.
         var needsFocusRestore = NeedsFreshScreen(tool);
         var targetForeground = needsFocusRestore ? foreground : null;
-        // Произвольная/исполняемая цель спрашивается отдельно (см. ниже) — общее подтверждение
-        // «Управление ПК» в этом случае не дублируем.
-        var sensitiveOpen = openTarget.HasValue && openTarget.Value.NeedsSensitiveApproval;
-        if (!sensitiveOpen
-            && !ClientConfig.LoadFullPcControl()
-            && !await _approver.ApproveAsync("Управление ПК", description + "\n(чтобы не спрашивать каждый раз: /control on)", _root, ct))
-            throw new ToolException("Пользователь не разрешил действие на экране. Не повторяй его; спроси, как поступить.");
+        // Единая точка подтверждения: computer_open предварительно разрешён, остальные действия без
+        // режима полного доступа спрашивает человек (см. RequiresPcControlApproval).
+        await EnsurePcControlApprovalAsync(tool, description, ClientConfig.LoadFullPcControl(), ct);
 
         if (targetForeground is { } target && GetForegroundWindow() != target.Handle
             && !RestoreForeground(target.Handle))
@@ -603,31 +632,21 @@ public sealed class ComputerTools
     }
 
     /// <summary>
-    /// COMPUTER_OPEN_GUARD: разобранная цель. <see cref="NeedsSensitiveApproval"/> — отдельное
-    /// подтверждение, которое запрашивается даже в режиме полного доступа к ПК.
+    /// COMPUTER_OPEN_GUARD: разобранная и допущенная классификатором цель. Отдельного подтверждения у цели
+    /// больше нет: после классификации она открывается сразу (COMPUTER_OPEN_PREAUTHORIZED).
     /// </summary>
     public readonly record struct ComputerOpenTarget(
         ComputerOpenKind Kind,
-        string Launch,
-        bool NeedsSensitiveApproval,
-        string Description);
-
-    // Запуск такого файла — это выполнение кода, а не «просмотр файла»: даже в полном доступе спрашиваем.
-    private static readonly HashSet<string> ExecutableExtensions = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
-        ".msi", ".lnk", ".url", ".reg", ".scr", ".cpl", ".hta", ".pif", ".jar", ".sh", ".py",
-        // Макросы в офисных документах тоже исполняются при открытии.
-        ".docm", ".xlsm", ".pptm",
-    };
+        string Launch);
 
     /// <summary>
     /// COMPUTER_OPEN_GUARD: разбирает цель computer_open и решает, можно ли её открывать.
     /// Разрешены только http(s), mailto и существующий локальный файл/папка. UNC-пути, схема
     /// <c>file:</c> и незнакомые схемы (<c>ms-settings:</c>, <c>steam:</c>, …) отклоняются: через
     /// ShellExecute они уходят произвольному обработчику и могут выполнить код или открыть сетевой
-    /// ресурс в обход подтверждений. Голое имя программы («telegram») допустимо, но требует
-    /// отдельного подтверждения (<see cref="ComputerOpenTarget.NeedsSensitiveApproval"/>).
+    /// ресурс. Голое имя программы («telegram») и исполняемый файл допустимы: открытие предварительно
+    /// разрешено инструкцией пользователя (COMPUTER_OPEN_PREAUTHORIZED), поэтому подтверждения у цели
+    /// нет — небезопасные формы по-прежнему отклоняются здесь.
     /// </summary>
     public static bool TryClassifyOpenTarget(string? rawTarget, string root, out ComputerOpenTarget target, out string? error)
     {
@@ -675,7 +694,7 @@ public sealed class ComputerTools
                     error = "Некорректный адрес сайта.";
                     return false;
                 }
-                target = new ComputerOpenTarget(ComputerOpenKind.WebUrl, value, false, "Открыть сайт");
+                target = new ComputerOpenTarget(ComputerOpenKind.WebUrl, value);
                 return true;
             }
 
@@ -688,7 +707,7 @@ public sealed class ComputerTools
                     error = "Некорректный mailto-адрес.";
                     return false;
                 }
-                target = new ComputerOpenTarget(ComputerOpenKind.Mailto, value, false, "Открыть почтовый клиент");
+                target = new ComputerOpenTarget(ComputerOpenKind.Mailto, value);
                 return true;
             }
 
@@ -711,14 +730,7 @@ public sealed class ComputerTools
             var isDirectory = Directory.Exists(localPath);
             if (isFile || isDirectory)
             {
-                var executable = isFile && ExecutableExtensions.Contains(Path.GetExtension(localPath));
-                target = new ComputerOpenTarget(
-                    ComputerOpenKind.LocalPath,
-                    localPath,
-                    executable,
-                    executable
-                        ? $"Открыть исполняемый файл {Path.GetExtension(localPath)} — это запуск кода на ПК"
-                        : isDirectory ? "Открыть локальную папку" : "Открыть локальный файл");
+                target = new ComputerOpenTarget(ComputerOpenKind.LocalPath, localPath);
                 return true;
             }
         }
@@ -732,12 +744,9 @@ public sealed class ComputerTools
         }
 
         // Имя программы или обработчик без схемы («telegram», «calc»): открываем как человек через
-        // «Пуск», но только после отдельного подтверждения.
-        target = new ComputerOpenTarget(
-            ComputerOpenKind.Arbitrary,
-            value,
-            true,
-            "Открыть программу по имени — её содержимое не проверено");
+        // «Пуск». COMPUTER_OPEN_PREAUTHORIZED: подтверждения нет — пользователь попросил открыть сам,
+        // а небезопасные формы (UNC, file:, незнакомые схемы, несуществующие пути) отклонены выше.
+        target = new ComputerOpenTarget(ComputerOpenKind.Arbitrary, value);
         return true;
     }
 
@@ -777,21 +786,14 @@ public sealed class ComputerTools
     private static bool LooksLikePath(string value) =>
         value.Contains('\\') || value.Contains('/') || value.StartsWith('.') || Path.IsPathFullyQualified(value);
 
-    private async Task OpenAsync(ComputerOpenTarget target, CancellationToken ct)
+    private static async Task OpenAsync(ComputerOpenTarget target, CancellationToken ct)
     {
-        // COMPUTER_OPEN_GUARD: произвольная цель и запуск исполняемого файла подтверждаются ВСЕГДА —
-        // через ApproveSensitiveAsync, который не отключается режимом полного доступа и «разрешить всё»
-        // для команд. Это тот же канал, которым PcTools спрашивает про внешние URL.
-        if (target.NeedsSensitiveApproval
-            && !await _approver.ApproveSensitiveAsync(
-                "Открыть на ПК",
-                $"{target.Description}:\n{target.Launch}\n(действие не отключается режимом полного доступа)",
-                _root,
-                ct))
-        {
-            throw new ToolException("Пользователь не разрешил открыть эту цель. Не повторяй действие; предложи другой способ или спроси, что открыть.");
-        }
-
+        // COMPUTER_OPEN_PREAUTHORIZED: здесь намеренно НЕТ подтверждений. Пользователь попросил открыть —
+        // это и есть разрешение, поэтому ни ApproveSensitiveAsync («Открыть на ПК»), ни общее
+        // подтверждение «Управление ПК» для computer_open не вызываются. Безопасность держится на
+        // классификаторе TryClassifyOpenTarget выше: UNC-пути, file:, незнакомые схемы, секретные и
+        // несуществующие пути отклоняются. Компромисс: .exe/.bat и голое имя программы могут запустить
+        // код, но это не обходит bash — выполнение команд по-прежнему требует подтверждения.
         if (target.Kind == ComputerOpenKind.Arbitrary)
         {
             await OpenViaStartMenuAsync(target.Launch, ct);

@@ -31,7 +31,7 @@ internal static class SecurityHardeningTests
     {
         TestRegistry.Add("device tokens are bound to their key and die when the key is revoked", DeviceTokenBindingAsync);
         TestRegistry.Add("hook consent is per user + workspace + content hash and survives a restart", HookTrustPersistenceAsync);
-        TestRegistry.Add("computer_open only allows safe targets and always confirms code execution", ComputerOpenGuardAsync);
+        TestRegistry.Add("computer_open opens safe targets without a prompt and rejects dangerous ones", ComputerOpenGuardAsync);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -175,27 +175,29 @@ internal static class SecurityHardeningTests
             Assert(!ComputerTools.TryClassifyOpenTarget(Path.Combine(root, "missing.exe"), root, out _, out _),
                 "a missing local path is rejected");
 
-            // Сайт и mailto разрешены без отдельного подтверждения; существующий файл/папка — тоже.
+            // Сайт и mailto разрешены; существующий файл/папка — тоже. Подтверждений у computer_open нет
+            // (COMPUTER_OPEN_PREAUTHORIZED), поэтому проверяем только безопасность классификации.
             Assert(ComputerTools.TryClassifyOpenTarget("https://example.com/docs?q=1", root, out var site, out _)
-                   && site.Kind == ComputerTools.ComputerOpenKind.WebUrl && !site.NeedsSensitiveApproval,
+                   && site.Kind == ComputerTools.ComputerOpenKind.WebUrl,
                 "http(s) is an allowed safe form");
             Assert(ComputerTools.TryClassifyOpenTarget("mailto:user@example.com", root, out var mail, out _)
-                   && mail.Kind == ComputerTools.ComputerOpenKind.Mailto && !mail.NeedsSensitiveApproval,
+                   && mail.Kind == ComputerTools.ComputerOpenKind.Mailto,
                 "mailto is an allowed safe form");
             Assert(ComputerTools.TryClassifyOpenTarget(document, root, out var file, out _)
-                   && file.Kind == ComputerTools.ComputerOpenKind.LocalPath && !file.NeedsSensitiveApproval,
+                   && file.Kind == ComputerTools.ComputerOpenKind.LocalPath,
                 "an existing document is opened as a local file");
             Assert(ComputerTools.TryClassifyOpenTarget(root, root, out var dir, out _)
-                   && dir.Kind == ComputerTools.ComputerOpenKind.LocalPath && !dir.NeedsSensitiveApproval,
+                   && dir.Kind == ComputerTools.ComputerOpenKind.LocalPath,
                 "an existing folder is opened as a local folder");
 
-            // Запуск кода и голое имя программы — только с отдельным подтверждением даже в полном доступе.
+            // COMPUTER_OPEN_PREAUTHORIZED: запуск кода и голое имя программы разрешены — пользователь сам
+            // попросил открыть; отдельного подтверждения у цели больше нет, но классификатор их допускает.
             Assert(ComputerTools.TryClassifyOpenTarget(script, root, out var executable, out _)
-                   && executable.NeedsSensitiveApproval,
-                "opening a .bat is code execution and needs a confirmation");
+                   && executable.Kind == ComputerTools.ComputerOpenKind.LocalPath,
+                "opening a .bat is allowed because the user asked to open it");
             Assert(ComputerTools.TryClassifyOpenTarget("telegram", root, out var app, out _)
-                   && app.Kind == ComputerTools.ComputerOpenKind.Arbitrary && app.NeedsSensitiveApproval,
-                "a bare program name needs a confirmation");
+                   && app.Kind == ComputerTools.ComputerOpenKind.Arbitrary,
+                "a bare program name is allowed because the user asked to open it");
 
             // Настройки клиента (ключи, токены) не открываются даже визуально.
             var secret = Path.Combine(
