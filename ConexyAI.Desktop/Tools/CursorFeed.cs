@@ -9,6 +9,9 @@ namespace ConexyAI.Desktop.Tools;
 // а не статическому словарю процесса — демон и интерактивный сеанс не смешивают агентов.
 // CURSOR_TTL: в каждой строке теперь есть метка времени (epoch ms), а у ленты — политика «протухания»:
 // оверлей рисует только свежие курсоры, поэтому после задачи стрелки исчезают сами, а не висят вечно.
+// CURSOR_REAL: At — не только TTL. Оверлей считает активным агента с самой свежей меткой: его стрелка
+// рисуется в реальной позиции мыши (и системный белый курсор на время computer use скрывается).
+// Поэтому метку нельзя «округлять» или обновлять реже одного действия — иначе активным окажется не тот.
 /// <summary>Last known screen action of one agent on this PC.</summary>
 public sealed record AgentCursorEntry(
     string AgentId,
@@ -22,7 +25,11 @@ public sealed record AgentCursorEntry(
     bool? Changed,
     DateTime At);
 
-/// <summary>Одна разобранная строка cursors.txt — ровно то, что рисует оверлей, и когда это обновляли.</summary>
+/// <summary>
+/// Одна разобранная строка cursors.txt — ровно то, что рисует оверлей, и когда это обновляли.
+/// CURSOR_REAL: <see cref="At"/> определяет активного агента (максимум метки) — его стрелка и есть
+/// настоящий курсор на экране; остальные живые агенты рисуются фоном.
+/// </summary>
 public sealed record CursorLine(string Color, int X, int Y, string Role, bool Changed, DateTime? At);
 
 public static class CursorFeed
