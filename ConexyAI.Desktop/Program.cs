@@ -1360,20 +1360,29 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                     if (mode is "on" or "вкл" or "включить" or "show" or "показать")
                     {
                         ClientConfig.SaveBubbleEnabled(true);
+                        // BADGE_CACHE_RESET: включаем круг с чистым состоянием — перезапускаем процесс,
+                        // чтобы не подхватить approvals.pending/attention.pending из прошлой сессии.
+                        Bubble.Hide();
+                        ApprovalBadge.Reset();
+                        Attention.Clear();
                         Bubble.Show();
-                        Ui.Info("Круг на рабочем столе включён и останется включённым при следующих запусках.");
+                        Ui.Info("Круг на рабочем столе включён, бейдж-кеш сброшен; при следующих запусках он тоже включён.");
                     }
                     else if (mode is "off" or "выкл" or "выключить" or "hide" or "убрать")
                     {
                         ClientConfig.SaveBubbleEnabled(false);
                         Bubble.Hide();
-                        Ui.Info("Круг на рабочем столе выключен — он не появится и при следующем запуске. Вернуть: /bubble on.");
+                        ApprovalBadge.Reset();
+                        Attention.Clear();
+                        Ui.Info("Круг на рабочем столе выключен, бейдж-кеш сброшен — при следующем запуске его не будет. Вернуть: /bubble on.");
                     }
                     else if (mode is "status" or "статус" or "")
                     {
                         var enabled = ClientConfig.LoadBubbleEnabled();
                         if (enabled)
                         {
+                            ApprovalBadge.Reset();
+                            Attention.Clear();
                             Bubble.Show();
                             Ui.Info("Круг на рабочем столе: включён (по умолчанию). Он всегда поверх окон, его можно перетащить, а файлы бросать прямо на него. Журнал: " + Bubble.LogPath);
                         }

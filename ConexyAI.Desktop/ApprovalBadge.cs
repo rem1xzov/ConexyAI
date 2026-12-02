@@ -13,6 +13,17 @@ public static class ApprovalBadge
     public static string FilePath => Bubble.ApprovalFile;
 
     /// <summary>Подтверждение началось. Освободить результат — когда ответ получен или отменён.</summary>
+    /// <summary>FLOAT_BUBBLE: жёсткий сброс счётчика и файла — вызывается при включении/выключении кружка
+    /// и при старте клиента, чтобы старые подтверждения из прошлой сессии не держали восклицательный знак.
+    public static void Reset()
+    {
+        lock (Sync)
+        {
+            _count = 0;
+            Write(0);
+        }
+    }
+
     public static IDisposable Enter()
     {
         lock (Sync)
