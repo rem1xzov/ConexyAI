@@ -237,17 +237,18 @@ internal static class TurnAnswerTests
         Assert(!report.Contains(DeviceTurnDiff.BinaryPlaceholder, StringComparison.Ordinal),
             $"the report must not be reduced to a binary placeholder, got '{report}'");
 
-        var block = DeviceTurnDiff.BuildStoredBlock(new[]
+        var block = DeviceTurnDiff.BuildStoredSummary(new[]
         {
             new DeviceTurnDiff.FileDiff(document, "added", DeviceTurnDiff.BinaryPlaceholder),
         });
         Assert(block.Contains(document, StringComparison.Ordinal), $"the stored block names the file, got '{block}'");
         Assert(block.Contains("Word", StringComparison.Ordinal),
             $"a .docx must be reported as a Word document, got '{block}'");
-        Assert(!block.Contains("```diff\n" + DeviceTurnDiff.BinaryPlaceholder, StringComparison.Ordinal),
-            $"the bare 'Бинарный файл' line must be replaced, got '{block}'");
+        Assert(!block.Contains("```", StringComparison.Ordinal) &&
+               !block.Contains(DeviceTurnDiff.BinaryPlaceholder + "\n", StringComparison.Ordinal),
+            $"the bare 'Бинарный файл' patch body must be replaced by a short line, got '{block}'");
 
-        var plainBinary = DeviceTurnDiff.BuildStoredBlock(new[]
+        var plainBinary = DeviceTurnDiff.BuildStoredSummary(new[]
         {
             new DeviceTurnDiff.FileDiff("setup.exe", "modified", DeviceTurnDiff.BinaryPlaceholder),
         });

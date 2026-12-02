@@ -7,25 +7,41 @@ using Microsoft.AspNetCore.SignalR;
 namespace ConexyAI.Service.Device;
 
 // WEB_DEVICE: добавлено 2026-10-18 — итоговый diff хода, выполненного на ПК по запросу из веба.
-// Сервер молча (не как инструмент модели) вызывает на устройстве turn_diff, рассылает результат
-// событием OnDeviceDiff и возвращает блок для сохранённого ответа, чтобы diff был виден после перезагрузки.
+// PRESENTATION_SPLIT: полный diff — это ЖИВОЕ событие (OnDeviceDiff → сворачиваемая карточка в ленте),
+// а не часть ответа. Сервер молча (не как инструмент модели) вызывает на устройстве turn_diff, рассылает
+// результат событием и возвращает для сохранённого ответа только КОРОТКУЮ человеческую сводку. Ответ
+// модели при этом не обрезается и не заменяется: сводка лишь ДОПИСЫВАЕТСЯ к нему. После перезагрузки в
+// истории остаётся эта короткая сводка (карточка event-based и в историю не пишется); полного патча в
+// сохранённом ответе нет намеренно — раньше он занимал до 100 000 символов и прятал текст модели.
 public static class DeviceTurnDiff
 {
     /// <summary>Служебный инструмент устройства; модели не предлагается.</summary>
     public const string Tool = "turn_diff";
 
+    /// <summary>
+    /// SHORT_DIFF_SUMMARY: заголовок системной сводки — единственное, что попадает в сохранённый ответ.
+    /// Тела diff'ов в ответ не пишутся никогда: их показывает живая карточка по событию OnDeviceDiff.
+    /// </summary>
     public const string Heading = "**Изменения на ПК:**";
+
     /// <summary>DESKTOP_TASK_CHANGES: подпись, которой десктоп помечает бинарный файл вместо diff'а.</summary>
     public const string BinaryPlaceholder = "Бинарный файл";
-    private const int MaxStoredChars = 100_000;
+
+    /// <summary>SHORT_DIFF_SUMMARY: сколько файлов перечисляем в короткой сводке; остальные — «… и ещё N.».</summary>
+    public const int MaxSummaryFiles = 10;
+
+    /// <summary>Путь в сводке — одна строка ограниченной длины, чтобы системный блок не разрастался.</summary>
+    private const int MaxPathChars = 160;
+
     private const int MaxFiles = 500;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
 
     public sealed record FileDiff(string Path, string Status, string Diff);
 
     /// <summary>
-    /// Для хода в десктопном режиме из веба (RemoteApprovals) с подключённым ПК: рассылает OnDeviceDiff и
-    /// возвращает markdown-блок для сохранённого ответа (пусто, если изменений нет или diff недоступен).
+    /// Для хода в десктопном режиме из веба (RemoteApprovals) с подключённым ПК: рассылает OnDeviceDiff
+    /// (полный diff для живой карточки) и возвращает КОРОТКУЮ сводку для сохранённого ответа — пустую
+    /// строку, если изменений нет или diff недоступен.
     /// </summary>
     public static async Task<string> CollectAsync(
         IServiceProvider services, IHubContext<ConexyHub> hub, ConexyJob job, ILogger logger, CancellationToken ct)
@@ -53,7 +69,7 @@ public static class DeviceTurnDiff
                 files = files.Select(f => new { path = f.Path, status = f.Status, diff = f.Diff }),
                 truncated,
             }, ct);
-            return BuildStoredBlock(files);
+            return BuildStoredSummary(files);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -101,50 +117,82 @@ public static class DeviceTurnDiff
             e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
     }
 
-    public static string BuildStoredBlock(IReadOnlyList<FileDiff> files)
+    /// <summary>
+    /// SHORT_DIFF_SUMMARY: короткая системная сводка для сохранённого ответа — заголовок, количество
+    /// файлов и до <see cref="MaxSummaryFiles"/> строк «путь — статус» (для бинарников — понятное
+    /// пояснение вместо diff'а). Никаких тел diff'ов и код-фенсов: полный патч остаётся только в живом
+    /// событии. Пустой список — пустая строка, то есть к ответу ничего не дописывается.
+    /// </summary>
+    public static string BuildStoredSummary(IReadOnlyList<FileDiff> files)
     {
         if (files.Count == 0)
             return string.Empty;
 
-        var diff = new StringBuilder();
-        foreach (var file in files)
+        var summary = new StringBuilder();
+        // Отделяем системную сводку от текста модели пустой строкой — в markdown это самостоятельный блок.
+        summary.Append("\n\n").Append(Heading).Append(' ').Append(FileCount(files.Count)).Append('.');
+        foreach (var file in files.Take(MaxSummaryFiles))
         {
-            var text = FileEntry(file);
-            if (diff.Length + text.Length + 1 > MaxStoredChars)
-            {
-                diff.Append("# ... diff обрезан\n");
-                break;
-            }
-            diff.Append(text).Append('\n');
-        }
+            summary.Append('\n')
+                .Append("- `").Append(ShortPath(file.Path)).Append("` — ")
+                .Append(StatusWord(file.Status));
+            if (!IsBinary(file))
+                continue;
 
-        // Тройные бэктики внутри diff закрыли бы блок раньше времени — берём ограждение длиннее любого в тексте.
-        var fence = "```";
-        while (diff.ToString().Contains(fence, StringComparison.Ordinal))
-            fence += "`";
-        return $"\n\n{Heading}\n\n{fence}diff\n{diff}{fence}";
+            var kind = DocumentKind(file.Path);
+            summary.Append(kind is null
+                ? ", бинарный файл (текстовый diff недоступен)"
+                : $", документ {kind} (бинарный формат, текстовый diff недоступен)");
+        }
+        if (files.Count > MaxSummaryFiles)
+            summary.Append('\n').Append("… и ещё ").Append(files.Count - MaxSummaryFiles).Append('.');
+
+        return summary.ToString();
+    }
+
+    /// <summary>DESKTOP_TASK_CHANGES: десктоп помечает бинарник плейсхолдером вместо diff'а.</summary>
+    private static bool IsBinary(FileDiff file) =>
+        !string.IsNullOrEmpty(file.Diff)
+        && string.Equals(file.Diff.Trim(), BinaryPlaceholder, StringComparison.Ordinal);
+
+    private static string StatusWord(string status) => status switch
+    {
+        "added" => "добавлен",
+        "deleted" => "удалён",
+        _ => "изменён",
+    };
+
+    private static string FileCount(int count)
+    {
+        var mod100 = count % 100;
+        var mod10 = count % 10;
+        var word = mod10 == 1 && mod100 != 11
+            ? "файл"
+            : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)
+                ? "файла"
+                : "файлов";
+        return $"{count} {word}";
     }
 
     /// <summary>
-    /// BINARY_DOCUMENT_REPORT: у .docx/.xlsx/.pptx/.pdf нет текстового diff'а, и строка «Бинарный файл»
-    /// в сохранённом ответе не сообщает пользователю ничего (живой случай: резюме .docx — в итоге
-    /// только «Бинарный файл»). Для документа пишем понятную строку: какой файл изменён и в каком он
-    /// формате; для прочих бинарников — что diff недоступен.
+    /// Путь в сводке — одна строка без markdown-разметки: переводы строк и бэктики из имени файла не
+    /// должны ломать список, а очень длинный путь не должен раздувать системный блок.
     /// </summary>
-    private static string FileEntry(FileDiff file)
+    private static string ShortPath(string path)
     {
-        if (string.IsNullOrEmpty(file.Diff))
-            return $"# {file.Status}: {file.Path}";
-
-        if (!string.Equals(file.Diff.Trim(), BinaryPlaceholder, StringComparison.Ordinal))
-            return file.Diff.TrimEnd('\n');
-
-        var kind = DocumentKind(file.Path);
-        return kind is null
-            ? $"# {file.Status}: {file.Path} — бинарный файл, текстовый diff недоступен."
-            : $"# {file.Status}: {file.Path} — документ {kind} (бинарный формат, текстовый diff недоступен).";
+        var flat = path.Trim()
+            .Replace('\r', ' ')
+            .Replace('\n', ' ')
+            .Replace('\t', ' ')
+            .Replace('`', '\'');
+        return flat.Length > MaxPathChars ? flat[..MaxPathChars] + "…" : flat;
     }
 
+    /// <summary>
+    /// BINARY_DOCUMENT_REPORT: у .docx/.xlsx/.pptx/.pdf нет текстового diff'а, и одна строка статуса
+    /// не сообщала бы пользователю, что именно за файл изменён. Для документа пишем понятное пояснение
+    /// (какой файл и в каком формате), для прочих бинарников — что diff недоступен.
+    /// </summary>
     private static string? DocumentKind(string path) =>
         Path.GetExtension(path).ToLowerInvariant() switch
         {

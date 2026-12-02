@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChatMessage, DeviceQuestion } from '../types/chat';
 import type { DeviceDiffFile, DeviceDiffPayload } from '../types/signalr';
-import { DEVICE_DIFF_HEADING, diffStats } from '../utils/deviceTarget';
+import { diffStats } from '../utils/deviceTarget';
 import { HighlightedCode } from './markdown/HighlightedCode';
 import { ChevronDownIcon, CheckIcon, CloseIcon, CopyIcon, SendIcon } from './Icons';
 
@@ -47,15 +47,18 @@ export function DeviceTurnExtras({ message }: { message: ChatMessage }) {
   const actions = useContext(DeviceTurnContext);
   if (message.role !== 'assistant') return null;
   const streaming = message.status === 'streaming';
-  // После перезагрузки сервер хранит diff прямо в тексте ответа — живой блок его не дублирует.
-  const diffPersisted = message.content.includes(DEVICE_DIFF_HEADING);
+  // DEVICE_DIFF_LIVE_ONLY: full patches are no longer written into the stored answer — the backend
+  // appends only a short system summary (heading + file paths, no diff bodies). The live card is the
+  // only place the patches exist, so it must render whenever the event delivered files; a text marker
+  // in the answer must never suppress it. After a reload `deviceDiff` is gone (event-based) and the
+  // short summary in the answer remains.
 
   return (
     <>
       {streaming && message.waitingDevice && message.taskId && actions && (
         <WaitingDeviceCard taskId={message.taskId} actions={actions} />
       )}
-      {message.deviceDiff && message.deviceDiff.files.length > 0 && !diffPersisted && (
+      {message.deviceDiff && message.deviceDiff.files.length > 0 && (
         <DeviceDiffBlock diff={message.deviceDiff} />
       )}
     </>

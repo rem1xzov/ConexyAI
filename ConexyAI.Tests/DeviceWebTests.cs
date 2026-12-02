@@ -17,7 +17,9 @@ internal static class DeviceWebTests
         TestRegistry.Add("web device: ToolProject and ToolRemote precede ExecuteTool", RoutingAsync);
         TestRegistry.Add("web device: queued task keeps its reservation and is dispatched on connect", QueueDispatchAsync);
         TestRegistry.Add("web device: queued task can be moved to the sandbox only by its owner", QueueSandboxAsync);
-        TestRegistry.Add("web device: turn diff is parsed and stored as a diff block", TurnDiffAsync);
+        TestRegistry.Add("web device: turn diff is parsed and stored as a short summary, not a patch", TurnDiffAsync);
+        TestRegistry.Add("web device: the turn diff summary is capped and keeps binaries readable", TurnDiffSummaryCapAsync);
+        TestRegistry.Add("web device: the stored answer is model text plus a short summary; the full diff stays live", TurnDiffLiveOnlyAsync);
         TestRegistry.Add("web device: local MCP tools of the device are registered and sanitized", DeviceToolsAsync);
         TestRegistry.Add("web device: the window outranks the daemon and a dropped connection falls back", FallbackAsync);
         TestRegistry.Add("web device: a tool call waits for re-registration instead of polling", ReconnectWaitAsync);
@@ -197,6 +199,9 @@ internal static class DeviceWebTests
         Assert(!await queue.MoveToSandboxAsync(user, task), "not queued anymore");
     }
 
+    // SHORT_DIFF_SUMMARY: в сохранённый ответ попадает короткая сводка (заголовок + пути), а НЕ полный
+    // diff. Это и был продовый баг: системный блок до 100 000 символов уезжал после ответа модели и
+    // прятал её собственный diff.
     private static Task TurnDiffAsync()
     {
         var (files, truncated) = DeviceTurnDiff.Parse(
@@ -204,10 +209,103 @@ internal static class DeviceWebTests
         Assert(files.Count == 2 && truncated, "files without a path are dropped");
         Assert(files[1].Status == "modified", "unknown status normalized");
 
-        var block = DeviceTurnDiff.BuildStoredBlock(files);
-        Assert(block.Contains(DeviceTurnDiff.Heading) && block.Contains("```diff\n+hi\n-x\n```"), block);
-        Assert(DeviceTurnDiff.BuildStoredBlock([]) == string.Empty, "no files — nothing appended");
+        var summary = DeviceTurnDiff.BuildStoredSummary(files);
+        Assert(summary.Contains(DeviceTurnDiff.Heading, StringComparison.Ordinal),
+            $"the short summary keeps the system heading, got '{summary}'");
+        Assert(summary.Contains("a.txt", StringComparison.Ordinal) && summary.Contains("`b`", StringComparison.Ordinal),
+            $"every changed path is named, got '{summary}'");
+        Assert(summary.Contains("добавлен", StringComparison.Ordinal) &&
+               summary.Contains("изменён", StringComparison.Ordinal),
+            $"statuses are human-readable, got '{summary}'");
+        Assert(!summary.Contains("+hi", StringComparison.Ordinal) &&
+               !summary.Contains("-x", StringComparison.Ordinal),
+            $"no diff bodies in the stored answer, got '{summary}'");
+        Assert(!summary.Contains("```", StringComparison.Ordinal),
+            $"no code fences: the patch is live-only, got '{summary}'");
+
+        Assert(DeviceTurnDiff.BuildStoredSummary([]) == string.Empty, "no files — nothing appended");
         return Task.CompletedTask;
+    }
+
+    private static Task TurnDiffSummaryCapAsync()
+    {
+        var many = DeviceTurnDiff.BuildStoredSummary(Enumerable.Range(0, 25)
+            .Select(i => new DeviceTurnDiff.FileDiff($"src/f{i:00}.cs", "modified", "@@ -1 +1 @@\n-old\n+new\n"))
+            .ToList());
+        Assert(many.Contains($"src/f{DeviceTurnDiff.MaxSummaryFiles - 1:00}.cs", StringComparison.Ordinal),
+            "the last file inside the cap is listed");
+        Assert(!many.Contains($"src/f{DeviceTurnDiff.MaxSummaryFiles:00}.cs", StringComparison.Ordinal),
+            "files beyond the cap are not listed");
+        Assert(many.Contains($"… и ещё {25 - DeviceTurnDiff.MaxSummaryFiles}.", StringComparison.Ordinal),
+            $"the remainder is summarised by count, got '{many}'");
+        Assert(!many.Contains("```", StringComparison.Ordinal) && !many.Contains("\n-old", StringComparison.Ordinal),
+            $"the cap never degrades into a patch, got '{many}'");
+
+        // Один файл — «1 файл», несколько — «N файлов»: сводка читается как человеческая строка.
+        var one = DeviceTurnDiff.BuildStoredSummary([new DeviceTurnDiff.FileDiff("a.cs", "modified", "+x")]);
+        Assert(one.Contains("1 файл.", StringComparison.Ordinal), $"singular count, got '{one}'");
+
+        var binary = DeviceTurnDiff.BuildStoredSummary([
+            new DeviceTurnDiff.FileDiff("resume_Kravtsov.docx", "added", DeviceTurnDiff.BinaryPlaceholder),
+            new DeviceTurnDiff.FileDiff("setup.exe", "modified", DeviceTurnDiff.BinaryPlaceholder),
+        ]);
+        Assert(binary.Contains("resume_Kravtsov.docx", StringComparison.Ordinal) &&
+               binary.Contains("документ Word", StringComparison.Ordinal),
+            $".docx stays a readable Word document line, got '{binary}'");
+        Assert(binary.Contains("setup.exe", StringComparison.Ordinal) &&
+               binary.Contains("бинарный файл", StringComparison.Ordinal),
+            $"a non-document binary keeps a readable explanation, got '{binary}'");
+        Assert(!binary.Contains(DeviceTurnDiff.BinaryPlaceholder + "\n", StringComparison.Ordinal),
+            $"the bare 'Бинарный файл' placeholder is not dumped as a body, got '{binary}'");
+        return Task.CompletedTask;
+    }
+
+    // PRESENTATION_SPLIT: сохранённый ответ = текст модели БАЙТ-В-БАЙТ + короткая сводка. Полный diff
+    // (с телами патчей) уходит только событием OnDeviceDiff — из него рисуется живая карточка.
+    private static async Task TurnDiffLiveOnlyAsync()
+    {
+        var hub = new RecordingHubContext();
+        var bridge = new DeviceToolBridge(hub, NullLogger<DeviceToolBridge>.Instance);
+        var user = Guid.NewGuid();
+        bridge.Register(user, "c1", "pc");
+        using var services = new ServiceCollection()
+            .AddSingleton<IDeviceToolBridge>(bridge)
+            .BuildServiceProvider();
+        var job = Job(user, Guid.NewGuid(), Guid.NewGuid());
+
+        // Ответ модели, в котором УЖЕ есть свой markdown-diff: он не должен быть обрезан или переписан.
+        const string modelAnswer =
+            "Готово. Вот патч, который я применил:\n\n```diff\n--- a/src/other.ts\n+++ b/src/other.ts\n@@ -1 +1 @@\n-model old\n+model new\n```\n\nКонец.";
+        const string patch = "@@ -1 +1 @@\n-device old\n+device new\n";
+        const string devicePayload = "{\"files\":[{\"path\":\"src/app.ts\",\"status\":\"modified\",\"diff\":\"@@ -1 +1 @@\\n-device old\\n+device new\\n\"}],\"truncated\":false}";
+
+        var collect = DeviceTurnDiff.CollectAsync(services, hub, job, NullLogger.Instance, CancellationToken.None);
+        var callId = await WaitForToolCallAsync(hub, "the device is asked for turn_diff");
+        var call = hub.Sent.Single(s => s.Method == HubEvents.ExecuteTool);
+        Assert((string)call.Args[2]! == DeviceTurnDiff.Tool, $"the service tool is turn_diff, got '{call.Args[2]}'");
+        Assert(bridge.Complete("c1", callId, devicePayload, false), "the device returns its diff");
+
+        var summary = await collect;
+        var stored = modelAnswer + summary; // ровно то, что воркер сохранит: result += CollectAsync(...)
+
+        Assert(stored.StartsWith(modelAnswer, StringComparison.Ordinal),
+            "the model's own text (including its code block) survives byte-for-byte");
+        Assert(stored.Contains("+model new", StringComparison.Ordinal),
+            "the model's own diff body is still there, it belongs to the model");
+        Assert(summary.Contains(DeviceTurnDiff.Heading, StringComparison.Ordinal) &&
+               summary.Contains("src/app.ts", StringComparison.Ordinal),
+            $"the stored answer gets the short summary, got '{summary}'");
+        Assert(!stored.Contains(patch, StringComparison.Ordinal),
+            "the system never appends the full patch to the model's answer");
+        Assert(!summary.Contains("```", StringComparison.Ordinal), "the summary is not a fenced diff");
+
+        // Живая карточка работает: событие всё ещё несёт полный diff каждого файла.
+        var diffEvent = hub.Sent.Single(s => s.Method == HubEvents.OnDeviceDiff);
+        var payload = System.Text.Json.JsonSerializer.SerializeToElement(diffEvent.Args[0]);
+        var eventFiles = payload.GetProperty("files");
+        Assert(eventFiles.GetArrayLength() == 1, "OnDeviceDiff still carries every changed file");
+        Assert(eventFiles[0].GetProperty("path").GetString() == "src/app.ts", "the event names the path");
+        Assert(eventFiles[0].GetProperty("diff").GetString() == patch, "the event carries the full patch for the live card");
     }
 
     // DESKTOP_PRESENCE: обрыв между вызовами инструментов не должен ронять задачу. Вызов ждёт присутствия ПК

@@ -415,6 +415,9 @@ public class ConexyBackgroundWorker : BackgroundService
                     result = await runner.RunLoopAsync(job, context, taskToken);
 
                     // WEB_DEVICE: добавлено 2026-10-18 — итоговый diff с ПК: в веб (OnDeviceDiff до OnCompleted) и в историю.
+                    // PRESENTATION_SPLIT: в сохранённый ответ попадает только КОРОТКАЯ сводка (заголовок +
+                    // список путей), полный патч остаётся в живом событии OnDeviceDiff. Текст модели не
+                    // переписывается: сводка просто дописывается в конец (result — ответ раннера как есть).
                     result += await Device.DeviceTurnDiff.CollectAsync(scope.ServiceProvider, _hubContext, job, _logger, taskToken);
 
                     // GOAL: итог раунда запоминается для следующего раунда; на лимите цель блокируется.
@@ -533,7 +536,9 @@ public class ConexyBackgroundWorker : BackgroundService
                 _logger.LogError(ex, "Failed to execute task {TaskId}", job.TaskId);
                 var safeError = UserFacingError.From(ex);
 
-                // WEB_DEVICE: и при ошибке веб должен увидеть, что уже изменено на ПК.
+                // WEB_DEVICE: и при ошибке веб должен увидеть, что уже изменено на ПК. В историю упавшего
+                // хода тоже дописывается только короткая сводка (полный diff — в событии), а частичный
+                // текст модели не обрезается.
                 if (isAgent)
                     failedDeviceDiff = await Device.DeviceTurnDiff.CollectAsync(scope.ServiceProvider, _hubContext, job, _logger, CancellationToken.None);
 

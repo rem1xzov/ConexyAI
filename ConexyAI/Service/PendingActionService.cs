@@ -41,6 +41,8 @@ public interface IPendingActionService
     /// <c>false</c> (rejected); throws <see cref="CommandConfirmationException"/> when the gate
     /// itself could not be established (the caller must then NOT execute the command), and
     /// <see cref="OperationCanceledException"/> on cancellation/timeout.
+    /// When the task is already auto-approved ("allow all for this session") and the request is not
+    /// sensitive, returns <c>true</c> at once — no row is persisted and no card is broadcast.
     /// </summary>
     Task<bool> WaitForDecisionAsync(
         Guid actionId,
@@ -140,6 +142,15 @@ public class PendingActionService : IPendingActionService
         string? description,
         TimeSpan? timeout)
     {
+        // AUTO_APPROVAL: «разрешить всё» уже включено — пользователь ответил за все обычные действия
+        // этого хода, поэтому ждать нечего. Возвращаемся ДО записи в БД и до OnPendingActionCreated:
+        // карточки и «ожидающей» строки, которую некому нажать, при авто-подтверждении быть не должно.
+        // Это ещё и защита от гонки: вызывающий проверяет флаг заранее, но между его проверкой и этим
+        // вызовом «разрешить всё» могли включить. Чувствительные запросы (хуки проекта, действия на
+        // ПК — у них isDangerous = true) авто-подтверждением не покрываются и по-прежнему спрашивают.
+        if (!isDangerous && IsTaskAutoApproved(taskId))
+            return true;
+
         using var scope = _scopeFactory.CreateScope();
         var repository = scope.ServiceProvider.GetRequiredService<IPendingActionRepository>();
 

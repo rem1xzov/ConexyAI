@@ -188,6 +188,18 @@ export function ChatFeed({
     return () => observer.disconnect();
   }, [jumpToBottom]);
 
+  // DEVICE_APPROVAL_RESERVE: App добавляет ленте нижний отступ, пока над композером видна карточка
+  // подтверждения, и сигналит об этом событием. Если пользователь смотрел хвост, догоняем низ в
+  // том же кадре: иначе последнее сообщение осталось бы под карточкой до следующего роста ленты.
+  // Прокрученную вверх историю не трогаем — отступ всего лишь даёт возможность доскроллить.
+  useEffect(() => {
+    const onReserveChange = () => {
+      if (pinnedRef.current) jumpToBottom();
+    };
+    window.addEventListener('dsh:approval-reserve', onReserveChange);
+    return () => window.removeEventListener('dsh:approval-reserve', onReserveChange);
+  }, [jumpToBottom]);
+
   if ((loading || loadFailed) && (!session || session.messages.length === 0)) {
     return (
       <div className="feed feed--empty">

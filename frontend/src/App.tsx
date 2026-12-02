@@ -407,6 +407,7 @@ export default function App() {
   // COMMAND_CONFIRM: добавлено 2026-09-20
   // The command awaiting a decision, and the task (if any) whose commands run without asking.
   const [pendingAction, setPendingAction] = useState<PendingActionPayload | null>(null);
+  const [allowAllTaskId, setAllowAllTaskId] = useState<string | null>(null);
   // DEVICE_APPROVAL: подтверждение команды на ПК приходит только событием OnPendingActionCreated
   // (ToolAction не эмитится), поэтому в ленте нет карточки и подтвердить нечего. Показываем карточку
   // поверх композера, если в текущих сообщениях для этого action id нет встроенной карточки.
@@ -417,6 +418,15 @@ export default function App() {
         ),
       )
     : false;
+  // AUTO_APPROVAL_GUARD: автоподтверждение включено для конкретной задачи — ожидающих решений по ней
+  // больше нет. Если сервер всё же прислал такое действие (старый бэкенд или гонка с перерисовкой
+  // состояния), карточку не показываем вовсе: пользователь ждёт выполнения команды, а не решения.
+  // Бэкенд чинится отдельно (не эмитить событие), это — защита в UI на случай рассинхрона.
+  const pendingActionAutoApproved = Boolean(
+    pendingAction?.taskId &&
+      allowAllTaskId &&
+      pendingAction.taskId.toLowerCase() === allowAllTaskId.toLowerCase(),
+  );
   const devicePendingEvent: ToolActionEvent | null = pendingAction
     ? {
         toolName: 'bash',
@@ -430,7 +440,7 @@ export default function App() {
       }
     : null;
   // DEVICE_APPROVAL: та же карточка (и только она), что рендерится слоем над композером ниже.
-  const deviceConfirmVisible = Boolean(devicePendingEvent) && !pendingActionInFeed;
+  const deviceConfirmVisible = Boolean(devicePendingEvent) && !pendingActionInFeed && !pendingActionAutoApproved;
   const deviceConfirmRef = useRef<HTMLDivElement | null>(null);
 
   // COMPOSER_GEOMETRY: единственный источник геометрии композерного блока для transient-слоёв
@@ -536,30 +546,97 @@ export default function App() {
     };
   }, []);
 
-  // DEVICE_APPROVAL: высота видимой карточки публикуется в CSS, чтобы кнопка «вниз» вставала НАД
-  // карточкой, а не пересекалась с ней (на телефоне карточка и кнопка всегда попадают в одну полосу).
+  // DEVICE_APPROVAL: координаты видимой карточки публикуются в CSS двумя токенами:
+  //  `--transient-stack-h` — карточка + зазор, чтобы кнопка «вниз» вставала НАД карточкой;
+  //  `--approval-reserve` — добавка к нижнему отступу ленты (`.chat-feed-wrap .feed`), чтобы
+  //  последнее сообщение можно было прокрутить выше карточки, а не оставить под ней.
+  //  Резерв считается по РЕАЛЬНЫМ прямоугольникам (низ скроллящейся ленты − верх видимого слоя
+  //  карточки), поэтому сам подстраивается под вложения/развёрнутый композер, IDE-раскладку и
+  //  телефон. Базовый отступ (84/88px под кнопку «вниз») остаётся в CSS: сюда попадает только его
+  //  превышение. Карточки нет — резерв снимается в 0, постоянной дыры под лентой не остаётся.
   useEffect(() => {
     const root = document.documentElement;
     const layer = deviceConfirmRef.current;
-    if (!deviceConfirmVisible || !layer) {
+    let frame = 0;
+    const clear = () => {
       root.style.removeProperty('--transient-stack-h');
+      root.style.removeProperty('--approval-reserve');
+      // Лента могла стоять у хвоста: без резерва низ снова «обычный» — догоняем его.
+      window.dispatchEvent(new Event('dsh:approval-reserve'));
+    };
+    if (!deviceConfirmVisible || !layer) {
+      clear();
       return;
     }
     const apply = () => {
+      frame = 0;
+      if (!layer.isConnected) return;
       const gap = Number.parseFloat(getComputedStyle(root).getPropertyValue('--composer-gap')) || 16;
-      const height = Math.round(layer.getBoundingClientRect().height);
+      const layerRect = layer.getBoundingClientRect();
+      const height = Math.round(layerRect.height);
       root.style.setProperty('--transient-stack-h', `${height > 0 ? height + gap : 0}px`);
+      const feed = document.querySelector<HTMLElement>('.chat-feed-wrap .feed');
+      if (!feed) {
+        // Стартовый экран: ленты нет — резервировать нечего, карточка висит над центрированным
+        // композером и ничего не перекрывает.
+        root.style.removeProperty('--approval-reserve');
+        return;
+      }
+      const feedStyles = getComputedStyle(feed);
+      const basePad = Number.parseFloat(feedStyles.getPropertyValue('--feed-pad-base')) || 84;
+      const breathing = Number.parseFloat(feedStyles.getPropertyValue('--approval-reserve-gap')) || 12;
+      // Столько нижнего отступа нужно, чтобы на дне прокрутки последнее сообщение оказалось выше
+      // карточки. Вычитаем базу: в CSS стоит calc(база + резерв).
+      const needed = Math.round(feed.getBoundingClientRect().bottom - layerRect.top) + breathing;
+      root.style.setProperty('--approval-reserve', `${Math.max(0, needed - basePad)}px`);
+      // Лента узнаёт, что свободного места внизу стало больше: если пользователь смотрел хвост,
+      // она догоняет низ в том же кадре — последнее сообщение не остаётся под карточкой.
+      window.dispatchEvent(new Event('dsh:approval-reserve'));
+    };
+    const schedule = () => {
+      if (frame === 0) frame = window.requestAnimationFrame(apply);
     };
     apply();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(apply);
-    observer?.observe(layer);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
+    if (observer) {
+      observer.observe(layer);
+      // Всё, что двигает композер/ленту (вложения, баннеры, IDE-панель, клавиатура) — перезамер.
+      for (const selector of [
+        '.chat-stage',
+        '.chat-stage__feed',
+        '.chat-stage__composer',
+        '.inputbar-wrap',
+        '.inputbar',
+        '.chat-feed-wrap',
+      ]) {
+        const el = document.querySelector<HTMLElement>(selector);
+        if (el) observer.observe(el);
+      }
+    }
+    window.addEventListener('resize', schedule);
+    window.visualViewport?.addEventListener('resize', schedule);
+    window.visualViewport?.addEventListener('scroll', schedule);
+    window.addEventListener('dsh:composer-geometry', schedule);
+    document.addEventListener('transitionend', schedule, true);
     return () => {
       observer?.disconnect();
-      root.style.removeProperty('--transient-stack-h');
+      window.removeEventListener('resize', schedule);
+      window.visualViewport?.removeEventListener('resize', schedule);
+      window.visualViewport?.removeEventListener('scroll', schedule);
+      window.removeEventListener('dsh:composer-geometry', schedule);
+      document.removeEventListener('transitionend', schedule, true);
+      if (frame) window.cancelAnimationFrame(frame);
+      clear();
     };
   }, [deviceConfirmVisible]);
 
-  const [allowAllTaskId, setAllowAllTaskId] = useState<string | null>(null);
+  // AUTO_APPROVAL_GUARD: состояние могло быть записано до того, как автоподтверждение стало активным
+  // (гонка с перерисовкой). Карточка уже скрыта, но держать это состояние нельзя: при выключении
+  // авторежима оно всплыло бы устаревшим окном.
+  useEffect(() => {
+    if (pendingActionAutoApproved) setPendingAction(null);
+  }, [pendingActionAutoApproved]);
+
   // SUBSCRIPTION_TIERS: добавлено 2026-09-17
   const [usage, setUsage] = useState<SubscriptionUsage | null>(null);
   const [limitExceeded, setLimitExceeded] = useState<LimitExceededInfo | null>(null);
@@ -1092,6 +1169,8 @@ export default function App() {
     sessionIncognito: boolean;
     sessionTaskId: string | undefined;
     pendingAction: PendingActionPayload | null;
+    // AUTO_APPROVAL_GUARD: задача, для которой включено автоподтверждение (событие должно её видеть).
+    allowAllTaskId: string | null;
     showToast: (message: string) => void;
     refreshUsage: () => Promise<void>;
     t: typeof t;
@@ -1111,6 +1190,7 @@ export default function App() {
     sessionIncognito: activeSession?.incognito ?? false,
     sessionTaskId: activeSession?.taskId,
     pendingAction,
+    allowAllTaskId,
     showToast,
     refreshUsage,
     t,
@@ -1710,6 +1790,14 @@ export default function App() {
     },
     // DANGEROUS_CMD_CONFIRM: добавлено 2026-09-17
     onPendingActionCreated: (payload, scopeId) => {
+      // AUTO_APPROVAL_GUARD: для задачи с включённым автоподтверждением ожидающих решений нет.
+      // Раньше при гонке (событие пришло в тот же тик, что и перерисовка после включения режима)
+      // карточка появлялась, хотя команда и так выполняется без спроса. Теперь такое событие
+      // просто игнорируется — ни карточки, ни статуса «Ожидает подтверждения».
+      const autoApproveTask = liveRef.current.allowAllTaskId;
+      if (autoApproveTask && payload.taskId && payload.taskId.toLowerCase() === autoApproveTask.toLowerCase()) {
+        return;
+      }
       // DEVICE_APPROVAL: даже если ход не найден в реестре (например, после перезагрузки страницы),
       // карточку показываем: иначе подтверждение с ПК нечем нажать и задача висит до таймаута.
       setPendingAction(payload);

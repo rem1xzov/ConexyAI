@@ -86,6 +86,14 @@
   /* Высота видимой карточки подтверждения + зазор (0, когда карточки нет): кнопка «вниз» встаёт
      НАД карточкой, а не под ней. Публикует App по ResizeObserver слоя карточки. */
   --transient-stack-h: 0px;
+  /* DEVICE_APPROVAL_RESERVE: нижний отступ скроллящейся ленты складывается из базового (место под
+     кнопку «вниз», 88px на телефоне) и резерва под карточку подтверждения. App публикует резерв по
+     измеренным прямоугольникам, пока карточка видна, и снимает в 0, когда она исчезает: последнее
+     сообщение можно прокрутить ВЫШЕ карточки, а постоянной пустой полосы под лентой не остаётся.
+     `--approval-reserve-gap` — «воздух» между низом последнего сообщения и верхом карточки. */
+  --feed-pad-base: 84px;
+  --approval-reserve: 0px;
+  --approval-reserve-gap: 12px;
   --transient-bottom: calc(
     var(--composer-total-h) + var(--kb-inset, 0px) + var(--composer-gap)
   );
@@ -14664,12 +14672,16 @@ html:not([data-theme="light"]) .inputbar:focus-within .send-btn:not(:disabled) {
 }
 
 /* Кнопка «вниз» не висит на последнем абзаце: лента оставляет место под неё. Геометрия самой
-   кнопки живёт в одном месте — в базовом правиле .scroll-to-bottom. */
+   кнопки живёт в одном месте — в базовом правиле .scroll-to-bottom.
+   DEVICE_APPROVAL_RESERVE: пока над композером висит карточка подтверждения, к базовому отступу
+   добавляется `--approval-reserve` (его публикует App по реальным прямоугольникам ленты и
+   карточки), поэтому последнее сообщение прокручивается выше карточки, а не перекрывается ею.
+   Резерв равен 0, когда карточки нет, — базовый отступ остаётся прежним. */
 .chat-feed-wrap .feed {
-  padding-bottom: 84px;
+  padding-bottom: calc(var(--feed-pad-base) + var(--approval-reserve, 0px));
 }
 @media (max-width: 820px) {
-  .chat-feed-wrap .feed { padding-bottom: 88px; }
+  :root { --feed-pad-base: 88px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

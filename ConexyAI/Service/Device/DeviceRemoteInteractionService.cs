@@ -30,6 +30,11 @@ public interface IDeviceRemoteInteractionService
 public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionService
 {
     public static readonly TimeSpan QuestionTimeout = TimeSpan.FromMinutes(30);
+    // AUTO_APPROVAL: статусы ожидания подтверждения. Ждущий статус отправляется только после
+    // проверки «разрешить всё»; для уже одобренного действия используется нейтральный «Выполняю…».
+    internal const string WaitingStatus = "Жду вашего подтверждения…";
+    internal const string SensitiveWaitingStatus = "Жду вашего подтверждения (важное действие)…";
+    internal const string AutoApprovedStatus = "Выполняю…";
     private const int MaxQuestionChars = 4_000;
     private const int MaxOptions = 10;
     private const int MaxOptionChars = 200;
@@ -73,16 +78,31 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
             ? body
             : $"[{Limit(cleanTitle, 100)}] {body}";
         var workingDirectory = Limit(where, 500);
+
+        // AUTO_APPROVAL: «разрешить всё» проверяется ДО любой плашки ожидания. Раньше статус
+        // «Жду вашего подтверждения…» уходил первым, а короткий путь одобрял команду, не дожидаясь
+        // решения, — плашка оставалась на экране до конца хода (и мигало «ожидание»), хотя команда
+        // уже выполнялась. Чувствительное действие не одобряется автоматически никогда: для него
+        // ниже сохраняется обычное ожидание с карточкой.
+        if (!sensitive && _pendingActions.IsTaskAutoApproved(taskId))
+        {
+            // Нейтральный статус заодно заменяет «Жду…», оставшийся от предыдущего ожидания.
+            await SendStatusAsync(taskId, AutoApprovedStatus);
+            await SendApprovalResultAsync(connectionId, requestId, approved: true);
+            return true;
+        }
+
         // Пока ждём решение, в чате видно, что агент не завис.
-        await SendStatusAsync(taskId, sensitive ? "Жду вашего подтверждения (важное действие)…" : "Жду вашего подтверждения…");
+        await SendStatusAsync(taskId, sensitive ? SensitiveWaitingStatus : WaitingStatus);
 
         _ = Task.Run(async () =>
         {
             var approved = false;
             try
             {
-                // Чувствительное действие никогда не одобряется автоматически, даже при «разрешить всё».
-                approved = !sensitive && _pendingActions.IsTaskAutoApproved(taskId)
+                // RACE: «разрешить всё» могли включить уже после проверки выше (например, подтвердив
+                // другую карточку этого хода) — тогда карточку не создаём и ждать нечего.
+                approved = (!sensitive && _pendingActions.IsTaskAutoApproved(taskId))
                     || await _pendingActions.WaitForDecisionAsync(
                         requestId, userId, chatId.Value, taskId, command, workingDirectory, sensitive, CancellationToken.None,
                         description);
@@ -93,14 +113,12 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
                 _logger.LogInformation("Device approval {RequestId} for task {TaskId} not approved: {Error}", requestId, taskId, ex.GetType().Name);
             }
 
-            try
-            {
-                await _hub.Clients.Client(connectionId).SendAsync(HubEvents.DeviceApprovalResult, requestId, approved, CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Could not deliver DeviceApprovalResult {RequestId}.", requestId);
-            }
+            // Если решение дало «разрешить всё» (до ожидания или пока ждали), «Жду…» больше неверен:
+            // заменяем его нейтральным статусом, чтобы плашка ожидания не доживала до конца хода.
+            if (approved && !sensitive && _pendingActions.IsTaskAutoApproved(taskId))
+                await SendStatusAsync(taskId, AutoApprovedStatus);
+
+            await SendApprovalResultAsync(connectionId, requestId, approved);
         }, CancellationToken.None);
 
         return true;
@@ -180,6 +198,19 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Could not send device status for task {TaskId}.", taskId);
+        }
+    }
+
+    /// <summary>Решение по подтверждению уходит устройству; сбой доставки не должен ронять запрос.</summary>
+    private async Task SendApprovalResultAsync(string connectionId, Guid requestId, bool approved)
+    {
+        try
+        {
+            await _hub.Clients.Client(connectionId).SendAsync(HubEvents.DeviceApprovalResult, requestId, approved, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not deliver DeviceApprovalResult {RequestId}.", requestId);
         }
     }
 

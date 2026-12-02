@@ -79,5 +79,6 @@ export function diffStats(diff: string): { added: number; removed: number } {
   return { added, removed };
 }
 
-/** Heading the backend writes into the stored answer together with the ```diff block. */
-export const DEVICE_DIFF_HEADING = '**Изменения на ПК:**';
+// DEVICE_DIFF_LIVE_ONLY: the backend no longer writes full diff bodies into the stored answer (only a
+// short system summary with file paths), so there is no text marker that should hide the live
+// DeviceDiff card — it renders from the OnDeviceDiff event alone (see DeviceTurnExtras).
