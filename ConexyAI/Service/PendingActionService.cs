@@ -90,6 +90,25 @@ public interface IPendingActionService
     /// agent run always starts by asking again.
     /// </summary>
     void SetTaskAutoApproval(Guid taskId, bool enabled);
+
+    // APPROVAL_CANCEL: добавлено 2026-12-02 — отменённый/удалённый чат не должен оставлять
+    // «висящее» подтверждение: значок на круге-компаньоне гаснет, только когда ожидание
+    // действительно завершилось (устройство получает DeviceApprovalResult(false)).
+    /// <summary>
+    /// Cancels every confirmation waiting for <paramref name="chatId"/> (the chat is being deleted):
+    /// each matching waiter is removed, its pending-action row is marked
+    /// <see cref="PendingActionStatus.Cancelled"/> best-effort, and its wait completes with
+    /// <c>false</c> (so the device gets <c>DeviceApprovalResult(false)</c> and the desktop approval
+    /// badge scope is disposed). Other chats, other tasks and the "allow all" flags are untouched.
+    /// Returns how many waiters were cancelled.
+    /// </summary>
+    int CancelChat(Guid chatId);
+
+    /// <summary>
+    /// Same as <see cref="CancelChat"/>, scoped to one task (the turn is being stopped).
+    /// Returns how many waiters were cancelled.
+    /// </summary>
+    int CancelTask(Guid taskId);
 }
 
 public class PendingActionService : IPendingActionService
@@ -105,8 +124,8 @@ public class PendingActionService : IPendingActionService
     // Tasks the user chose to auto-approve ("allow all for this session").
     private readonly ConcurrentDictionary<Guid, byte> _autoApprovedTasks = new();
 
-    /// <summary>A blocking waiter plus the task it belongs to, so "allow all" can be scoped.</summary>
-    private sealed record Waiter(TaskCompletionSource<bool> Tcs, Guid TaskId, Guid UserId);
+    /// <summary>A blocking waiter plus the task/chat it belongs to, so cancellation can be scoped.</summary>
+    private sealed record Waiter(TaskCompletionSource<bool> Tcs, Guid TaskId, Guid UserId, Guid ChatId);
 
     public PendingActionService(
         IServiceScopeFactory scopeFactory,
@@ -183,7 +202,7 @@ public class PendingActionService : IPendingActionService
         }
 
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!_waiters.TryAdd(actionId, new Waiter(tcs, taskId, userId)))
+        if (!_waiters.TryAdd(actionId, new Waiter(tcs, taskId, userId, chatId)))
         {
             // Duplicate action id: treat as approved so the loop can proceed rather than hang.
             return true;
@@ -306,6 +325,52 @@ public class PendingActionService : IPendingActionService
         }
 
         _autoApprovedTasks.TryRemove(taskId, out _);
+    }
+
+    // APPROVAL_CANCEL: удаление чата/остановка хода раньше отменяли только токен генерации, а ожидание
+    // подтверждения висит на TaskCompletionSource с CancellationToken.None — до 5-минутного таймаута.
+    // Поэтому на ПК не закрывалась область ApprovalBadge.Enter(), файл approvals.pending оставался >0,
+    // и значок на круге-компаньоне не гас. Здесь ожидание завершается обычным результатом `false`
+    // (не исключением): устройство отвечает DeviceApprovalResult(false), и область значка освобождается.
+    public int CancelChat(Guid chatId) =>
+        CancelWaiters(waiter => waiter.ChatId == chatId, "chat", chatId);
+
+    public int CancelTask(Guid taskId) =>
+        CancelWaiters(waiter => waiter.TaskId == taskId, "task", taskId);
+
+    /// <summary>
+    /// Removes matching waiters and wakes each with <c>false</c>. No await/lock: the caller may be a hub
+    /// method or a controller action; marking the DB row is fired best-effort so a slow/failed write
+    /// can never keep the badge alive. Only the removed waiter is touched — other chats/tasks and the
+    /// "allow all" flags stay as they were.
+    /// </summary>
+    private int CancelWaiters(Func<Waiter, bool> match, string scope, Guid id)
+    {
+        List<(Guid ActionId, Waiter Waiter)>? cancelled = null;
+        foreach (var (actionId, waiter) in _waiters)
+        {
+            if (!match(waiter))
+                continue;
+            if (!_waiters.TryRemove(actionId, out var removed))
+                continue;
+            (cancelled ??= new()).Add((actionId, removed));
+        }
+
+        if (cancelled is null)
+            return 0;
+
+        foreach (var (actionId, waiter) in cancelled)
+        {
+            _logger.LogInformation(
+                "Cancelling pending action {ActionId}: its {Scope} {Id} was stopped or deleted.",
+                actionId, scope, id);
+            // Best-effort AND non-blocking: a failed write must not leave the waiter unresolved.
+            _ = MarkResolvedQuietlyAsync(actionId, PendingActionStatus.Cancelled);
+            // Result, не исключение: отмена — это «нет», вызывающий не должен получить статус «ждёт».
+            waiter.Tcs.TrySetResult(false);
+        }
+
+        return cancelled.Count;
     }
 
     private async Task MarkResolvedAsync(Guid actionId, PendingActionStatus status, CancellationToken ct)

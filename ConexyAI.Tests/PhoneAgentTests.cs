@@ -189,6 +189,10 @@ internal static class PhoneAgentTests
         public bool IsTaskAutoApproved(Guid taskId) => true; // телефон не должен обращаться к «разрешить всё»
         public void SetTaskAutoApproval(Guid taskId, bool enabled) { }
 
+        // APPROVAL_CANCEL: телефонные подтверждения отменяются тем же сервисом; здесь отмен нет.
+        public int CancelChat(Guid chatId) => 0;
+        public int CancelTask(Guid taskId) => 0;
+
         public async Task<Guid> WaitForCreatedAsync(int count = 1)
         {
             for (var i = 0; i < 300; i++)

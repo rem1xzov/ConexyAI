@@ -210,6 +210,13 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
         if (!await _chatAccess.IsTaskOwnerAsync(CallerId(), taskId, Context.ConnectionAborted))
             return "not_found";
 
+        // APPROVAL_CANCEL: ожидание подтверждения не прерывается токеном генерации (его ждут с
+        // CancellationToken.None), поэтому «стоп» должен снять его явно — иначе у ПК до таймаута
+        // остаётся незакрытая область ApprovalBadge.Enter(), а на круге горит значок.
+        var approvalsCancelled = _pendingActions.CancelTask(taskId);
+        if (approvalsCancelled > 0)
+            _logger.LogInformation("StopGeneration task {TaskId}: {Count} pending confirmation(s) cancelled.", taskId, approvalsCancelled);
+
         // WEB_DEVICE: задача, ждущая ПК, ещё не в рабочей очереди — её отменяет сама очередь устройства.
         if (await _deviceQueue.CancelAsync(CallerId(), taskId))
             return "cancelled";

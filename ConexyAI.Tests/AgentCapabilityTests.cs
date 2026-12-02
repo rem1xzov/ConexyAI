@@ -1914,6 +1914,10 @@ internal static class AgentCapabilityTests
         public bool IsTaskAutoApproved(Guid taskId) => false;
 
         public void SetTaskAutoApproval(Guid taskId, bool enabled) { }
+
+        public int CancelChat(Guid chatId) => 0;
+
+        public int CancelTask(Guid taskId) => 0;
     }
 
     // MCP: минимальный fake удалённого MCP-сервера (JSON-RPC поверх HTTP + SSE на tools/call).

@@ -221,6 +221,10 @@ internal static class AutoApprovalTests
         public bool IsTaskAutoApproved(Guid taskId) => Interlocked.Increment(ref _checks) > 1;
 
         public void SetTaskAutoApproval(Guid taskId, bool enabled) { }
+
+        public int CancelChat(Guid chatId) => 0;
+
+        public int CancelTask(Guid taskId) => 0;
     }
 
     /// <summary>Сервер, подтверждение устройства и настоящий сервис ожиданий поверх in-memory БД.</summary>

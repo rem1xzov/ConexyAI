@@ -24,6 +24,8 @@ public class ConexyController : ControllerBase
     private readonly IIncognitoChatStore _incognito;
     private readonly ISandboxActivity _sandboxActivity;
     private readonly IConexyCancellationRegistry _cancellations;
+    // APPROVAL_CANCEL: добавлено 2026-12-02 — удаление чата снимает и ждущие подтверждения этого чата.
+    private readonly IPendingActionService _pendingActions;
     private readonly ILogger<ConexyController> _logger;
     // SHARE_TO_ADMIN: добавлено 2026-11-19 — жалоба пользователя: чат + действия агента + скриншот.
     private readonly IChatShareService? _chatShares;
@@ -36,6 +38,7 @@ public class ConexyController : ControllerBase
         IIncognitoChatStore incognito,
         ISandboxActivity sandboxActivity,
         IConexyCancellationRegistry cancellations,
+        IPendingActionService pendingActions,
         ILogger<ConexyController> logger,
         // Необязательный последний параметр: тесты собирают контроллер вручную.
         IChatShareService? chatShares = null)
@@ -47,6 +50,7 @@ public class ConexyController : ControllerBase
         _incognito = incognito;
         _sandboxActivity = sandboxActivity;
         _cancellations = cancellations;
+        _pendingActions = pendingActions;
         _logger = logger;
         _chatShares = chatShares;
     }
@@ -307,6 +311,9 @@ public class ConexyController : ControllerBase
         if (_incognito.GetOwner(chatId) == userId && !await _chatAccess.IsRecordedAsync(chatId, ct))
         {
             _cancellations.CancelChat(chatId);
+            // APPROVAL_CANCEL: инкогнито-чат живёт только в памяти, но подтверждение с ПК уже могло
+            // ждать ответа — иначе значок на круге остался бы горящим до таймаута.
+            _pendingActions.CancelChat(chatId);
             _incognito.Clear(chatId, userId);
             await _workspaceService.CleanupWorkspaceAsync(chatId, ct);
             return NoContent();
@@ -322,6 +329,9 @@ public class ConexyController : ControllerBase
 
         // M8: stop a running turn first, and tombstone the chat before its finally block persists.
         var cancelled = _cancellations.CancelChat(chatId);
+        // APPROVAL_CANCEL: генерация остановлена, но ожидание подтверждения не связано с её токеном —
+        // снимаем его явно, чтобы на ПК погас значок, а строка не осталась «ожидающей» до таймаута.
+        var approvalsCancelled = _pendingActions.CancelChat(chatId);
         await _chatAccess.MarkDeletedAsync(userId, chatId, ct);
 
         var deletedRows = await _conversation.DeleteChatAsync(userId, chatId, ct);
@@ -329,8 +339,8 @@ public class ConexyController : ControllerBase
         await _workspaceService.CleanupWorkspaceAsync(chatId, ct);
 
         _logger.LogInformation(
-            "Chat {ChatId} deleted by user {UserId}: {Rows} history row(s) removed, {Cancelled} running turn(s) stopped, incognito={Incognito}, workspace cleaned.",
-            chatId, userId, deletedRows, cancelled, wasIncognito);
+            "Chat {ChatId} deleted by user {UserId}: {Rows} history row(s) removed, {Cancelled} running turn(s) stopped, {Approvals} pending confirmation(s) cancelled, incognito={Incognito}, workspace cleaned.",
+            chatId, userId, deletedRows, cancelled, approvalsCancelled, wasIncognito);
         return NoContent();
     }
 

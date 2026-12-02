@@ -259,13 +259,22 @@ public static class Bubble
         $start = New-Object System.Drawing.Point 0, 0
 
         # Общие действия: открыть окно и закрыть клиент целиком (трей и клик по кругу).
+        # BADGE_ACK: клик по кругу — подтверждение, что человек увидел значок. Гасим оба его источника:
+        # «агент закончил» (attention.pending) и ожидание подтверждения (approvals.pending). Файл
+        # подтверждений — счётчик живых областей ApprovalBadge.Enter(); новое подтверждение снова
+        # запишет его (Write вызывается при каждом Enter/Dispose), поэтому значок вернётся к месту.
+        function Clear-Badges {
+            try { if (Test-Path -LiteralPath $AttentionFile) { Remove-Item -LiteralPath $AttentionFile -Force } } catch { }
+            try { if (Test-Path -LiteralPath $ApprovalFile) { Remove-Item -LiteralPath $ApprovalFile -Force } } catch { }
+        }
+
         function Open-Conexy {
             # Сначала ищем настоящее окно клиента: в Windows Terminal GetConsoleWindow возвращает невидимое окно,
             # и раньше клик по кругу не делал ничего заметного.
             $h = [ConexyWin]::Find('Conexy', 'ConexyCloud')
             if ($h -ne [IntPtr]::Zero) {
-                # Открыли окно — значок уведомления больше не нужен.
-                try { if (Test-Path -LiteralPath $AttentionFile) { Remove-Item -LiteralPath $AttentionFile -Force } } catch { }
+                # Открыли/подняли окно — оба значка уведомления больше не нужны.
+                Clear-Badges
                 [ConexyWin]::Raise($h)
                 return
             }
@@ -281,8 +290,12 @@ public static class Bubble
                     $ev.Set() | Out-Null
                     $ev.Dispose()
                 } catch { Log ('show event: ' + $_.Exception.Message) }
+                Clear-Badges
             } else {
-                try { Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe) } catch { Log ('start: ' + $_.Exception.Message) }
+                try {
+                    Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe)
+                    Clear-Badges
+                } catch { Log ('start: ' + $_.Exception.Message) }
             }
         }
 
