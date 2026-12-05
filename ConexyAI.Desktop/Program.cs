@@ -17,6 +17,9 @@ const string Usage = """
       conexy doctor [--json]                        проверить вход, сервер, SignalR, папку и обновления
       conexy proxy [set <url>|off]                     прокси для сервера и SignalR (или CONEXY_HTTP_PROXY)
       conexy hooks [trust|status|forget]               хуки проекта .conexy/hooks.json
+      conexy mcp add <имя> --url <url> [--header K=V]  удалённый MCP-сервер (вход в браузере)
+      conexy mcp add <имя> -- npx -y <пакет>           локальный MCP-сервер (stdio)
+      conexy mcp list|remove|auth|logout <имя>         статус, удаление, вход и выход MCP
 
     Для CI и скриптов (без TUI):
       conexy -p "<задача>" [--dir <папка>]           один ход агента, результат в stdout
@@ -122,6 +125,10 @@ try
 
         case "hooks":
             return HooksCommand(args);
+
+        // MCP_OPENCODE: управление MCP одной командой, как у OpenCode (add/list/remove/auth/logout).
+        case "mcp":
+            return await McpCli.RunAsync(CommandLine.ArgsAfter(args, "mcp"), Option(args, "--dir"));
 
         case "updatesign":
             return UpdateSigning.Command(args);
@@ -689,7 +696,7 @@ static async Task<int> ChatAsync(string[] args)
         ClientConfig.SaveEffort(effortFlag);
     var store = ChatStore.Load();
     // LOCAL_MCP: Google и локальные MCP-серверы живут весь сеанс (не перезапускаются при смене чата).
-    await using var local = new LocalTools(approver);
+    await using var local = new LocalTools(approver) { ProjectDir = root };
     foreach (var line in await local.StartAsync(CancellationToken.None))
         Ui.Info("  " + line);
     // NEW_CHAT_ON_START: каждый запуск клиента — свежий чат. Раньше подхватывался последний чат этой
@@ -712,7 +719,15 @@ static async Task<int> ChatAsync(string[] args)
         carriedNote = null;
         if (next is null)
             return 0;
+        var previousRoot = root;
         (root, chatId, carriedNote) = next.Value;
+        // MCP_OPENCODE: сменилась папка проекта — подхватываем её mcp.json (записи проекта перекрывают глобальные).
+        if (root != previousRoot)
+        {
+            local.ProjectDir = root;
+            foreach (var line in await local.StartAsync(CancellationToken.None))
+                Ui.Info("  " + line);
+        }
         firstBanner = false;
     }
 }
@@ -1010,7 +1025,7 @@ static void PrintHelp()
             ("/connect", "все сервисы в одном меню: поиск, разделы, статусы\n/connect <название> — подключить (Google, почта, Telegram, MAX, VK, Битрикс24, Figma, Slack, Notion …)\n/connect list · /connect remove <id>"),
             ("/google login|logout", "Gmail, Календарь, Диск; отправка — только с подтверждения, токены только на этом ПК"),
             ("/mail login|logout", "Яндекс, Mail.ru, Рамблер, Timeweb, Beget, Рег.ру по паролю приложения; отправка — с подтверждения"),
-            ("/mcp", "локальные MCP-серверы\ncatalog — готовые (Playwright, Context7, Sentry, Supabase, Postgres, Notion, Figma)\nadd <id> — из каталога · add <имя> <команда> — свой\nremove <имя> · reload · config"),
+            ("/mcp", "MCP-серверы: локальные и удалённые\ncatalog — готовые (Playwright, Context7, Sentry, Supabase, Postgres, Notion, Figma)\nadd <id> — из каталога · add <имя> <url> — удалённый (вход в браузере) · add <имя> <команда> — локальный\nauth <имя> · logout <имя> · remove <имя> · reload · config"),
             ("/skill", "скиллы агента (SKILL.md), общие с сайтом\nadd <файл|папка> · remove <имя> · on|off <имя>"),
         ]),
         ("Прочее", [
@@ -1728,10 +1743,11 @@ static async Task McpCommandAsync(LocalTools local, string arg)
                     ? Ui.Green_("●") + $" {s.Name}: {s.Tools.Count} инструм. " + Ui.Muted(string.Join(", ", s.Tools.Take(6).Select(t => t.Tool)) + (s.Tools.Count > 6 ? ", …" : string.Empty))
                     : Ui.Highlight("×") + $" {s.Name}: {s.Error}"));
             if (local.Servers.Count == 0)
-                Ui.Info("  Своих серверов нет. Готовые для разработки: /mcp catalog");
+                Ui.Info("  Своих серверов нет. Добавить: /mcp add <имя> <url> · готовые: /mcp catalog");
             if (local.LimitWarning() is { } warning)
                 Ui.Error(warning);
-            Ui.Info($"  Конфиг: {McpConfig.FilePath}");
+            Ui.Info($"  Конфиг: {McpConfig.FilePath}" +
+                    (McpConfig.ProjectFilePath(local.ProjectDir) is { } projectPath ? $" + проектный {projectPath}" : string.Empty));
             break;
         case "catalog":
             var installed = McpConfig.Load().Servers;
@@ -1742,7 +1758,7 @@ static async Task McpCommandAsync(LocalTools local, string arg)
                 Console.WriteLine($"  {(has ? Ui.Green_("●") : Ui.Muted("○"))} {Ui.Bold(e.Id),-12} {e.Title}");
                 Console.WriteLine("      " + Ui.Muted(e.Description));
             }
-            Ui.Info("  Нужен Node.js (команда npx); «Telegram (личный аккаунт)» — ещё и uv. Серверы работают на вашем ПК, ключи хранятся зашифрованными.");
+            Ui.Info("  Удалённые серверы подключаются по URL (вход в браузере, Node.js не нужен); локальным нужен Node.js (npx), «Telegram (личный аккаунт)» — ещё и uv. Ключи хранятся зашифрованными.");
             break;
         case "add" when parts.Length == 2:
             if (McpCatalog.Find(parts[1]) is not { } entry)
@@ -1754,13 +1770,52 @@ static async Task McpCommandAsync(LocalTools local, string arg)
             break;
         case "add" when parts.Length == 3:
             var config = McpConfig.Load();
-            var commandLine = SplitCommandLine(parts[2]);
-            config.Servers[parts[1]] = new McpServerEntry { Command = commandLine[0], Args = commandLine.Skip(1).ToList() };
-            config.Save();
-            Ui.Info($"  Добавлен «{parts[1]}», запускаю…");
+            // MCP_OPENCODE: /mcp add <имя> <url> — удалённый сервер напрямую (вход в браузере при запуске).
+            if (parts[2].StartsWith("http://", StringComparison.OrdinalIgnoreCase) || parts[2].StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                config.Servers[parts[1]] = new McpServerEntry { Url = parts[2].Trim() };
+                config.Save();
+                Ui.Info($"  Добавлен «{parts[1]}» (удалённый), подключаю…");
+            }
+            else
+            {
+                var commandLine = SplitCommandLine(parts[2]);
+                config.Servers[parts[1]] = new McpServerEntry { Command = commandLine[0], Args = commandLine.Skip(1).ToList() };
+                config.Save();
+                Ui.Info($"  Добавлен «{parts[1]}», запускаю…");
+            }
             foreach (var line in await local.StartAsync(CancellationToken.None))
                 Ui.Info("  " + line);
             break;
+        case "auth" when parts.Length >= 2:
+        {
+            var authEntry = McpConfig.Load(local.ProjectDir).Servers.GetValueOrDefault(parts[1]);
+            if (authEntry is not { IsRemote: true })
+            {
+                Ui.Error($"«{parts[1]}» — не удалённый сервер. Вход в браузере нужен только серверам с url (type: remote).");
+                break;
+            }
+            var (ok, error) = await McpOAuthClient.LoginAsync(McpConfig.Slug(parts[1]), authEntry.Url!, null, CancellationToken.None);
+            if (ok)
+            {
+                Ui.Info("  Вход выполнен, перезапускаю сервер…");
+                foreach (var line in await local.StartAsync(CancellationToken.None, restart: true))
+                    Ui.Info("  " + line);
+            }
+            else Ui.Error("  " + error);
+            break;
+        }
+        case "logout" when parts.Length >= 2:
+        {
+            var logoutEntry = McpConfig.Load(local.ProjectDir).Servers.GetValueOrDefault(parts[1]);
+            if (logoutEntry?.Url is not { Length: > 0 } url || !McpOAuthClient.Logout(url))
+            {
+                Ui.Info($"  У «{parts[1]}» нет сохранённого входа в браузере.");
+                break;
+            }
+            Ui.Info($"  Вход «{parts[1]}» забыт. Повторить: /mcp auth {parts[1]}");
+            break;
+        }
         case "remove" or "rm" when parts.Length >= 2:
             var cfg = McpConfig.Load();
             if (!cfg.Servers.Remove(parts[1]))
@@ -1786,7 +1841,7 @@ static async Task McpCommandAsync(LocalTools local, string arg)
             Ui.Info($"  {McpConfig.FilePath} — после правки: /mcp reload");
             break;
         default:
-            Ui.Error("Используйте: /mcp, /mcp catalog, /mcp add <id>, /mcp add <имя> <команда аргументы...>, /mcp remove <имя>, /mcp reload, /mcp config");
+            Ui.Error("Используйте: /mcp, /mcp catalog, /mcp add <id>, /mcp add <имя> <url|команда ...>, /mcp auth <имя>, /mcp logout <имя>, /mcp remove <имя>, /mcp reload, /mcp config");
             break;
     }
 }
@@ -1794,6 +1849,12 @@ static async Task McpCommandAsync(LocalTools local, string arg)
 // /mcp add <id>: сервер из каталога — спрашиваем ключи, шифруем их и запускаем.
 static async Task InstallFromCatalogAsync(LocalTools local, CatalogEntry entry)
 {
+    // MCP_OPENCODE: удалённый сервер из каталога ставится по URL — Node.js не нужен, вход откроется в браузере.
+    if (entry.Url is { Length: > 0 })
+    {
+        await InstallRemoteFromCatalogAsync(local, entry);
+        return;
+    }
     if (entry.Command == "npx" && OperatingSystem.IsWindows() && StdioMcpClient.FindNpxCli() is null)
     {
         Ui.Error("Не найден Node.js (npx). Установите: winget install OpenJS.NodeJS.LTS — или попросите агента «установи Node.js», затем повторите.");
@@ -1850,6 +1911,42 @@ static async Task InstallFromCatalogAsync(LocalTools local, CatalogEntry entry)
     config.Save();
     Ui.Info($"  Добавлен «{entry.Id}», запускаю (первый запуск скачивает пакет — до минуты)…");
     // Перезапуск именно этого сервера, если он уже был запущен со старыми ключами.
+    var restart = local.Servers.Any(s => s.Name == McpConfig.Slug(entry.Id));
+    foreach (var line in await local.StartAsync(CancellationToken.None, restart))
+        Ui.Info("  " + line);
+    if (entry.Note is { } note)
+        Ui.Info("  " + Ui.Muted(note));
+}
+
+// MCP_OPENCODE: удалённый сервер из каталога — только URL и (если нужен) ключ в заголовок; вход в браузере при запуске.
+static async Task InstallRemoteFromCatalogAsync(LocalTools local, CatalogEntry entry)
+{
+    Console.WriteLine(Ui.Bold(entry.Title) + " — " + entry.Description);
+    var server = new McpServerEntry
+    {
+        Url = entry.Url,
+        Headers = entry.Headers is null ? null : new Dictionary<string, string>(entry.Headers),
+        CatalogId = entry.Id,
+    };
+    foreach (var input in entry.Inputs ?? [])
+    {
+        Ui.Info("  " + input.Help);
+        Console.Write($"  {input.Prompt}: ");
+        var value = (input.Secret ? ReadSecret() : Console.ReadLine() ?? string.Empty).Trim();
+        if (value.Length == 0)
+        {
+            if (input.Optional)
+                continue;
+            Ui.Error("Без этого сервер не заработает — установка отменена.");
+            return;
+        }
+        server.SetSecret(input.Name, value);
+    }
+
+    var config = McpConfig.Load();
+    config.Servers[entry.Id] = server;
+    config.Save();
+    Ui.Info($"  Добавлен «{entry.Id}», подключаю…");
     var restart = local.Servers.Any(s => s.Name == McpConfig.Slug(entry.Id));
     foreach (var line in await local.StartAsync(CancellationToken.None, restart))
         Ui.Info("  " + line);

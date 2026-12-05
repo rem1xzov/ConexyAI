@@ -83,7 +83,11 @@ public sealed class ServiceConnector
 
     private static string Ids => string.Join(", ", ServiceCatalog.Services.Select(s => s.Id));
 
-    public IReadOnlyList<LocalToolSpec> Tools { get; } =
+    // MCP_CLEANUP: добавлено 2026-12-05 — инструменты svc видны агенту только когда пользователь подключил
+    // хотя бы один сервис (/connect). Раньше list/call занимали 2 слота из 48 всегда, даже при нуле подключений.
+    public IReadOnlyList<LocalToolSpec> Tools => _state.Services.Count > 0 ? AllTools : [];
+
+    private static readonly IReadOnlyList<LocalToolSpec> AllTools =
     [
         new("local__svc__list",
             "Сервисы РФ (Яндекс Диск, Telegram-бот, MAX, ВКонтакте, Битрикс24, Трекер, Метрика, Яндекс 360, DaData, МойСклад, amoCRM, ЮKassa, Ozon, Яндекс Маркет, Контур.Фокус, SMS.ru, UniSender, 2ГИС, Геокодер, курсы ЦБ): какие подключены и что умеют. " +

@@ -10,8 +10,14 @@ public sealed class LocalTools : IAsyncDisposable
 {
     private const int MaxOutputChars = 60_000;
 
-    private readonly Dictionary<string, StdioMcpClient> _servers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IMcpServerClient> _servers = new(StringComparer.Ordinal);
     private readonly ICommandApprover _approver;
+
+    /// <summary>
+    /// MCP_OPENCODE: корень проекта — из него берётся проектный mcp.json (записи перекрывают глобальные).
+    /// Демон работает с несколькими проектами и использует только глобальный конфиг.
+    /// </summary>
+    public string? ProjectDir { get; set; }
 
     public LocalTools(ICommandApprover approver)
     {
@@ -44,7 +50,7 @@ public sealed class LocalTools : IAsyncDisposable
     /// </summary>
     public bool GatewayMode => McpToolCount > 0 && BuiltinCount + McpToolCount > MaxTools;
 
-    public IReadOnlyCollection<StdioMcpClient> Servers => _servers.Values;
+    public IReadOnlyCollection<IMcpServerClient> Servers => _servers.Values;
 
     /// <summary>Запускает серверы из mcp.json (уже запущенные не трогает). Возвращает строки статуса.</summary>
     public async Task<List<string>> StartAsync(CancellationToken ct, bool restart = false)
@@ -55,9 +61,9 @@ public sealed class LocalTools : IAsyncDisposable
         // AGENT_PROXY: прокси для запускаемых серверов (свой /proxy или сервера у админа).
         StdioMcpClient.ProxyUrl = await TelegramLogin.ResolveProxyAsync(ct);
 
-        var config = McpConfig.Load();
+        var config = McpConfig.Load(ProjectDir);
         var wanted = config.Servers
-            .Where(p => !p.Value.Disabled && !string.IsNullOrWhiteSpace(p.Value.Command))
+            .Where(p => !p.Value.Disabled && (p.Value.IsRemote || !string.IsNullOrWhiteSpace(p.Value.Command)))
             .ToDictionary(p => McpConfig.Slug(p.Key), p => p.Value);
 
         foreach (var gone in _servers.Keys.Where(k => !wanted.ContainsKey(k)).ToList())
@@ -66,12 +72,15 @@ public sealed class LocalTools : IAsyncDisposable
             _servers.Remove(gone);
         }
 
-        var started = new List<StdioMcpClient>();
+        var started = new List<IMcpServerClient>();
         foreach (var (slug, entry) in wanted)
         {
             if (IsReserved(slug) || _servers.ContainsKey(slug))
                 continue;
-            var client = new StdioMcpClient(slug, entry);
+            // MCP_OPENCODE: удалённые серверы подключаются по HTTP напрямую — без npx/mcp-remote и Node.js.
+            IMcpServerClient client = entry.IsRemote
+                ? new RemoteMcpClient(slug, entry)
+                : new StdioMcpClient(slug, entry);
             _servers[slug] = client;
             started.Add(client);
         }
@@ -173,7 +182,7 @@ public sealed class LocalTools : IAsyncDisposable
         return await CallServerToolAsync(client, original, arguments, ct);
     }
 
-    private async Task<ToolResult> CallServerToolAsync(StdioMcpClient client, string original, string argumentsJson, CancellationToken ct)
+    private async Task<ToolResult> CallServerToolAsync(IMcpServerClient client, string original, string argumentsJson, CancellationToken ct)
     {
         // Сторонний MCP-сервер может писать файлы, выполнять команды и ходить в сеть — как в Claude Desktop,
         // спрашиваем (в авто-режиме подтверждение пропускается).

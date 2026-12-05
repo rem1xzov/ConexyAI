@@ -31,7 +31,8 @@ internal static class ConnectCatalogTests
     {
         var items = Items();
         Assert(ConnectCatalog.Find(items, "yandex-disk")?.Id == "yandex_disk", "hyphen and underscore ids are equivalent");
-        Assert(ConnectCatalog.Find(items, "FIGMA")?.Kind == ConnectKind.Mcp, "find is case-insensitive");
+        // MCP_CLEANUP: запись figma (Framelink) удалена как дубль официального сервера — проверяем на linear.
+        Assert(ConnectCatalog.Find(items, "LINEAR")?.Kind == ConnectKind.Mcp, "find is case-insensitive");
         Assert(ConnectCatalog.Find(items, "nope") is null, "unknown id gives nothing");
         Assert(ConnectCatalog.Search(items, "озон").Any(i => i.Id == "ozon_seller"), "search finds Ozon by its Russian name");
         Assert(ConnectCatalog.Search(items, "почта").Any(i => i.Id == "mail"), "search by topic finds mail");

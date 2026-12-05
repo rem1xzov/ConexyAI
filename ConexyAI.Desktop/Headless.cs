@@ -131,7 +131,7 @@ public static class Headless
 
             if (args.Contains("--with-mcp"))
             {
-                local = new LocalTools(approver);
+                local = new LocalTools(approver) { ProjectDir = root };
                 foreach (var line in await local.StartAsync(lifetime.Token))
                     log(line);
             }

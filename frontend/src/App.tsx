@@ -15,8 +15,6 @@ import { TurnRegistry, type TurnContext } from './services/turnRegistry';
 import { useAuth } from './hooks/useAuth';
 // GITHUB_PAT_PER_USER: личный токен пользователя для git-операций агента.
 import { readGitHubToken, clearGitHubToken } from './utils/githubToken';
-// MCP: личные MCP-серверы пользователя (внешние сервисы под его аккаунтом).
-import { readMcpServers, clearMcpServers } from './utils/mcpServers';
 // VISUAL_DESKTOP: в окне визуального десктопа путь `/desktop`, но ссылки «Поделиться» должны
 // вести на обычный корень сайта — поэтому pathname пропускаем через publicPath. Там же живёт
 // кнопка «В консоль», которую показываем только в этом окне.
@@ -790,8 +788,6 @@ export default function App() {
   function handleLogout() {
     // GITHUB_PAT_PER_USER: личный токен не должен достаться следующему аккаунту в этом браузере.
     clearGitHubToken();
-    // MCP: то же для личных MCP-токенов.
-    clearMcpServers();
     // PHONE_AGENT: push-токен снимаем, пока JWT ещё действует (logout отзывает токен).
     const phoneSignOut = phoneAgentSignOut(token);
     void phoneSignOut.finally(() => logout());
@@ -3317,11 +3313,8 @@ export default function App() {
           live.model === 'conexy-coder' || live.model === 'conexy-cowork'
             ? (readGitHubToken() ?? undefined)
             : undefined,
-        // MCP: личные MCP-серверы едут только для агентских режимов.
-        mcpServers:
-          live.model === 'conexy-coder' || live.model === 'conexy-cowork'
-            ? (readMcpServers().length ? readMcpServers() : undefined)
-            : undefined,
+        // MCP_CLEANUP: личные MCP-серверы хранятся на сервере (PUT /user/mcp) и подставляются оттуда
+        // (ConexyService, USER_INTEGRATIONS) — localStorage-путь удалён как мёртвый.
       };
 
       // WEB_DEVICE: ПК мог отключиться между опросом статуса и отправкой — тогда тот же диалог и повтор.

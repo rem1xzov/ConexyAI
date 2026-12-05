@@ -10,10 +10,25 @@ namespace ConexyAI.Desktop.Mcp;
 public sealed record LocalToolSpec(string Name, string Description, JsonElement InputSchema);
 
 /// <summary>
+/// MCP_OPENCODE: один подключённый MCP-сервер — локальный процесс (stdio) или удалённый (Streamable HTTP).
+/// LocalTools работает с обоими одинаково.
+/// </summary>
+public interface IMcpServerClient : IAsyncDisposable
+{
+    string Name { get; }
+    IReadOnlyList<(string Tool, string Description, JsonElement Schema)> Tools { get; }
+    string? Error { get; }
+    string? AuthorizationUrl { get; }
+    string? Diagnostics { get; }
+    Task StartAsync(CancellationToken ct);
+    Task<(string Text, bool IsError)> CallAsync(string tool, string argumentsJson, CancellationToken ct);
+}
+
+/// <summary>
 /// Клиент локального MCP-сервера по stdio (JSON-RPC 2.0, одно сообщение — одна строка), как в Claude Desktop:
 /// процесс запускается командой из mcp.json и живёт, пока открыт чат.
 /// </summary>
-public sealed class StdioMcpClient : IAsyncDisposable
+public sealed class StdioMcpClient : IMcpServerClient
 {
     private readonly string _name;
     private readonly McpServerEntry _entry;

@@ -23,7 +23,7 @@ git diff main | conexy -p "review these changes" --output-format text
 | `--effort low\|high` | «усилие» модели; сохраняется и для TUI. Агент на flash сервер может не форвардить reasoning — флаг влияет там, где модель его поддерживает |
 | `--agent coder\|cowork` | профиль агента |
 | `--team` | включить оркестр (если тариф позволяет) |
-| `--with-mcp` | поднять локальные MCP-серверы (дольше, нужен Node/uv) |
+| `--with-mcp` | поднять MCP-серверы из mcp.json (локальным нужен Node/uv, удалённые идут по URL — см. §11) |
 | `--no-hooks` | не выполнять `.conexy/hooks.json` |
 | `--timeout N` | общий таймаут в секундах |
 | `--chat <guid>` | продолжить конкретный чат |
@@ -320,3 +320,51 @@ code --install-extension conexy-vscode-0.1.0.vsix
    важнее. `conexy logout` закрывает окно и удаляет его профиль.
 8. Вложения: перетаскивание PDF/файла, занятого другой программой, показывает понятную ошибку и не
    роняет клиент; после закрытия программы файл прикрепляется обычным способом.
+
+---
+
+## 11. MCP-серверы
+
+Подключение устроено как у OpenCode: минимум действий — одна команда или одна запись в конфиге.
+Встроенные коннекторы (Google, почта, сервисы РФ) живут отдельно — `/connect`; инструменты `svc`
+видны агенту только после подключения хотя бы одного сервиса.
+
+**Команды** (аналог `opencode mcp …`):
+
+```powershell
+conexy mcp add context7 --url https://mcp.context7.com/mcp     # удалённый (Streamable HTTP)
+conexy mcp add sentry --url https://mcp.sentry.dev/mcp         # вход в браузере откроется сам
+conexy mcp add pg --header "Authorization=Bearer {env:PG_TOKEN}" --url https://my-mcp.test/mcp
+conexy mcp add everything -- npx -y @modelcontextprotocol/server-everything   # локальный (stdio)
+conexy mcp list / remove <имя> / auth <имя> / logout <имя>
+```
+
+В TUI: `/mcp add <имя> <url>` (удалённый), `/mcp add <имя> <команда …>` (локальный),
+`/mcp add <id>` из каталога, `/mcp auth|logout|remove <имя>`, `/mcp reload`, `/mcp config`.
+
+**Конфиг** — `%APPDATA%\ConexyAI\mcp.json` плюс проектный `mcp.json` (или `.mcp.json`) в корне
+проекта: проектная запись перекрывает глобальную с тем же именем. Формат совместим с OpenCode
+(`type: local|remote`, `command` массивом, `url`, `headers`, `environment`, `disabled`, `{env:NAME}`)
+и с Claude Desktop/Cursor (`command` строкой, `args`, `env`). Секреты — `${secret:ИМЯ}` + DPAPI
+(`conexySecrets`), в файле открытым текстом не лежат.
+
+```jsonc
+{
+  "mcpServers": {
+    "context7": { "type": "remote", "url": "https://mcp.context7.com/mcp" },
+    "everything": { "type": "local", "command": ["npx", "-y", "@modelcontextprotocol/server-everything"] }
+  }
+}
+```
+
+**Удалённые серверы** подключаются нативно по Streamable HTTP (JSON-RPC, ответ JSON или SSE,
+`Mcp-Session-Id`) — без Node.js и моста `mcp-remote`. При 401 клиент сам проводит OAuth:
+discovery (RFC 9728/8414) → динамическая регистрация клиента (RFC 7591) → браузер с PKCE →
+токены за DPAPI в `mcp-oauth.json` (refresh автоматический). В интерактивном терминале браузер
+открывается при запуске сервера; в демоне/headless сервер помечается «нужен вход» — выполните
+`conexy mcp auth <имя>`. Мост `mcp-remote` остался только для каталожных серверов со старым
+SSE-транспортом (`/sse`: Atlassian, Asana, Square, Wix).
+
+**Лимиты**: сервер принимает от десктопа ≤48 инструментов; при превышении агент получает шлюз
+`local__mcpgw__find/call` и видит все инструменты через поиск. Вызов стороннего MCP всегда
+подтверждается (в авто-режиме — пропускается).

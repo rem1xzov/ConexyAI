@@ -15,7 +15,7 @@ internal static class CommandLine
     internal static readonly HashSet<string> Commands = new(StringComparer.Ordinal)
     {
         "help", "login", "logout", "selftest", "doctor", "proxy", "hooks", "updatesign", "updateverify",
-        "daemon", "projects", "remote", "update",
+        "daemon", "projects", "remote", "update", "mcp",
         // Служебные команды разработчика (в справке не перечислены, но должны так же находиться).
         "updatetest", "helptest", "cliptest", "mdtest", "mailtest", "capturetest", "mcptest",
         "downloadtest", "timertest", "teamtest",
@@ -29,7 +29,7 @@ internal static class CommandLine
     {
         "--dir", "--url", "--key", "--proxy", "--name", "--effort",
         "--output-format", "--permission-mode", "--max-turns", "--agent", "--model", "--chat", "--timeout",
-        "--url-base",
+        "--url-base", "--header", "--env",
     };
 
     /// <summary>

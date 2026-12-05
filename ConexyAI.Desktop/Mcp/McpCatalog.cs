@@ -24,12 +24,16 @@ public sealed record CatalogEntry(
     string? Note = null,
     string Category = "Разработка",
     bool Community = false,
-    int StartupSeconds = 0);
+    int StartupSeconds = 0,
+    // MCP_OPENCODE: удалённый сервер подключается по URL напрямую (Streamable HTTP + OAuth в браузере),
+    // Command у него пустой; Node.js не нужен.
+    string? Url = null,
+    Dictionary<string, string>? Headers = null);
 
 /// <summary>
 /// Проверенные MCP-серверы: ставятся одной командой /mcp add &lt;id&gt;. Версии закреплены — сервер получает ключи
 /// пользователя и работает на его ПК, поэтому «latest» сюда не подходит. Обновлять версии — вручную после проверки.
-/// Размещённые у самих сервисов (Notion, Linear, Atlassian, Figma, Slack, DaData …) подключаются через mcp-remote:
+/// Размещённые у самих сервисов (Notion, Linear, Figma, Slack …) подключаются напрямую по URL:
 /// вход в браузере, ключи вводить не нужно.
 /// </summary>
 public static class McpCatalog
@@ -41,10 +45,13 @@ public static class McpCatalog
         "Сторонний пакет (написан не самим сервисом): версия закреплена, но код стоит просмотреть. Выдайте токену минимальные права.";
 
     private const string OAuthNote =
-        "При первом запуске откроется браузер — войдите в сервис (на вход даётся ~4 минуты; не успели — /mcp reload). " +
+        "При первом запуске откроется браузер — войдите в сервис (на вход даётся ~4 минуты; не успели — /mcp auth <id>). " +
         "Доступ хранится на этом ПК, ключи вводить не нужно.";
 
-    /// <summary>Мост stdio ↔ удалённый MCP по HTTP с OAuth, закреплённая версия.</summary>
+    /// <summary>
+    /// Мост stdio ↔ удалённый MCP по HTTP с OAuth, закреплённая версия. Остался только для серверов
+    /// со старым SSE-транспортом (/sse): нативный клиент говорит на Streamable HTTP.
+    /// </summary>
     public const string RemoteBridge = "mcp-remote@0.15.2";
 
     /// <summary>
@@ -54,12 +61,18 @@ public static class McpCatalog
     /// </summary>
     public const string TelegramSource = "git+https://github.com/chigwell/telegram-mcp.git@v3.3.4";
 
+    // MCP_OPENCODE: нативный удалённый сервер — только URL (и заголовки, если нужен ключ), без Node.js.
     private static CatalogEntry Remote(
         string id, string title, string description, string url, string category,
-        string? note = null, CatalogInput[]? inputs = null, string[]? extraArgs = null,
-        Dictionary<string, string>? env = null, bool community = false) =>
-        new(id, title, description, "npx", ["-y", RemoteBridge, url, .. extraArgs ?? []],
-            Env: env, Inputs: inputs, Note: note ?? OAuthNote, Category: category, Community: community, StartupSeconds: 240);
+        string? note = null, CatalogInput[]? inputs = null, Dictionary<string, string>? headers = null) =>
+        new(id, title, description, string.Empty, [],
+            Inputs: inputs, Note: note ?? OAuthNote, Category: category, Url: url, Headers: headers);
+
+    // Старый SSE-транспорт (/sse): нативный Streamable HTTP его не понимает — остаётся мост mcp-remote.
+    private static CatalogEntry RemoteSse(
+        string id, string title, string description, string url, string category, string? note = null) =>
+        new(id, title, description, "npx", ["-y", RemoteBridge, url],
+            Note: (note ?? OAuthNote) + " Нужен Node.js (npx).", Category: category, StartupSeconds: 240);
 
     private static CatalogEntry Npx(
         string id, string title, string description, string package, string category,
@@ -67,8 +80,6 @@ public static class McpCatalog
         string? note = null, bool community = false, int startup = 0) =>
         new(id, title, description, "npx", ["-y", package, .. args ?? []],
             Env: env, Inputs: inputs, Note: note, Category: category, Community: community, StartupSeconds: startup);
-
-    private static string[] Header(string name) => ["--header", $"{name}:" + "${AUTH_HEADER}"];
 
     public static readonly IReadOnlyList<CatalogEntry> Entries =
     [
@@ -83,16 +94,10 @@ public static class McpCatalog
             "chrome-devtools-mcp@1.12.0", "Разработка",
             note: "Нужен установленный Google Chrome."),
 
-        new("context7", "Context7 (Upstash)",
+        Remote("context7", "Context7 (Upstash)",
             "Актуальная документация и примеры для любых библиотек и фреймворков — агент меньше ошибается в API новых версий.",
-            "npx", ["-y", "@upstash/context7-mcp@4.4.2"],
-            Inputs:
-            [
-                new("CONTEXT7_API_KEY", "API-ключ Context7 (необязательно, Enter — пропустить)",
-                    "Без ключа работает с ограничением запросов; ключ — бесплатно на context7.com/dashboard.",
-                    Optional: true, ArgIfSet: "--api-key=${secret:CONTEXT7_API_KEY}"),
-            ],
-            Note: ForeignNote),
+            "https://mcp.context7.com/mcp", "Разработка",
+            note: "Без ключа работает с ограничением запросов; ключ (бесплатно на context7.com/dashboard) добавляется заголовком CONTEXT7_API_KEY в /mcp config. " + ForeignNote),
 
         Remote("deepwiki", "DeepWiki (Cognition)",
             "Документация и разбор любого публичного репозитория GitHub: архитектура, ответы на вопросы по коду. Без ключа.",
@@ -102,30 +107,23 @@ public static class McpCatalog
             "Репозитории, issues, pull request, Actions, code scanning, проекты — весь GitHub через официальный сервер. Агент и без него умеет клонировать и пушить; этот добавляет API.",
             "https://api.githubcopilot.com/mcp/", "Разработка",
             inputs: [new("GITHUB_PAT", "Personal access token GitHub", "github.com/settings/tokens → fine-grained token с нужными правами (чтение — Metadata, Issues, Pull requests).")],
-            extraArgs: Header("Authorization"), env: new() { ["AUTH_HEADER"] = "Bearer ${secret:GITHUB_PAT}" },
+            headers: new() { ["Authorization"] = "Bearer ${secret:GITHUB_PAT}" },
             note: ForeignNote),
 
-        new("sentry", "Sentry",
-            "Ошибки и падения из продакшена: агент читает стектрейсы, события и issues и сразу чинит код.",
-            "npx", ["-y", "@sentry/mcp-server@0.42.0", "--access-token=${secret:SENTRY_TOKEN}"],
-            Inputs:
-            [
-                new("SENTRY_TOKEN", "User Auth Token Sentry",
-                    "sentry.io → User Settings → Personal Tokens (User Auth Tokens) → Create New Token; права: org:read, project:read, event:read."),
-                new("SENTRY_HOST", "Адрес своего Sentry (только self-hosted, Enter — sentry.io)",
-                    "Например sentry.mycompany.ru.", Secret: false, Optional: true, ArgIfSet: "--host=${secret:SENTRY_HOST}"),
-            ],
-            Note: "sentry.io из России может быть недоступен без VPN; self-hosted Sentry работает напрямую."),
+        Remote("sentry", "Sentry",
+            "Ошибки и падения из продакшена: агент читает стектрейсы, события и issues и сразу чинит код. Вход в браузере, токен копировать не нужно.",
+            "https://mcp.sentry.dev/mcp", "Разработка",
+            note: OAuthNote + " Self-hosted Sentry подключается своим сервером: /mcp add <имя> <команда>. " + ForeignNote),
 
         Remote("linear", "Linear",
             "Задачи, проекты и циклы Linear: агент читает, создаёт и обновляет issues.",
             "https://mcp.linear.app/mcp", "Разработка", note: OAuthNote + " " + ForeignNote),
 
-        Remote("atlassian", "Atlassian (Jira и Confluence)",
+        RemoteSse("atlassian", "Atlassian (Jira и Confluence)",
             "Задачи Jira и страницы Confluence: поиск, чтение, создание и обновление.",
             "https://mcp.atlassian.com/v1/sse", "Разработка", note: OAuthNote + " " + ForeignNote),
 
-        Remote("asana", "Asana",
+        RemoteSse("asana", "Asana",
             "Задачи, проекты и портфели Asana.",
             "https://mcp.asana.com/sse", "Разработка", note: OAuthNote + " " + ForeignNote),
 
@@ -192,26 +190,7 @@ public static class McpCatalog
             ],
             note: "INSERT/UPDATE/DELETE выключены по умолчанию в самом сервере.", community: true),
 
-        Npx("memory", "Память (граф знаний)",
-            "Долгая память агента на вашем ПК: факты, сущности и связи между ними сохраняются между сеансами.",
-            "@modelcontextprotocol/server-memory@2.0.0", "Служебные"),
-
-        Npx("sequential-thinking", "Последовательное мышление",
-            "Пошаговое рассуждение для сложных задач: агент разбивает проблему на шаги и пересматривает их.",
-            "@modelcontextprotocol/server-sequential-thinking@2.0.0", "Служебные"),
-
         // ── Дизайн и документы ───────────────────────────────────────────────
-        new("figma", "Figma (Framelink)",
-            "Макеты Figma для вёрстки: агент получает структуру, размеры, цвета и тексты фрейма по ссылке.",
-            "npx", ["-y", "figma-developer-mcp@0.13.2", "--stdio"],
-            Env: new() { ["FIGMA_API_KEY"] = "${secret:FIGMA_API_KEY}" },
-            Inputs:
-            [
-                new("FIGMA_API_KEY", "Personal access token Figma",
-                    "Figma → Settings → Security → Personal access tokens → Generate new token (права на чтение файлов)."),
-            ],
-            Note: ForeignNote, Category: "Дизайн и документы"),
-
         Remote("figma-official", "Figma (официальный)",
             "Официальный сервер Figma: макеты, компоненты, переменные дизайн-системы, Code Connect — вход в браузере, без токена.",
             "https://mcp.figma.com/mcp", "Дизайн и документы", note: OAuthNote + " " + ForeignNote),
@@ -219,30 +198,11 @@ public static class McpCatalog
         Remote("figma-desktop", "Figma Dev Mode (локальный)",
             "Выделите фрейм в приложении Figma — агент увидит именно его. Работает через приложение Figma на этом ПК.",
             "http://127.0.0.1:3845/mcp", "Дизайн и документы",
-            note: "Нужно приложение Figma с включённым Dev Mode MCP Server (Preferences → Enable Dev Mode MCP Server) и открытый файл.",
-            extraArgs: ["--allow-http"]),
+            note: "Нужно приложение Figma с включённым Dev Mode MCP Server (Preferences → Enable Dev Mode MCP Server) и открытый файл."),
 
-        new("notion", "Notion (по токену)",
-            "Страницы и базы Notion: ТЗ, заметки, задачи — агент читает и обновляет их.",
-            "npx", ["-y", "@notionhq/notion-mcp-server@2.5.2"],
-            Env: new() { ["NOTION_TOKEN"] = "${secret:NOTION_TOKEN}" },
-            Inputs:
-            [
-                new("NOTION_TOKEN", "Internal Integration Secret (ntn_…)",
-                    "notion.so/profile/integrations → New integration → Internal; затем на нужных страницах «…» → Connections → добавить интеграцию."),
-            ],
-            Note: ForeignNote, Category: "Дизайн и документы"),
-
-        Remote("notion-oauth", "Notion (вход в браузере)",
-            "Тот же Notion без ручных токенов: вход через браузер, доступ к тем страницам, которые разрешите.",
+        Remote("notion-oauth", "Notion",
+            "Страницы и базы Notion: ТЗ, заметки, задачи — агент читает и обновляет их. Вход через браузер, доступ к тем страницам, которые разрешите.",
             "https://mcp.notion.com/mcp", "Дизайн и документы", note: OAuthNote + " " + ForeignNote),
-
-        Npx("airtable", "Airtable",
-            "Базы и таблицы Airtable: чтение, создание и обновление записей.",
-            "airtable-mcp-server@1.14.0", "Дизайн и документы",
-            env: new() { ["AIRTABLE_API_KEY"] = "${secret:AIRTABLE_API_KEY}" },
-            inputs: [new("AIRTABLE_API_KEY", "Personal access token Airtable", "airtable.com/create/tokens → права data.records:read/write и schema.bases:read.")],
-            note: ForeignNote, community: true),
 
         Remote("dropbox", "Dropbox",
             "Файлы Dropbox: поиск, чтение, загрузка.",
@@ -260,21 +220,6 @@ public static class McpCatalog
         Remote("slack", "Slack (официальный)",
             "Каналы, сообщения и поиск по Slack: вход в браузере, доступ только к тому, что разрешите.",
             "https://mcp.slack.com/mcp", "Мессенджеры", note: OAuthNote + " " + ForeignNote),
-
-        Npx("slack-bot", "Slack (бот-токен)",
-            "Slack через токен своего бота: отправка сообщений, ответы в тредах, реакции, чтение каналов.",
-            "@modelcontextprotocol/server-slack@2025.4.25", "Мессенджеры",
-            env: new()
-            {
-                ["SLACK_BOT_TOKEN"] = "${secret:SLACK_BOT_TOKEN}",
-                ["SLACK_TEAM_ID"] = "${secret:SLACK_TEAM_ID}",
-            },
-            inputs:
-            [
-                new("SLACK_BOT_TOKEN", "Bot User OAuth Token (xoxb-…)", "api.slack.com/apps → ваше приложение → OAuth & Permissions."),
-                new("SLACK_TEAM_ID", "ID рабочего пространства (T…)", "Открывается в адресе Slack в браузере.", Secret: false),
-            ],
-            note: "Официальный сервер Anthropic, сейчас в архиве. " + ForeignNote),
 
         // TELEGRAM_ACCOUNT: вход в личный аккаунт (MTProto) — видит историю и переписку целиком, в отличие от бота.
         new("telegram", "Telegram (личный аккаунт)",
@@ -311,13 +256,6 @@ public static class McpCatalog
             "tavily-mcp@0.2.22", "Поиск и веб",
             env: new() { ["TAVILY_API_KEY"] = "${secret:TAVILY_API_KEY}" },
             inputs: [new("TAVILY_API_KEY", "API-ключ Tavily", "app.tavily.com → API Keys (есть бесплатный лимит).")],
-            note: ForeignNote),
-
-        Npx("brave-search", "Brave Search",
-            "Веб-, новостной, видео- и картиночный поиск Brave.",
-            "@brave/brave-search-mcp-server@2.1.4", "Поиск и веб",
-            env: new() { ["BRAVE_API_KEY"] = "${secret:BRAVE_API_KEY}" },
-            inputs: [new("BRAVE_API_KEY", "API-ключ Brave Search", "brave.com/search/api → получить ключ (есть бесплатный план).")],
             note: ForeignNote),
 
         Npx("firecrawl", "Firecrawl",
@@ -376,17 +314,7 @@ public static class McpCatalog
         // ── РФ ───────────────────────────────────────────────────────────────
         // Яндекс Диск, Telegram-бот, ВКонтакте, Битрикс24, Трекер, Метрика, DaData, МойСклад, amoCRM, ЮKassa и курсы ЦБ
         // подключаются без Node.js командой /connect — это встроенные коннекторы (см. ServiceCatalog).
-        Remote("dadata-mcp", "DaData (официальный MCP)",
-            "Официальный MCP DaData: проверка контрагентов по ИНН (ЕГРЮЛ, финансы, лицензии), адреса и ФИАС, геокодирование. Ключи — на dadata.ru.",
-            "https://mcp.dadata.ru/mcp", "РФ",
-            inputs:
-            [
-                new("DADATA_API_KEY", "API-ключ DaData", "dadata.ru → Профиль → API-ключ."),
-                new("DADATA_SECRET_KEY", "Секретный ключ DaData", "Там же, рядом с API-ключом."),
-            ],
-            extraArgs: Header("Authorization"), env: new() { ["AUTH_HEADER"] = "Bearer ${secret:DADATA_API_KEY}:${secret:DADATA_SECRET_KEY}" },
-            note: "Данные о компаниях по полному тарифу платные; на бесплатном — базовые сведения. Простые запросы по ИНН и адресам доступны и без Node.js: /connect dadata."),
-
+        // MCP_CLEANUP: dadata-mcp удалён — дублировал встроенный /connect dadata.
         Npx("yandex-direct", "Яндекс Директ, Метрика и Вордстат",
             "Рекламные кампании Директа, статистика Метрики и частоты Вордстата: анализ и управление рекламой.",
             "@stegyan/yandex-mcp@1.2.0", "РФ",
@@ -462,8 +390,8 @@ public static class McpCatalog
             "Доски Miro: чтение и создание диаграмм, схем и стикеров.",
             "https://mcp.miro.com", "Дизайн и документы", note: OAuthNote + " " + ForeignNote),
 
-        Remote("airtable-oauth", "Airtable (вход в браузере)",
-            "Тот же Airtable без ручного токена: базы и записи по входу через браузер.",
+        Remote("airtable-oauth", "Airtable",
+            "Базы и таблицы Airtable: чтение, создание и обновление записей. Вход через браузер, без ручного токена.",
             "https://mcp.airtable.com/mcp", "Дизайн и документы", note: OAuthNote + " " + ForeignNote),
 
         Remote("todoist", "Todoist",
@@ -547,21 +475,13 @@ public static class McpCatalog
             "Контент и схемы Sanity CMS.",
             "https://mcp.sanity.io", "Данные", note: OAuthNote + " " + ForeignNote),
 
-        Remote("square", "Square",
+        RemoteSse("square", "Square",
             "Платежи, каталог и заказы Square.",
             "https://mcp.squareup.com/sse", "Бизнес и платежи", note: OAuthNote + " " + ForeignNote),
 
-        Remote("wix", "Wix",
+        RemoteSse("wix", "Wix",
             "Сайты Wix: страницы, CMS, магазин, бронирования.",
             "https://mcp.wix.com/sse", "Бизнес и платежи", note: OAuthNote + " " + ForeignNote),
-
-        Remote("apify", "Apify",
-            "Тысячи готовых скрейперов и автоматизаций (соцсети, карты, маркетплейсы, сайты).",
-            "https://mcp.apify.com", "Поиск и веб", note: OAuthNote + " " + ForeignNote),
-
-        Remote("exa", "Exa (поиск)",
-            "Нейропоиск в вебе и по коду: страницы, статьи, компании. Без ключа (с ограничением запросов).",
-            "https://mcp.exa.ai/mcp", "Поиск и веб", note: ForeignNote),
 
         Npx("mapbox", "Mapbox",
             "Геокодинг, маршруты, изохроны и поиск мест Mapbox.",
