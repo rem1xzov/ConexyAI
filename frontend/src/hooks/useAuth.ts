@@ -18,7 +18,7 @@ import {
 import { onTokenRefreshed, onUnauthorized } from '../api/client';
 import type { UserProfile } from '../types/api';
 import { userIdFromToken } from '../utils/authToken';
-import { takePkceVerifier } from '../utils/mobile';
+import { isMobileApp, takePkceVerifier } from '../utils/mobile';
 
 const STORAGE_KEY = 'conexy_auth';
 
@@ -49,41 +49,73 @@ function statusOf(e: unknown): number | undefined {
   return (e as { response?: { status?: number } } | null)?.response?.status;
 }
 
-function readStoredToken(): string | null
-{
-  // SESSION_COOKIE_ONLY: legacy JWTs are removed, not adopted. The HttpOnly cookie is the
-  // persistent web session; keeping a second bearer copy in Web Storage defeats its protection.
-  try
-  {
-    localStorage.removeItem(STORAGE_KEY);
-  }
-  catch
-  {
-    // Storage can be unavailable; cookie authentication still works.
-  }
-  return null;
+interface StoredAuth {
+  token: string;
+  expiresAtUtc: string;
 }
 
-function readStoredExpiry(): number | null
-{
-  // SESSION_COOKIE_ONLY: expiry comes from /api/auth/session, not Web Storage.
-  return null;
+/**
+ * MOBILE_SESSION_KEEP: на сайте постоянная сессия — только HttpOnly-cookie, JWT в localStorage не
+ * держим (SESSION_COOKIE_ONLY, чтобы будущий XSS не увёл bearer-токен). Внутри Android-оболочки
+ * cookie WebView может потеряться (сброс данных приложения, переустановка, выгрузка процесса), и
+ * тогда приложение оставалось без входа. Поэтому родному приложению разрешаем свой запасной токен:
+ * его WebView грузит только наш origin, а скрипты в артефактах на Android выключены.
+ */
+function keepsOwnToken(): boolean {
+  try {
+    return isMobileApp();
+  } catch {
+    return false;
+  }
 }
 
-function storeAuth(token: string, expiresAtUtc: string): void
-{
-  // The token lives only in React/interceptor memory. Persistent authentication is
-  // the HttpOnly cookie set by login, handoff and /api/auth/session.
-  try
-  {
-    localStorage.removeItem(STORAGE_KEY);
+function readStoredToken(): string | null {
+  if (!keepsOwnToken()) {
+    // SESSION_COOKIE_ONLY (web): a second bearer copy in Web Storage defeats the cookie protection.
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Storage can be unavailable; cookie authentication still works.
+    }
+    return null;
   }
-  catch
-  {
-    // Ignore unavailable Web Storage.
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredAuth;
+    if (!parsed.token || !parsed.expiresAtUtc) return null;
+    if (new Date(parsed.expiresAtUtc).getTime() <= Date.now()) return null;
+    return parsed.token;
+  } catch {
+    return null;
   }
-  void token;
-  void expiresAtUtc;
+}
+
+function readStoredExpiry(): number | null {
+  if (!keepsOwnToken()) return null;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredAuth;
+    if (!parsed.expiresAtUtc) return null;
+    const ms = new Date(parsed.expiresAtUtc).getTime();
+    return Number.isFinite(ms) ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeAuth(token: string, expiresAtUtc: string): void {
+  try {
+    if (!keepsOwnToken()) {
+      // SESSION_COOKIE_ONLY (web): token lives only in React/interceptor memory.
+      localStorage.removeItem(STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ token, expiresAtUtc }));
+  } catch {
+    // Storage can be unavailable; the in-memory token still covers this run.
+  }
 }
 
 function clearStoredAuth(): void {
@@ -191,6 +223,10 @@ const SSO_ATTEMPT_KEY = 'conexy_sso_attempted';
 
 /** Sends the browser to the partner domain for a session handoff; false when it is not worth it. */
 function redirectForDomainSso(): boolean {
+  // DOMAIN_SSO_WEB_ONLY: это переход на соседний домен верхним уровнем. В Android-оболочке такие
+  // хосты не входят в allowNavigation, поэтому Capacitor открыл бы их в системном Chrome и
+  // «выбросил» пользователя из приложения. В приложении SSO не нужно: у него своя сессия.
+  if (isMobileApp()) return false;
   const partner = PRODUCT_PARTNER_HOSTS[window.location.hostname.toLowerCase()];
   if (!partner) return false;
   if (new URLSearchParams(window.location.search).get('sso') === 'none') return false;
@@ -208,9 +244,10 @@ function redirectForDomainSso(): boolean {
 
 /**
  * Authentication hook. On mount it first tries the httpOnly session cookie (GitHub OAuth or
- * email login) via <c>GET /api/auth/session</c>; the JWT is persisted to localStorage for the
- * <c>Authorization: Bearer</c> header and SignalR. Exposes <c>login</c>, <c>register</c> and
- * <c>logout</c> for the auth UI, plus the current <c>user</c> profile.
+ * email login) via <c>GET /api/auth/session</c>. The website keeps no bearer copy (cookie only);
+ * the Android shell keeps its own token as a fallback, because the WebView cookie store can be
+ * lost independently of the app. Exposes <c>login</c>, <c>register</c> and <c>logout</c> for the
+ * auth UI, plus the current <c>user</c> profile.
  */
 export function useAuth() {
   const { t } = useTranslation();
@@ -365,8 +402,18 @@ export function useAuth() {
         if (cancelled) return;
         if (statusOf(e) === 401) {
           // DOMAIN_SSO: на этом домене входа нет — возможно, он есть на соседнем. Уходим на
-          // переход за одноразовым кодом и возвращаемся сюда уже с сессией.
+          // переход за одноразовым кодом и возвращаемся сюда уже с сессией. Только для сайта:
+          // в приложении это выбросило бы пользователя в Chrome (см. redirectForDomainSso).
           if (!storedToken && redirectForDomainSso()) return;
+          // MOBILE_SESSION_KEEP: в приложении есть свой запасной bearer-токен — продолжаем с ним.
+          // Если он действительно отозван, первый же запрос с ним даст 401 и onUnauthorized
+          // штатно завершит сессию с понятным сообщением.
+          if (storedToken) {
+            tokenRef.current = storedToken;
+            setToken(storedToken);
+            setInitializing(false);
+            return;
+          }
           // SESSION_COOKIE_LOST: 401 от /auth/session означает только «нет валидной cookie» — а не
           // «нет аккаунта». Cookie живёт отдельно от токена: её могут не проставить (http вместо https
           // для Secure-cookie), потерять (блокировка cookie, ITP в Safari, чистка браузера) или она
