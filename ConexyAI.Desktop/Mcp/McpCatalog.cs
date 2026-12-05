@@ -133,10 +133,6 @@ public static class McpCatalog
             "Проекты и деплои Vercel: логи сборок, статус, документация.",
             "https://mcp.vercel.com", "Облака и инфраструктура", note: OAuthNote + " " + ForeignNote),
 
-        Remote("cloudflare-docs", "Cloudflare (документация)",
-            "Актуальная документация Cloudflare: Workers, Pages, R2, D1. Без ключа.",
-            "https://docs.mcp.cloudflare.com/mcp", "Облака и инфраструктура", note: ForeignNote),
-
         Remote("neon", "Neon (Postgres)",
             "Базы Neon: проекты, ветки, схема и SQL-запросы.",
             "https://mcp.neon.tech/mcp", "Данные", note: OAuthNote + " " + ForeignNote),

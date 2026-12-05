@@ -275,6 +275,25 @@ public class AuthController : ControllerBase
         return Ok(new { code });
     }
 
+    /// <summary>Exchanges a full session for a two-minute token usable only by the SignalR hub.</summary>
+    [HttpPost("hub-ticket")]
+    [Authorize]
+    [EnableRateLimiting(AuthRateLimitPolicies.DeviceToken)]
+    public async Task<IActionResult> HubTicket(CancellationToken ct)
+    {
+        if (!User.TryGetUserId(out var userId))
+            return Unauthorized();
+        var user = await _userRepository.GetByIdAsync(userId, ct);
+        if (user is null)
+            return Unauthorized();
+
+        Guid? deviceKeyId = Guid.TryParse(User.FindFirst(ITokenService.DeviceKeyIdClaim)?.Value, out var keyId)
+            ? keyId
+            : null;
+        Response.Headers.CacheControl = "no-store";
+        return Ok(_tokenService.CreateHubToken(user, deviceKeyId));
+    }
+
     // DOMAIN_SSO: первый шаг переноса сессии. Вызывается обычным переходом браузера (не fetch),
     // поэтому cookie этого домена приходит сама. Есть вход — выдаём код и уводим на соседний
     // домен; нет входа — возвращаем человека туда, откуда он пришёл, с пометкой sso=none.
@@ -862,7 +881,7 @@ public class AuthController : ControllerBase
         // выбрасывает эту Secure-cookie, и тогда сессия не переживёт даже перезагрузки страницы;
         // клиент вытягивает это своим токеном, но причину стоит искать здесь.
         // SEC_COOKIE_PREFIX: __Host- требует Secure + Path=/ + без Domain. Secure ставим всегда, не
-        // глядя на Request.IsHttps: за nginx/Cloudflare схема запроса к бэкенду — http. Chrome/Firefox
+        // глядя на Request.IsHttps: за nginx схема запроса к бэкенду — http. Chrome/Firefox
         // принимают Secure-cookie и на http://localhost, так что локальная разработка не ломается.
         Response.Cookies.Append(AuthCookieName, token.Token, AuthCookieOptions(token.ExpiresAtUtc));
         Response.Cookies.Delete(LegacyAuthCookieName);

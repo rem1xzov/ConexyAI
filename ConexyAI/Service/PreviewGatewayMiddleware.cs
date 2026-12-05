@@ -60,7 +60,7 @@ public sealed partial class PreviewGatewayMiddleware
             context.Response.Cookies.Append(CookieName, info.Token, new CookieOptions
             {
                 HttpOnly = true,
-                // SEC_COOKIE_PREFIX: за Cloudflare/nginx сервер превью слушает только :80, и IsHttps был всегда
+                // SEC_COOKIE_PREFIX: за nginx сервер превью слушает только :80, и IsHttps был всегда
                 // false — cookie с токеном уходила без Secure. Вне Development превью открывается только по https.
                 Secure = context.Request.IsHttps || !_environment.IsDevelopment(),
                 SameSite = SameSiteMode.Lax,

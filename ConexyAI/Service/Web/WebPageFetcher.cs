@@ -428,7 +428,7 @@ public sealed class WebPageFetcher : IWebPageFetcher, IDisposable
         MaxResponseHeadersLength = 64,
     };
 
-    private static SocketsHttpHandler CreatePinnedHandler(PublicUrlGuard guard) => new()
+    internal static SocketsHttpHandler CreatePinnedHandler(PublicUrlGuard guard) => new()
     {
         AllowAutoRedirect = false,
         UseProxy = false,

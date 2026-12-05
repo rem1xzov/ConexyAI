@@ -119,6 +119,9 @@ async Task RunAsync(string name, Func<Task> test)
         failures++;
         Console.WriteLine($"FAIL  {name}");
         Console.WriteLine($"      {ex.GetType().Name}: {ex.Message}");
+        // TEST_TRACE: full stack for environmental failures (e.g. file ACLs) without a debugger.
+        if (Environment.GetEnvironmentVariable("CONEXY_TEST_TRACE") == "1")
+            Console.WriteLine(ex);
     }
 }
 

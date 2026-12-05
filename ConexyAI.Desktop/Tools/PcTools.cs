@@ -169,10 +169,11 @@ public sealed class PcTools : IDisposable
             return ToolResult.Fail("Нужен абсолютный http(s) URL, например http://localhost:5000/health.");
 
         var method = (args.Str("method") ?? "GET").ToUpperInvariant();
-        await EnsureHostAllowed(uri, "HTTP-запрос в интернет", $"{method} {url}", ct);
-
         var headers = args.Dict("headers");
         var body = args.Str("body");
+        await EnsureHostAllowed(uri, "HTTP-запрос", $"{method} {url}", ct,
+            sensitive: IsSensitiveRequest(method, headers, body));
+
         HttpRequestMessage Build(Uri target, string verb, bool withBody, bool sameHost)
         {
             var request = new HttpRequestMessage(new HttpMethod(verb), target);
@@ -213,8 +214,10 @@ public sealed class PcTools : IDisposable
                 var next = location.IsAbsoluteUri ? location : new Uri(current, location);
                 if (next.Scheme is not ("http" or "https"))
                     return ToolResult.Fail($"Редирект на неподдерживаемый адрес: {next}");
-                // Каждый новый хост — по той же политике, что и первый запрос.
-                await EnsureHostAllowed(next, "HTTP-редирект в интернет", $"{verb} {next}\n(редирект с {current.Host})", ct);
+                // Каждый новый хост — по той же политике, что и первый запрос. Редирект на loopback
+                // не считается «безопасной пробой»: иначе внешний сайт уводил бы запрос на локальные API.
+                await EnsureHostAllowed(next, "HTTP-редирект", $"{verb} {next}\n(редирект с {current.Host})", ct,
+                    sensitive: IsSensitiveRequest(verb, headers, withBody ? body : null), allowLocalProbe: false);
                 if (code == 303 || code is 301 or 302 && verb == "POST")
                 {
                     verb = "GET";
@@ -242,14 +245,34 @@ public sealed class PcTools : IDisposable
         }
     }
 
+    private static bool IsSensitiveRequest(string method, IReadOnlyDictionary<string, string> headers, string? body) =>
+        method is not ("GET" or "HEAD")
+        || body is not null
+        || headers.Keys.Any(name => name.Equals("Authorization", StringComparison.OrdinalIgnoreCase)
+                                      || name.Equals("Cookie", StringComparison.OrdinalIgnoreCase)
+                                      || name.Equals("Proxy-Authorization", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>
-    /// К localhost — свободно (проверка своих сервисов). Во внешний интернет — с подтверждением хоста:
-    /// иначе письмо/документ с внедрённой инструкцией может вывести данные с ПК без ведома пользователя.
+    /// Во внешний интернет — с подтверждением хоста: иначе письмо/документ с внедрённой
+    /// инструкцией может вывести данные с ПК без ведома пользователя.
     /// </summary>
-    private async Task EnsureHostAllowed(Uri uri, string title, string details, CancellationToken ct)
+    internal async Task EnsureHostAllowed(Uri uri, string title, string details, CancellationToken ct,
+        bool sensitive = false, bool allowLocalProbe = true)
     {
         if (uri.IsLoopback)
+        {
+            // LOOPBACK_APPROVAL: локальные административные API не менее чувствительны, чем внешние.
+            // Без вопроса оставляем только безусловный health/root GET без тела и credentials, и
+            // только для ЯВНО указанного пользователем URL — редирект на loopback всегда спрашивает.
+            var safeProbe = allowLocalProbe
+                            && !sensitive
+                            && uri.AbsolutePath is "/" or "/health" or "/api/health"
+                            && uri.Query.Length == 0;
+            if (safeProbe)
+                return;
+            await Require("Локальный HTTP-запрос", $"{details}\n({uri.GetLeftPart(UriPartial.Authority)})", ct);
             return;
+        }
         bool known;
         lock (_allowedHosts) known = _allowedHosts.Contains(uri.Host);
         if (known)

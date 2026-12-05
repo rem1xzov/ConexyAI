@@ -52,13 +52,26 @@ public sealed class SearchTools
 
         foreach (var file in candidates)
         {
-            if (new FileInfo(file).Length > MaxFileBytes)
+            // GREP_LINK_GUARD: enumeration не возвращает symlink-каталоги, но сам файл мог быть
+            // заменён ссылкой после перечисления. Каждый кандидат проверяем заново.
+            string checkedFile;
+            try
+            {
+                checkedFile = _guard.Resolve(file);
+            }
+            catch (ToolException)
+            {
+                continue;
+            }
+            if (CommandPolicy.SecretPathReason(checkedFile) is not null)
+                continue;
+            if (new FileInfo(checkedFile).Length > MaxFileBytes)
                 continue;
 
             string[] lines;
             try
             {
-                var text = File.ReadAllText(file);
+                var text = File.ReadAllText(checkedFile);
                 if (text.Contains('\0'))
                     continue;
                 lines = text.Split('\n');
@@ -67,7 +80,7 @@ public sealed class SearchTools
             catch (UnauthorizedAccessException) { continue; }
 
             searched++;
-            var relative = _guard.Relative(file);
+            var relative = _guard.Relative(checkedFile);
             var fileHits = 0;
             var lastPrinted = -1;
             for (var i = 0; i < lines.Length; i++)

@@ -80,6 +80,18 @@ export function isMobileApp(): boolean {
   return Boolean(bridge()?.isNativePlatform?.());
 }
 
+/**
+ * ARTIFACT_SANDBOX: true только в нативной Android-оболочке (в браузере и в вебе — false).
+ *
+ * Отдельно от isMobileApp(), потому что проверка нужна именно для Android-моста Capacitor:
+ * на legacy-WebView он откатывается на addJavascriptInterface, который доступен и из iframe.
+ * См. utils/artifactSandbox.ts.
+ */
+export function isNativeAndroid(): boolean {
+  const cap = bridge();
+  return Boolean(cap?.isNativePlatform?.() && cap.getPlatform?.() === 'android');
+}
+
 // MCP_OAUTH: внешняя ссылка (authorize URL сервера авторизации) открывается системным браузером:
 // вход по OAuth внутри WebView не работает, а в вебе хватает новой вкладки.
 export function openExternalUrl(url: string): void {

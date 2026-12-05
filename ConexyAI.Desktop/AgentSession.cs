@@ -134,7 +134,7 @@ public sealed class AgentSession : IAsyncDisposable
         _hub = new HubConnectionBuilder()
             .WithUrl($"{server.BaseUrl}{HubProtocol.Path}", options =>
             {
-                options.AccessTokenProvider = async () => await server.GetTokenAsync();
+                options.AccessTokenProvider = async () => (string?)await server.GetHubTicketAsync();
                 // HTTP_PROXY: SignalR и WebSocket идут через тот же прокси, что и HTTP-запросы.
                 if (server.Proxy is { } proxy)
                     options.Proxy = proxy;

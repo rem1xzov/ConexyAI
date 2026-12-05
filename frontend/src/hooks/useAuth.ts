@@ -49,43 +49,41 @@ function statusOf(e: unknown): number | undefined {
   return (e as { response?: { status?: number } } | null)?.response?.status;
 }
 
-interface StoredAuth {
-  token: string;
-  expiresAtUtc: string;
+function readStoredToken(): string | null
+{
+  // SESSION_COOKIE_ONLY: legacy JWTs are removed, not adopted. The HttpOnly cookie is the
+  // persistent web session; keeping a second bearer copy in Web Storage defeats its protection.
+  try
+  {
+    localStorage.removeItem(STORAGE_KEY);
+  }
+  catch
+  {
+    // Storage can be unavailable; cookie authentication still works.
+  }
+  return null;
 }
 
-function readStoredToken(): string | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredAuth;
-    if (!parsed.token || !parsed.expiresAtUtc) return null;
-    if (new Date(parsed.expiresAtUtc).getTime() <= Date.now()) return null;
-    return parsed.token;
-  } catch {
-    return null;
-  }
+function readStoredExpiry(): number | null
+{
+  // SESSION_COOKIE_ONLY: expiry comes from /api/auth/session, not Web Storage.
+  return null;
 }
 
-function readStoredExpiry(): number | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredAuth;
-    if (!parsed.expiresAtUtc) return null;
-    const ms = new Date(parsed.expiresAtUtc).getTime();
-    return Number.isFinite(ms) ? ms : null;
-  } catch {
-    return null;
+function storeAuth(token: string, expiresAtUtc: string): void
+{
+  // The token lives only in React/interceptor memory. Persistent authentication is
+  // the HttpOnly cookie set by login, handoff and /api/auth/session.
+  try
+  {
+    localStorage.removeItem(STORAGE_KEY);
   }
-}
-
-function storeAuth(token: string, expiresAtUtc: string): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ token, expiresAtUtc }));
-  } catch {
-    // localStorage unavailable — ignore, token remains in memory.
+  catch
+  {
+    // Ignore unavailable Web Storage.
   }
+  void token;
+  void expiresAtUtc;
 }
 
 function clearStoredAuth(): void {

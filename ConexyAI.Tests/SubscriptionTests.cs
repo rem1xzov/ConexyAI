@@ -33,6 +33,17 @@ internal static class SubscriptionTests
         TestRegistry.Add("subs COWORK_ADMISSION: legacy token Cowork keeps its own budget and reason", CoworkLegacyTokenAdmissionAsync);
         TestRegistry.Add("subs BILLING: cache hits are cheap and output is priced up (weighted tokens)", BillingAsync);
         TestRegistry.Add("subs LIMIT_RESET: Pro+ resets every pool once, others cannot", LimitResetAsync);
+        // SEC_RESET_ATOMIC: одноразовое право на сброс гасится условным UPDATE ДО сброса счётчиков,
+        // поэтому «проигравший» параллельный запрос не может обнулить лимиты без права.
+        TestRegistry.Add(
+            "subs LIMIT_RESET: the paid reset is consumed before counters are cleared",
+            ResetConsumedBeforeCountersAsync);
+        // Настоящая параллельность проверяется только на реляционном провайдере (InMemory не умеет
+        // ExecuteUpdate), поэтому тест пропускается, когда Postgres из docker-compose недоступен.
+        TestRegistry.Add(
+            "subs LIMIT_RESET_ATOMIC: parallel resets on Postgres consume the paid reset exactly once",
+            PostgresParallelResetAsync,
+            PostgresSkipReason);
         // LIMIT_ATOMIC: счётчик меняется атомарной UPDATE вместо read-modify-write под процессным локом.
         TestRegistry.Add("subs LIMIT_ATOMIC: the request charge stops exactly at the pool limit", RequestChargeGuardAsync);
         TestRegistry.Add("subs LIMIT_ATOMIC: tokens cap at the tier budget and spill into the purchased pool", TokenChargeCapAsync);
@@ -631,6 +642,142 @@ internal static class SubscriptionTests
         try { await subs.ResetLimitsAsync(admin.Id); }
         catch (AuthException) { adminSecondRefused = true; }
         Assert(adminSecondRefused, "a second admin reset within the month must be refused");
+    }
+
+    // SEC_RESET_ATOMIC: главное требование фикса — право на сброс гасится ПЕРВЫМ и атомарно, а не после
+    // сброса счётчиков. Если «проигравший» параллельный запрос всё-таки дошёл до сброса, он обнулил бы
+    // счётчики, не имея права. Здесь проверяется последовательность на InMemory: уже израсходованное
+    // право обязано отбить ResetLimitsAsync ДО сброса, а расход пользователя — остаться на месте.
+    private static async Task ResetConsumedBeforeCountersAsync()
+    {
+        await using var provider = BuildServices();
+        await using var scope = provider.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var subs = sp.GetRequiredService<ISubscriptionService>();
+        var users = sp.GetRequiredService<IUserRepository>();
+
+        var pro = await AddUserAsync(sp, SubscriptionTier.Pro);
+        var row = (await users.GetByIdAsync(pro))!;
+        row.LimitResetAvailable = true;
+        await users.UpdateAsync(row);
+        await subs.RecordAgentTokensAsync(pro, ConexyModelType.ConexyCoder, new LlmTokenUsage(UncachedInput: 500 * K));
+        await subs.RecordRequestAsync(pro, ConexyModelType.ConexyV1Flash);
+
+        // Так выглядит «другой параллельный запрос, который уже победил в гонке»: право погашено
+        // ровно один раз, повторное гашение невозможно.
+        var now = DateTime.UtcNow;
+        Assert(await users.TryConsumeLimitResetAsync(pro, isAdmin: false, now),
+            "the first consume must take the one-shot entitlement");
+        Assert(!await users.TryConsumeLimitResetAsync(pro, isAdmin: false, now),
+            "the second consume must find nothing — otherwise two parallel requests both win");
+
+        // Права нет: сброс обязан быть отбит ДО ResetAllCountersAsync, расход остаётся нетронутым.
+        var refused = false;
+        try { await subs.ResetLimitsAsync(pro); }
+        catch (AuthException) { refused = true; }
+        Assert(refused, "a reset without an entitlement must be refused");
+        var afterRefused = await subs.GetUsageAsync(pro);
+        Assert(afterRefused.AgentUsed == 500 * K && afterRefused.FlashUsed == 1,
+            $"a refused reset must not clear usage, got agent={afterRefused.AgentUsed} flash={afterRefused.FlashUsed}");
+
+        // Новая оплата Pro+ возвращает право — и тогда сброс проходит, по-прежнему один раз.
+        var refreshed = (await users.GetByIdAsync(pro))!;
+        refreshed.LimitResetAvailable = true;
+        await users.UpdateAsync(refreshed);
+
+        var cleared = await subs.ResetLimitsAsync(pro);
+        Assert(cleared.AgentUsed == 0 && cleared.FlashUsed == 0,
+            "the winning reset must clear every pool");
+        Assert(!cleared.LimitResetAvailable, "the paid reset is single-use");
+        var used = (await users.GetByIdAsync(pro))!;
+        Assert(used.LimitResetUsedAt is not null, "the reset time must be remembered");
+
+        var secondRefused = false;
+        try { await subs.ResetLimitsAsync(pro); }
+        catch (AuthException) { secondRefused = true; }
+        Assert(secondRefused, "the consumed reset must not be usable a second time");
+    }
+
+    // SEC_RESET_ATOMIC: настоящая параллельность. Несколько контекстов (как реплики бэкенда) одновременно
+    // вызывают сброс одному пользователю с ОДНИМ купленным правом: счётчики обнуляет ровно один запрос,
+    // остальные получают 409, а право не тратится дважды. InMemory не умеет условный UPDATE, поэтому
+    // тест идёт на Postgres и пропускается, когда его нет (skip-причина в реестре).
+    private static async Task PostgresParallelResetAsync()
+    {
+        var databaseName = "subs_reset_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await using (var admin = new NpgsqlConnection(AdminConnectionString()))
+            {
+                await admin.OpenAsync();
+                await using var create = admin.CreateCommand();
+                create.CommandText = $"CREATE DATABASE {databaseName}";
+                await create.ExecuteNonQueryAsync();
+            }
+
+            await using var provider = BuildServices(databaseName);
+            await using (var schema = provider.CreateAsyncScope())
+                await schema.ServiceProvider.GetRequiredService<DbConexy>().Database.EnsureCreatedAsync();
+
+            var userId = await AddUserInNewScopeAsync(provider, SubscriptionTier.Pro);
+            await using (var setup = provider.CreateAsyncScope())
+            {
+                var users = setup.ServiceProvider.GetRequiredService<IUserRepository>();
+                var user = (await users.GetByIdAsync(userId))!;
+                user.LimitResetAvailable = true; // одно-единственное купленное право на сброс
+                await users.UpdateAsync(user);
+                // Строку счётчика и расход создаём заранее: проверяем гонку гашения права, а не вставку.
+                var subs = setup.ServiceProvider.GetRequiredService<ISubscriptionService>();
+                await subs.RecordAgentTokensAsync(userId, ConexyModelType.ConexyCoder,
+                    new LlmTokenUsage(UncachedInput: 500 * K));
+                await subs.RecordRequestAsync(userId, ConexyModelType.ConexyV1Flash);
+            }
+
+            // 8 одновременных сбросов: победить должен ровно один.
+            var attempts = Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+            {
+                await using var scope = provider.CreateAsyncScope();
+                try
+                {
+                    await scope.ServiceProvider.GetRequiredService<ISubscriptionService>().ResetLimitsAsync(userId);
+                    return true;
+                }
+                catch (AuthException)
+                {
+                    return false;
+                }
+            })).ToArray();
+            var results = await Task.WhenAll(attempts);
+
+            Assert(results.Count(won => won) == 1,
+                $"exactly one parallel reset must win, got {results.Count(won => won)}");
+            Assert(results.Count(won => !won) == 7,
+                "the other parallel resets must be refused");
+
+            await using var verify = provider.CreateAsyncScope();
+            var db = verify.ServiceProvider.GetRequiredService<DbConexy>();
+            var counter = await db.UserUsageCounters.AsNoTracking().SingleAsync(x => x.UserId == userId);
+            var userAfter = await db.Users.AsNoTracking().SingleAsync(x => x.Id == userId);
+            Assert(counter.AgentTokensUsed == 0 && counter.FlashRequestsUsed == 0,
+                $"the winner must clear every pool once, got agent={counter.AgentTokensUsed} flash={counter.FlashRequestsUsed}");
+            Assert(!userAfter.LimitResetAvailable && userAfter.LimitResetUsedAt is not null,
+                "the paid reset must be consumed exactly once");
+        }
+        finally
+        {
+            try
+            {
+                await using var admin = new NpgsqlConnection(AdminConnectionString());
+                await admin.OpenAsync();
+                await using var drop = admin.CreateCommand();
+                drop.CommandText = $"DROP DATABASE IF EXISTS {databaseName} WITH (FORCE)";
+                await drop.ExecuteNonQueryAsync();
+            }
+            catch
+            {
+                // Best-effort cleanup; never mask the original test result.
+            }
+        }
     }
 
     // LIMIT_ATOMIC: начисление запроса — атомарный инкремент с проверкой лимита в WHERE, поэтому

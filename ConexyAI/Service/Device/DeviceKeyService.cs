@@ -39,14 +39,17 @@ public sealed class DeviceKeyService : IDeviceKeyService
     private readonly TimeProvider _time;
     // DEVICE_KEY_BINDING: добавлено 2026-11-29 — отзыв ключа должен гасить уже выданные токены.
     private readonly IDeviceKeyStateCache _keyStates;
+    private readonly ConexyAI.Hub.ConexyHubConnections? _hubConnections;
 
-    public DeviceKeyService(DbConexy db, IUserRepository users, ITokenService tokens, TimeProvider time, IDeviceKeyStateCache keyStates)
+    public DeviceKeyService(DbConexy db, IUserRepository users, ITokenService tokens, TimeProvider time,
+        IDeviceKeyStateCache keyStates, ConexyAI.Hub.ConexyHubConnections? hubConnections = null)
     {
         _db = db;
         _users = users;
         _tokens = tokens;
         _time = time;
         _keyStates = keyStates;
+        _hubConnections = hubConnections;
     }
 
     public async Task<IssuedDeviceKey> IssueAsync(Guid userId, string? name, CancellationToken ct)
@@ -99,6 +102,7 @@ public sealed class DeviceKeyService : IDeviceKeyService
         }
 
         _keyStates.Invalidate(keyId);
+        _hubConnections?.RevokeDevice(keyId);
         return true;
     }
 

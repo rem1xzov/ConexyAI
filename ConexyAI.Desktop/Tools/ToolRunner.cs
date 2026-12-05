@@ -24,7 +24,7 @@ public sealed class ToolRunner
     // LOOP_GUARD: счётчик чтений без правок — заслон работает даже со старой версией сервера.
     private readonly ReadLoopGuard _readGuard = new();
     // WEB_VERIFY: проверка работоспособности сайта в headless Edge/Chrome через CDP.
-    private readonly WebVerifyTool _webVerify = new();
+    private readonly WebVerifyTool _webVerify;
     // WRITE_CHURN: предел на полные перезаписи одного файла за сеанс.
     private readonly WriteChurnGuard _churnGuard = new();
     // BUILD_FILES_GUARD: агент менял файлы сборки/тестов — run_tests/get_diagnostics только с подтверждения.
@@ -66,6 +66,7 @@ public sealed class ToolRunner
         _patch = new PatchApplier(_guard);
         _shell = new ShellTool(_guard, approver, gitHubToken);
         _pc = new PcTools(_guard, approver, _shell);
+        _webVerify = new WebVerifyTool(_pc);
         _windows = new WindowTools(approver, _guard.Root);
         _computer = new ComputerTools(approver, _guard.Root, log);
         _repoMap = new ProjectMapTool(_guard.Root);

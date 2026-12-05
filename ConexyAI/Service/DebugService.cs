@@ -59,7 +59,7 @@ public class ConexyDebugService : IDebugService
 
         try
         {
-            var json = await File.ReadAllTextAsync(file, ct);
+            var json = await WorkspaceJail.ReadAllTextAsync(root, BreakpointsRelativePath, ct);
             using var doc = JsonDocument.Parse(json);
             var list = new List<DebugBreakpoint>();
             if (doc.RootElement.TryGetProperty("breakpoints", out var arr) && arr.ValueKind == JsonValueKind.Array)
@@ -75,7 +75,7 @@ public class ConexyDebugService : IDebugService
 
             return new DebugBreakpointsResult(true, list, null);
         }
-        catch (Exception ex) when (ex is JsonException or IOException)
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Could not read breakpoints for chat {ChatId}", chatId);
             return new DebugBreakpointsResult(true, Array.Empty<DebugBreakpoint>(), null);
@@ -99,10 +99,8 @@ public class ConexyDebugService : IDebugService
 
         try
         {
-            Directory.CreateDirectory(Path.Combine(root, ".conexy"));
-            var file = Path.Combine(root, BreakpointsRelativePath.Replace('/', Path.DirectorySeparatorChar));
             var json = JsonSerializer.Serialize(new { breakpoints = clean }, BreakpointJson);
-            await File.WriteAllTextAsync(file, json, Encoding.UTF8, ct);
+            await WorkspaceJail.WriteAllTextAsync(root, BreakpointsRelativePath, json, ct);
             return new DebugBreakpointsResult(true, clean, null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -127,7 +125,7 @@ public class ConexyDebugService : IDebugService
         string fullEntry;
         try
         {
-            fullEntry = _workspace.ValidateWorkspacePath(Path.GetFullPath(Path.Combine(root, entry.Replace('/', Path.DirectorySeparatorChar))));
+            fullEntry = WorkspaceJail.Resolve(root, entry);
         }
         catch (UnauthorizedAccessException)
         {
@@ -147,11 +145,6 @@ public class ConexyDebugService : IDebugService
         // whole execution inside the project is recorded (a bounded step replay).
         var recordAll = request.RecordAll || breakpoints.Count == 0;
 
-        var directory = Path.Combine(root, ".conexy");
-        var harnessFile = Path.Combine(root, HarnessRelativePath.Replace('/', Path.DirectorySeparatorChar));
-        var configFile = Path.Combine(root, ConfigRelativePath.Replace('/', Path.DirectorySeparatorChar));
-        var traceFile = Path.Combine(root, TraceRelativePath.Replace('/', Path.DirectorySeparatorChar));
-
         var config = new
         {
             target = "/workspace/" + entry,
@@ -165,10 +158,9 @@ public class ConexyDebugService : IDebugService
 
         try
         {
-            Directory.CreateDirectory(directory);
-            await File.WriteAllTextAsync(harnessFile, HarnessScript, Encoding.UTF8, ct);
-            await File.WriteAllTextAsync(configFile, JsonSerializer.Serialize(config), Encoding.UTF8, ct);
-            if (File.Exists(traceFile)) File.Delete(traceFile);
+            await WorkspaceJail.WriteAllTextAsync(root, HarnessRelativePath, HarnessScript, ct);
+            await WorkspaceJail.WriteAllTextAsync(root, ConfigRelativePath, JsonSerializer.Serialize(config), ct);
+            TryDelete(root, TraceRelativePath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -194,39 +186,36 @@ public class ConexyDebugService : IDebugService
         }
         finally
         {
-            TryDelete(configFile);
-            TryDelete(harnessFile);
+            TryDelete(root, ConfigRelativePath);
+            TryDelete(root, HarnessRelativePath);
         }
 
         if (run.ErrorType is "workspace_not_found")
         {
-            TryDelete(traceFile);
+            TryDelete(root, TraceRelativePath);
             return Failed("NO_WORKSPACE");
         }
         if (run.ErrorType is "spawn_failed")
         {
-            TryDelete(traceFile);
+            TryDelete(root, TraceRelativePath);
             return new DebugResult(false, "python", Array.Empty<DebugStep>(), run.Output, null, "SANDBOX_UNAVAILABLE", false, run.ExitCode);
-        }
-
-        if (!File.Exists(traceFile))
-        {
-            var error = run.WasTimedOut ? "TIMEOUT" : "DEBUG_FAILED";
-            return new DebugResult(false, "python", Array.Empty<DebugStep>(), run.Output, null, error, false, run.ExitCode);
         }
 
         string traceJson;
         try
         {
-            traceJson = await File.ReadAllTextAsync(traceFile, ct);
+            traceJson = await WorkspaceJail.ReadAllTextAsync(root, TraceRelativePath, ct);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new DebugResult(false, "python", Array.Empty<DebugStep>(), run.Output, null, "DEBUG_FAILED", false, run.ExitCode);
+            // DEBUG_TIMEOUT: без файла трассировки таймаут процесса и настоящая ошибка отладки —
+            // разные исходы: клиент по TIMEOUT предлагает увеличить лимит, а не чинить скрипт.
+            var error = run.WasTimedOut ? "TIMEOUT" : "DEBUG_FAILED";
+            return new DebugResult(false, "python", Array.Empty<DebugStep>(), run.Output, null, error, false, run.ExitCode);
         }
         finally
         {
-            TryDelete(traceFile);
+            TryDelete(root, TraceRelativePath);
         }
 
         return ParseTrace(traceJson, run);
@@ -283,9 +272,13 @@ public class ConexyDebugService : IDebugService
 
     private static string Normalize(string path) => path.Replace('\\', '/').TrimStart('/');
 
-    private static void TryDelete(string path)
+    private static void TryDelete(string root, string relativePath)
     {
-        try { if (File.Exists(path)) File.Delete(path); }
+        try
+        {
+            var real = WorkspaceJail.Resolve(root, relativePath);
+            if (File.Exists(real)) File.Delete(real);
+        }
         catch { /* best effort */ }
     }
 

@@ -234,10 +234,15 @@ public class SubscriptionService : ISubscriptionService
         var counter = await GetOrCreateAsync(userId, user, ct);
         var now = DateTime.UtcNow;
         // LIMIT_RESET: у Pro+ сброс даётся оплатой (user.LimitResetAvailable), у админа — раз в месяц.
-        var canReset = user.IsAdmin
-            ? AdminResetAvailable(user, now)
-            : IsProOrHigher(counter.Tier) && user.LimitResetAvailable;
-        if (!canReset)
+        // Это только предпроверка для понятной ошибки: бесплатному тарифу право не тратим ещё до
+        // UPDATE. Окончательное решение принимает атомарный UPDATE ниже.
+        if (!user.IsAdmin && !IsProOrHigher(counter.Tier))
+            throw new AuthException("reset_unavailable", "Сброс лимитов недоступен.", 409);
+
+        // SEC_RESET_ATOMIC: СНАЧАЛА атомарно гасим одноразовое право (флаг true -> false прямо в WHERE),
+        // и только победитель гонки доходит до сброса счётчиков. Раньше проверка флага была в памяти:
+        // два параллельных запроса оба видели true и оба расходовали один купленный сброс.
+        if (!await _userRepository.TryConsumeLimitResetAsync(userId, user.IsAdmin, now, ct))
             throw new AuthException("reset_unavailable", "Сброс лимитов недоступен.", 409);
 
         var limits = GetTierLimits(counter.Tier);
@@ -247,13 +252,6 @@ public class SubscriptionService : ISubscriptionService
             now.AddDays(limits.AgentWindowDays),
             now.AddDays(1),
             now.AddDays(limits.CoworkWindowDays), ct);
-
-        // Купленный сброс — одноразовый: гасим и запоминаем время. У админа флага оплаты нет —
-        // запоминаем только время, чтобы следующий сброс был доступен через месяц.
-        if (!user.IsAdmin)
-            user.LimitResetAvailable = false;
-        user.LimitResetUsedAt = now;
-        await _userRepository.UpdateAsync(user, ct);
 
         return await GetUsageAsync(userId, ct);
     }

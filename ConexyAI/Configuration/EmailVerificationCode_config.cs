@@ -39,5 +39,9 @@ public class EmailVerificationCode_config : IEntityTypeConfiguration<EmailVerifi
         // Lookups are always "newest code for this address" / "newest code from this IP".
         builder.HasIndex(x => x.Email);
         builder.HasIndex(x => x.LastSentIp);
+        // One live code per flow; the database enforces this across parallel requests and replicas.
+        builder.HasIndex(x => new { x.Email, x.Purpose })
+            .IsUnique()
+            .HasDatabaseName("IX_email_verification_codes_Email_Purpose");
     }
 }

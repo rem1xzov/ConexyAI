@@ -180,6 +180,14 @@ public static class AuthSecurityExtensions
             return;
         }
 
+        // HUB_TICKET: a short-lived hub credential must never become a REST session.
+        if (context.Principal.HasClaim(ITokenService.HubScopeClaim, ITokenService.HubScopeValue)
+            && !context.HttpContext.Request.Path.StartsWithSegments(HubProtocol.Path))
+        {
+            context.Fail("hub_ticket_only");
+            return;
+        }
+
         var validator = context.HttpContext.RequestServices.GetRequiredService<ITokenRevocationValidator>();
         var result = await validator.CheckAsync(context.Principal, context.HttpContext.RequestAborted);
         if (!result.IsValid)

@@ -747,6 +747,9 @@ internal static class AuthTests
         Assert(user.EmailConfirmed, "the account is confirmed when created");
         Assert(user.Email == Email && user.PasswordHash is not null, "it carries the chosen credentials");
         Assert(await sp.GetRequiredService<IEmailVerificationRepository>().GetLatestAsync(Email) is null, "the used code must be gone");
+        // EMAIL_CODE_ATOMIC: успешное подтверждение поглощает код, поэтому повтор того же кода ничего не делает.
+        var reused = await TryVerifyAsync(verification, Email, code);
+        Assert(reused is { Code: "code_expired" }, $"a used code must not work a second time, got {reused?.Code}");
         Assert((await auth.LoginAsync(Email, Pass)).Id == user.Id, "the new account logs in with its password");
 
         // --- и адрес теперь действительно занят ---

@@ -49,6 +49,9 @@ public sealed class PathGuard
             throw new ToolException($"Путь '{path}' вне рабочей папки ({Root}). Доступ запрещён.");
 
         RejectEscapingLinks(full);
+        // SECRET_PATHS: политика применяется к конечному файлу, а не только к корню проекта.
+        if (CommandPolicy.SecretPathReason(full) is { } secret)
+            throw new ToolException(secret);
         return full;
     }
 

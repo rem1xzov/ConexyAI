@@ -26,6 +26,12 @@ public interface IEmailVerificationRepository
     /// <summary>Persists a changed row (a spent attempt).</summary>
     Task UpdateAsync(EmailVerificationCodeEntity row, CancellationToken ct = default);
 
+    /// <summary>Atomically spends one attempt; false when another request already exhausted the code.</summary>
+    Task<bool> SpendAttemptAsync(EmailVerificationCodeEntity row, CancellationToken ct = default);
+
+    /// <summary>Atomically removes exactly this live code; false when another request consumed it first.</summary>
+    Task<bool> TryRemoveAsync(Guid id, CancellationToken ct = default);
+
     /// <summary>Removes every code of the address in one flow (used after a successful confirmation).</summary>
     Task RemoveAllForEmailAsync(string email, string purpose, CancellationToken ct = default);
 }
@@ -75,7 +81,61 @@ public class EmailVerificationRepository : IEmailVerificationRepository
         }
 
         _context.EmailVerificationCodes.Add(row);
+        try
+        {
+            await _context.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException ex) when (_context.Database.IsRelational() && IsUniqueViolation(ex))
+        {
+            // The unique (Email, Purpose) index is the final arbiter across replicas. A concurrent
+            // request won the race; its live code remains authoritative. Любая другая ошибка БД
+            // пробрасывается дальше, а не маскируется под «код уже отправлен».
+            throw new ConexyAI.Service.AuthException(
+                "resend_cooldown", "Код уже отправлен. Повторите запрос позже.", 400, 60);
+        }
+    }
+
+    private static bool IsUniqueViolation(DbUpdateException ex) =>
+        ex.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation };
+
+    public async Task<bool> SpendAttemptAsync(EmailVerificationCodeEntity row, CancellationToken ct = default)
+    {
+        if (_context.Database.IsRelational())
+        {
+            // One conditional UPDATE is the attempt lock: parallel guesses cannot all read 5 and write 4.
+            var spent = await _context.EmailVerificationCodes
+                .Where(c => c.Id == row.Id && c.AttemptsLeft > 0)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(
+                    c => c.AttemptsLeft, c => c.AttemptsLeft - 1), ct);
+            if (spent == 0)
+            {
+                return false;
+            }
+            await _context.Entry(row).ReloadAsync(ct);
+            return true;
+        }
+
+        var current = await _context.EmailVerificationCodes.FirstOrDefaultAsync(c => c.Id == row.Id, ct);
+        if (current is null || current.AttemptsLeft <= 0)
+            return false;
+        current.AttemptsLeft--;
         await _context.SaveChangesAsync(ct);
+        row.AttemptsLeft = current.AttemptsLeft;
+        return true;
+    }
+
+    public async Task<bool> TryRemoveAsync(Guid id, CancellationToken ct = default)
+    {
+        if (_context.Database.IsRelational())
+        {
+            return await _context.EmailVerificationCodes.Where(c => c.Id == id).ExecuteDeleteAsync(ct) > 0;
+        }
+        var current = await _context.EmailVerificationCodes.FirstOrDefaultAsync(c => c.Id == id, ct);
+        if (current is null)
+            return false;
+        _context.EmailVerificationCodes.Remove(current);
+        await _context.SaveChangesAsync(ct);
+        return true;
     }
 
     public async Task UpdateAsync(EmailVerificationCodeEntity row, CancellationToken ct = default)
@@ -99,3 +159,4 @@ public class EmailVerificationRepository : IEmailVerificationRepository
         await _context.SaveChangesAsync(ct);
     }
 }
+

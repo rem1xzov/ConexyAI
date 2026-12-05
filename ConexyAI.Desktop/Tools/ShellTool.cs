@@ -209,6 +209,10 @@ public static partial class CommandPolicy
     private static bool ArgumentInside(string token, string root, string cwd)
     {
         var value = token;
+        // WILDCARD_READONLY: раскрытие выполняет оболочка уже после проверки аргумента,
+        // поэтому wildcard не может считаться заранее проверенным путём.
+        if (value.IndexOfAny(['*', '?']) >= 0)
+            return false;
         if (value.StartsWith('-'))
         {
             var sep = value.IndexOfAny(['=', ':']);

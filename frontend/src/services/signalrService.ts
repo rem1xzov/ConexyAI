@@ -1,5 +1,6 @@
 import * as signalR from '@microsoft/signalr';
 import { recoverFromUnauthorized } from '../api/client';
+import http from '../api/client';
 import type { AgentCursorPayload, AgentStatusPayload, AgentTeamPayload, BuildProblemsPayload, DeviceDiffPayload, WorkspaceAddResultPayload, DeviceQuestionPayload, FileCreatedPayload, PendingActionPayload, SearchStatusPayload, SignalrCallbacks, StopGenerationResult, SupportMessagePayload, TaskCompletedPayload, TerminalOutputPayload, TodoUpdatePayload, ToolActionEvent } from '../types/signalr';
 // HUB_PROTOCOL: wire names come from protocol/hub-events.json via the generated constants.
 import { HUB_PATH, HubEvents, HubMethods, type HubMethodName } from '../types/hubProtocol';
@@ -335,7 +336,12 @@ class SignalrService {
   private build(): signalR.HubConnection {
     const connection = new signalR.HubConnectionBuilder()
       .withUrl(HUB_PATH, {
-        accessTokenFactory: () => this.token ?? '',
+        // HUB_TICKET: never put the long-lived account JWT in a WebSocket URL. The ticket is
+        // short-lived, hub-only and obtained through the normal Authorization-header HTTP client.
+        accessTokenFactory: async () => {
+          const { data } = await http.post<{ token: string }>('/auth/hub-ticket');
+          return data.token;
+        },
       })
       .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (context) => this.nextReconnectDelay(context) })
       // Aligned with the server: it pings every 15s and waits 120s for us. The client's default

@@ -22,8 +22,6 @@ public static class Updater
     private static readonly string[] AllowedDownloadHosts =
         ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
     private const string ReleasesApi = "https://api.github.com/repos/rem1xzov/ConexyAI/releases?per_page=20";
-    // ASSET_NAME: файл релиза называется так же, как сам клиент — conexy.exe (раньше conexy-win-x64.exe).
-    private const string AssetName = "conexy.exe";
     private const string ReleasesPage = "https://github.com/rem1xzov/ConexyAI/releases";
     private const int MaxRedirects = 5;
 
@@ -46,7 +44,7 @@ public static class Updater
     /// на релиз и файл, а контрольная сумма всё равно сверяется.
     /// </para>
     /// </summary>
-    private static async Task<string?> ExpectedSha256Async(string url, CancellationToken ct)
+    private static async Task<string?> ExpectedSha256Async(string url, string version, CancellationToken ct)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("ConexyAI-Desktop/" + Ui.Version);
@@ -56,18 +54,26 @@ public static class Updater
             return null;
         foreach (var release in doc.RootElement.EnumerateArray())
         {
+            // UPDATE_RELEASE_BINDING: ссылка и digest должны принадлежать именно тому релизу,
+            // версию которого обещал сервер, иначе возможен downgrade через старый ассет.
+            if (!release.TryGetProperty("tag_name", out var tag)
+                || !Version.TryParse((tag.GetString() ?? string.Empty).TrimStart('v'), out var releaseVersion)
+                || Norm(releaseVersion) != Norm(Version.Parse(version)))
+                continue;
             if (!release.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
                 continue;
             foreach (var asset in assets.EnumerateArray())
             {
                 if (!asset.TryGetProperty("browser_download_url", out var link) || link.GetString() != url)
                     continue;
-                // Имя принимаем любое из conexy*, кроме служебных файлов: у релиза может лежать и новый файл,
-                // и старая копия, а RID теперь несколько (win-x64, linux-x64, osx-arm64 …).
+                // RID binding: an asset for another OS/architecture has a valid GitHub digest too.
                 var name = asset.TryGetProperty("name", out var n) ? n.GetString() : null;
-                if (name is null || !name.StartsWith("conexy", StringComparison.OrdinalIgnoreCase)
-                    || name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-                    || name.EndsWith(".pem", StringComparison.OrdinalIgnoreCase))
+                var rid = UpdateSigning.CurrentRid;
+                var extension = OperatingSystem.IsWindows() ? ".exe" : string.Empty;
+                var canonicalNames = rid == "win-x64"
+                    ? new[] { "conexy.exe", "conexy-win-x64.exe" }
+                    : new[] { $"conexy-{rid}{extension}" };
+                if (name is null || !canonicalNames.Contains(name, StringComparer.OrdinalIgnoreCase))
                     continue;
                 var digest = asset.TryGetProperty("digest", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() : null;
                 if (digest is null || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
@@ -951,11 +957,14 @@ public static class Updater
         {
             // UPDATE_INTEGRITY: подписанный манифест даёт и ссылку, и SHA-256; иначе — GitHub + digest.
             if (!Uri.TryCreate(info.DownloadUrl, UriKind.Absolute, out var downloadUri)
-                || !IsAllowedDownloadUrl(downloadUri, signedManifest))
+                || !IsAllowedDownloadUrl(downloadUri, signedManifest)
+                || !Version.TryParse(info.Version, out var offeredVersion)
+                || !Version.TryParse(Ui.Version, out var runningVersion)
+                || Norm(offeredVersion) <= Norm(runningVersion))
             {
                 Ui.Error(signedManifest
-                    ? "Обновление отклонено: зеркало дало ссылку не по https. Скачайте версию вручную."
-                    : "Обновление отклонено: сервер дал ссылку не на релиз GitHub. Скачайте версию вручную со страницы релизов.");
+                    ? "Обновление отклонено: некорректная ссылка или версия не новее установленной."
+                    : "Обновление отклонено: ссылка должна вести на GitHub, а версия быть новее установленной.");
                 return null;
             }
 
@@ -965,7 +974,7 @@ public static class Updater
                 try
                 {
                     using var apiCts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                    expected = await ExpectedSha256Async(info.DownloadUrl, apiCts.Token);
+                    expected = await ExpectedSha256Async(info.DownloadUrl, info.Version!, apiCts.Token);
                 }
                 catch (Exception ex) when (ex is JsonException or HttpRequestException or TaskCanceledException)
                 {
@@ -974,7 +983,7 @@ public static class Updater
                 }
                 if (expected is null)
                 {
-                    Ui.Error($"Обновление отклонено: в релизах GitHub нет {AssetName} с этой ссылкой и контрольной суммой SHA-256. " +
+                    Ui.Error($"Обновление отклонено: в указанном релизе GitHub нет исполняемого файла текущего RID с этой ссылкой и контрольной суммой SHA-256. " +
                              $"Скачайте вручную: {ReleasesPage}");
                     return null;
                 }

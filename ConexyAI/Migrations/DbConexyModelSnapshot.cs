@@ -496,6 +496,10 @@ namespace ConexyAI.Migrations
 
                     b.HasIndex("LastSentIp");
 
+                    b.HasIndex("Email", "Purpose")
+                        .IsUnique()
+                        .HasDatabaseName("IX_email_verification_codes_Email_Purpose");
+
                     b.ToTable("email_verification_codes", (string)null);
                 });
 

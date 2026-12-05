@@ -183,6 +183,13 @@ public static class WorkspaceJail
         await WriteAllBytesAsync(root, relativePath, new UTF8Encoding(false).GetBytes(content ?? string.Empty), ct);
     }
 
+    /// <summary>Sync variant for callers that cannot await (e.g. tool-result spill during a turn).</summary>
+    public static void WriteAllText(string root, string relativePath, string content)
+    {
+        using var stream = OpenWrite(root, relativePath);
+        stream.Write(new UTF8Encoding(false).GetBytes(content ?? string.Empty));
+    }
+
     private static FileStream VerifyOrThrow(FileStream stream, string realRoot)
     {
         var opened = OpenedPath(stream);

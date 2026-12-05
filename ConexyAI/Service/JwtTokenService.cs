@@ -27,15 +27,21 @@ public class JwtTokenService : ITokenService
     public TokenResponse CreateDeviceToken(User user, Guid deviceKeyId) =>
         CreateToken(user.Id, user.IsAdmin, user.TokenVersion, fromDevice: true, deviceKeyId);
 
+    public TokenResponse CreateHubToken(User user, Guid? deviceKeyId = null) =>
+        CreateToken(user.Id, user.IsAdmin, user.TokenVersion, fromDevice: deviceKeyId.HasValue,
+            deviceKeyId, TimeSpan.FromMinutes(2), hubOnly: true);
+
     public TokenResponse CreateToken(Guid userId, bool isAdmin, int tokenVersion) =>
         CreateToken(userId, isAdmin, tokenVersion, fromDevice: false);
 
-    private TokenResponse CreateToken(Guid userId, bool isAdmin, int tokenVersion, bool fromDevice, Guid? deviceKeyId = null)
+    private TokenResponse CreateToken(Guid userId, bool isAdmin, int tokenVersion, bool fromDevice,
+        Guid? deviceKeyId = null, TimeSpan? lifetime = null, bool hubOnly = false)
     {
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_options.SigningKey));
         var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
-        var expiresAt = DateTime.UtcNow.AddMinutes(_options.AccessTokenLifetimeMinutes);
+        var lifetimeMinutes = lifetime is { } ttl ? Math.Max(1, (int)Math.Ceiling(ttl.TotalMinutes)) : _options.AccessTokenLifetimeMinutes;
+        var expiresAt = DateTime.UtcNow.AddMinutes(lifetimeMinutes);
 
         var claims = new List<Claim>
         {
@@ -49,6 +55,8 @@ public class JwtTokenService : ITokenService
             new Claim(TokenRevocationValidator.TokenVersionClaim,
                 tokenVersion.ToString(CultureInfo.InvariantCulture), ClaimValueTypes.Integer32)
         };
+        if (hubOnly)
+            claims.Add(new Claim(ITokenService.HubScopeClaim, ITokenService.HubScopeValue));
         if (fromDevice)
         {
             claims.Add(new Claim(ITokenService.DeviceSourceClaim, ITokenService.DeviceSourceValue));
@@ -69,7 +77,7 @@ public class JwtTokenService : ITokenService
         return new TokenResponse(
             new JwtSecurityTokenHandler().WriteToken(token),
             expiresAt,
-            _options.AccessTokenLifetimeMinutes);
+            lifetimeMinutes);
     }
 
     // GITHUB_OAUTH: добавлено 2026-09-19

@@ -40,6 +40,12 @@ public interface ITokenService
     /// </summary>
     TokenResponse CreateDeviceToken(User user, Guid deviceKeyId);
 
+    /// <summary>Short-lived token accepted only by the SignalR hub endpoint.</summary>
+    TokenResponse CreateHubToken(User user, Guid? deviceKeyId = null);
+
+    public const string HubScopeClaim = "scope";
+    public const string HubScopeValue = "hub";
+
     // GITHUB_OAUTH: добавлено 2026-09-19
     /// <summary>
     /// Validates a JWT (signature, issuer, audience, lifetime) and returns its expiry and claims

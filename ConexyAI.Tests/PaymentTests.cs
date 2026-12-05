@@ -10,6 +10,7 @@ using ConexyAI.Service.Payments;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Npgsql;
 
 // YOOKASSA: добавлено 2026-09-27
 /// <summary>
@@ -28,6 +29,17 @@ internal static class PaymentTests
         TestRegistry.Add("payments: the summary returns only successful payments inside the period", SummaryPeriodAsync);
         // YOOKASSA_MULTIDOMAIN: покупка с conexy.ru должна возвращать на conexy.ru.
         TestRegistry.Add("payments: the return url follows the domain the buyer used", ReturnUrlFollowsDomainAsync);
+        // SEC_PAYMENT_ATOMIC: оплаченный доступ применяется к ТЕКУЩЕЙ строке пользователя одним UPDATE,
+        // поэтому второй платёж продлевает срок, а не затирает первый (и не теряет оплату).
+        TestRegistry.Add(
+            "payments: a second payment extends the expiry instead of overwriting it", SecondPaymentExtendsAsync);
+        TestRegistry.Add("payments: an active higher tier survives buying a lower one", HigherTierKeptAsync);
+        TestRegistry.Add("payments: token top-ups accumulate in the right pool", TokenTopUpsAccumulateAsync);
+        // Настоящая гонка двух разных платежей проверяется только на Postgres (InMemory не умеет UPDATE).
+        TestRegistry.Add(
+            "payments SEC_PAYMENT_ATOMIC: parallel payments on Postgres never lose a grant",
+            PostgresParallelPaymentsAsync,
+            PostgresSkipReason);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -211,6 +223,226 @@ internal static class PaymentTests
         await service.CreateAsync(secondUser, "ProMax", default);
         Assert(client.LastReturnUrl?.StartsWith("https://conexyai.ru/?payment=return&pid=", StringComparison.Ordinal) == true,
             $"without a hint the configured base must be used, got {client.LastReturnUrl}");
+    }
+
+    // SEC_PAYMENT_ATOMIC: второй оплаченный месяц обязан ПРИБАВИТЬСЯ к уже оплаченному сроку. Старая
+    // выдача считала новый срок по копии пользователя, прочитанной до записи, поэтому при двух
+    // параллельных платежах один из них терялся (last write wins). Теперь продление — один UPDATE по
+    // текущей строке, поэтому даже последовательные платежи складываются, а не перезаписываются.
+    private static async Task SecondPaymentExtendsAsync()
+    {
+        var dbName = "payments_" + Guid.NewGuid().ToString("N");
+        await using var context = NewContext(dbName);
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, SubscriptionTier = SubscriptionTier.Free });
+        await context.SaveChangesAsync();
+
+        var payments = new PaymentRepository(context);
+        await AddSubscriptionPaymentAsync(payments, userId, "pay_ext_1", "Pro", 1);
+        await AddSubscriptionPaymentAsync(payments, userId, "pay_ext_2", "Pro", 1);
+
+        // Один сервис — как две последовательные доставки вебхука; гонка проверяется отдельным
+        // Postgres-тестом ниже.
+        var service = NewService(context, new FakeYooKassa { Status = "succeeded" });
+        var before = DateTime.UtcNow;
+        await service.HandleNotificationAsync("payment.succeeded", "pay_ext_1", "succeeded");
+
+        var firstExpiry = (await context.Users.FindAsync(userId))!.SubscriptionExpiresAt!.Value;
+        Assert(firstExpiry > before.AddMonths(1).AddMinutes(-1) && firstExpiry < before.AddMonths(1).AddMinutes(1),
+            $"a one-month payment must add about a month, got {firstExpiry:u}");
+
+        // Другой платёж: срок продлевается от уже оплаченного, а не считается заново от «сейчас».
+        await service.HandleNotificationAsync("payment.succeeded", "pay_ext_2", "succeeded");
+
+        var user = (await context.Users.FindAsync(userId))!;
+        var secondExpiry = user.SubscriptionExpiresAt!.Value;
+        var expected = firstExpiry.AddMonths(1);
+        Assert(Math.Abs((secondExpiry - expected).TotalMinutes) < 1,
+            $"the second payment must extend from the paid expiry, expected ~{expected:u}, got {secondExpiry:u}");
+        Assert(user.SubscriptionTier == SubscriptionTier.Pro, $"the tier must stay Pro, got {user.SubscriptionTier}");
+        Assert(user.LimitResetAvailable, "a Pro payment must grant the one-shot limit reset");
+
+        var storedFirst = await payments.GetByProviderIdAsync("pay_ext_1");
+        var storedSecond = await payments.GetByProviderIdAsync("pay_ext_2");
+        Assert(storedFirst!.ActivatedAt is not null && storedSecond!.ActivatedAt is not null,
+            "both payments must be marked activated");
+    }
+
+    // SEC_PAYMENT_ATOMIC: активный более высокий тариф разовой покупкой младшего не понижается, но срок
+    // при этом всё равно продлевается.
+    private static async Task HigherTierKeptAsync()
+    {
+        var dbName = "payments_" + Guid.NewGuid().ToString("N");
+        await using var context = NewContext(dbName);
+        var userId = Guid.NewGuid();
+        var paidUntil = DateTime.UtcNow.AddDays(20);
+        context.Users.Add(new User
+        {
+            Id = userId,
+            SubscriptionTier = SubscriptionTier.Pro,
+            SubscriptionExpiresAt = paidUntil,
+        });
+        await context.SaveChangesAsync();
+
+        var payments = new PaymentRepository(context);
+        await AddSubscriptionPaymentAsync(payments, userId, "pay_go", "Go", 1);
+        await NewService(context, new FakeYooKassa { Status = "succeeded" })
+            .HandleNotificationAsync("payment.succeeded", "pay_go", "succeeded");
+
+        var user = (await context.Users.FindAsync(userId))!;
+        var expected = paidUntil.AddMonths(1);
+        Assert(user.SubscriptionTier == SubscriptionTier.Pro,
+            $"an active higher tier must not be downgraded by a lower purchase, got {user.SubscriptionTier}");
+        Assert(user.SubscriptionExpiresAt is { } expires && Math.Abs((expires - expected).TotalMinutes) < 1,
+            $"the lower-tier purchase must still extend the paid access, got {user.SubscriptionExpiresAt:u}");
+        Assert(user.LimitResetAvailable, "the resulting Pro tier must keep the limit reset grant");
+    }
+
+    // SEC_PAYMENT_ATOMIC / TOKEN_TOPUP: докупки — инкременты в самой БД, поэтому складываются в своём пуле
+    // и не превращают пользователя в подписчика (тариф и срок не трогаются).
+    private static async Task TokenTopUpsAccumulateAsync()
+    {
+        var dbName = "payments_" + Guid.NewGuid().ToString("N");
+        await using var context = NewContext(dbName);
+        var userId = Guid.NewGuid();
+        context.Users.Add(new User { Id = userId, SubscriptionTier = SubscriptionTier.Free });
+        await context.SaveChangesAsync();
+
+        var payments = new PaymentRepository(context);
+        await AddTokenPaymentAsync(payments, userId, "pay_tok_1", "Coder", 1_000_000);
+        await AddTokenPaymentAsync(payments, userId, "pay_tok_2", "Coder", 2_000_000);
+        await AddTokenPaymentAsync(payments, userId, "pay_tok_3", "Cowork", 500_000);
+
+        var service = NewService(context, new FakeYooKassa { Status = "succeeded" });
+        foreach (var providerId in new[] { "pay_tok_1", "pay_tok_2", "pay_tok_3" })
+            await service.HandleNotificationAsync("payment.succeeded", providerId, "succeeded");
+
+        var user = (await context.Users.FindAsync(userId))!;
+        Assert(user.CoderTokenTopUp == 3_000_000,
+            $"Coder top-ups must accumulate by increment, got {user.CoderTokenTopUp}");
+        Assert(user.CoworkTokenTopUp == 500_000,
+            $"Cowork top-ups must land in their own pool, got {user.CoworkTokenTopUp}");
+        Assert(user.SubscriptionTier == SubscriptionTier.Free && user.SubscriptionExpiresAt is null,
+            "a token top-up must not grant a subscription");
+    }
+
+    // SEC_PAYMENT_ATOMIC: настоящая параллельность. Два разных платежа одному пользователю выдаются
+    // одновременно разными репликами (разные контексты). Каждый обязан продлить доступ своей покупкой:
+    // со старым read-modify-write один платёж затирал другой и оплаченный срок терялся. InMemory не умеет
+    // атомарный UPDATE, поэтому тест идёт на Postgres и пропускается, когда его нет.
+    private static async Task PostgresParallelPaymentsAsync()
+    {
+        var databaseName = "payments_atomic_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await using (var admin = new NpgsqlConnection(AdminConnectionString()))
+            {
+                await admin.OpenAsync();
+                await using var create = admin.CreateCommand();
+                create.CommandText = $"CREATE DATABASE {databaseName}";
+                await create.ExecuteNonQueryAsync();
+            }
+
+            var userId = Guid.NewGuid();
+            await using (var schema = NewNpgsqlContext(databaseName))
+            {
+                await schema.Database.EnsureCreatedAsync();
+                schema.Users.Add(new User { Id = userId, SubscriptionTier = SubscriptionTier.Free });
+                await schema.SaveChangesAsync();
+                var payments = new PaymentRepository(schema);
+                await AddSubscriptionPaymentAsync(payments, userId, "pay_par_1", "Pro", 1);
+                await AddSubscriptionPaymentAsync(payments, userId, "pay_par_2", "ProMax", 1);
+            }
+
+            // Два «бэкенда»: свои контексты, каждый выдаёт свой платёж одновременно.
+            await using var first = NewNpgsqlContext(databaseName);
+            await using var second = NewNpgsqlContext(databaseName);
+            var firstService = NewService(first, new FakeYooKassa { Status = "succeeded" });
+            var secondService = NewService(second, new FakeYooKassa { Status = "succeeded" });
+            await Task.WhenAll(
+                firstService.HandleNotificationAsync("payment.succeeded", "pay_par_1", "succeeded"),
+                secondService.HandleNotificationAsync("payment.succeeded", "pay_par_2", "succeeded"));
+
+            await using var verify = NewNpgsqlContext(databaseName);
+            var user = await verify.Users.AsNoTracking().SingleAsync(u => u.Id == userId);
+            Assert(user.SubscriptionTier == SubscriptionTier.ProMax,
+                $"the higher purchased tier must win regardless of order, got {user.SubscriptionTier}");
+            Assert(user.SubscriptionExpiresAt is { } expires && expires > DateTime.UtcNow.AddMonths(2).AddMinutes(-1),
+                $"both parallel payments must extend the paid access, got {user.SubscriptionExpiresAt:u}");
+            Assert(user.LimitResetAvailable, "a Pro+ payment must grant the limit reset");
+            var activated = await verify.Payments.AsNoTracking().CountAsync(p => p.ActivatedAt != null);
+            Assert(activated == 2, $"both parallel payments must be activated, got {activated}");
+        }
+        finally
+        {
+            try
+            {
+                await using var admin = new NpgsqlConnection(AdminConnectionString());
+                await admin.OpenAsync();
+                await using var drop = admin.CreateCommand();
+                drop.CommandText = $"DROP DATABASE IF EXISTS {databaseName} WITH (FORCE)";
+                await drop.ExecuteNonQueryAsync();
+            }
+            catch
+            {
+                // Best-effort cleanup; never mask the original test result.
+            }
+        }
+    }
+
+    private static Task AddSubscriptionPaymentAsync(
+        PaymentRepository payments, Guid userId, string providerId, string tier, int months) =>
+        payments.AddAsync(new PaymentEntity
+        {
+            UserId = userId,
+            PlanId = tier,
+            Tier = tier,
+            Months = months,
+            AmountRub = 990,
+            ProviderPaymentId = providerId,
+            Status = "pending",
+            IdempotenceKey = "key_" + providerId,
+        });
+
+    private static Task AddTokenPaymentAsync(
+        PaymentRepository payments, Guid userId, string providerId, string pool, long amount) =>
+        payments.AddAsync(new PaymentEntity
+        {
+            UserId = userId,
+            PlanId = "Token" + pool,
+            Tier = string.Empty,
+            Months = 1,
+            AmountRub = 199,
+            Kind = PaymentPlanKind.Token,
+            Pool = pool,
+            TokenAmount = amount,
+            ProviderPaymentId = providerId,
+            Status = "pending",
+            IdempotenceKey = "key_" + providerId,
+        });
+
+    private static string AdminConnectionString() =>
+        "Host=localhost;Port=5433;Database=postgres;Username=postgres;Password=postgres";
+
+    private static string TestConnectionString(string databaseName) =>
+        $"Host=localhost;Port=5433;Database={databaseName};Username=postgres;Password=postgres";
+
+    private static DbConexy NewNpgsqlContext(string databaseName) =>
+        new(new DbContextOptionsBuilder<DbConexy>().UseNpgsql(TestConnectionString(databaseName)).Options);
+
+    // Skip-причина для тестов, которым нужен реальный Postgres из docker-compose.
+    private static string? PostgresSkipReason()
+    {
+        try
+        {
+            using var connection = new NpgsqlConnection(AdminConnectionString());
+            connection.Open();
+            return null;
+        }
+        catch
+        {
+            return "requires Postgres on localhost:5433 (docker compose up)";
+        }
     }
 
     private static DbConexy NewContext(string dbName) =>

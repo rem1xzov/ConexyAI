@@ -41,5 +41,12 @@ tmp-release/
 installer/Output/
 vscode-extension/out/
 
+# Android release signing: keystore, passwords and local secret material never in git.
+# Key lives outside the source tree (.secrets/), passwords in android/keystore.properties.
+.secrets/
+frontend/android/keystore.properties
+*.jks
+*.keystore
+
 # transient build dir used by the agent (TEMP redirected inside the repo)
 .tmp-build/

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.Playwright;
 
@@ -19,11 +20,16 @@ public sealed class BrowserRouteHandler
 
     private readonly BrowserRequestPolicy _policy;
     private readonly ILogger _logger;
+    private readonly HttpClient _publicHttp;
 
     public BrowserRouteHandler(BrowserRequestPolicy policy, ILogger logger)
     {
         _policy = policy;
         _logger = logger;
+        _publicHttp = new HttpClient(policy.CreatePinnedHandler(), disposeHandler: true)
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+        };
     }
 
     /// <summary>
@@ -46,7 +52,7 @@ public sealed class BrowserRouteHandler
             switch (decision.Action)
             {
                 case BrowserRequestAction.ServeWorkspaceFile:
-                    await ServeWorkspaceFileAsync(route, decision.FilePath!);
+                    await ServeWorkspaceFileAsync(chatId, route, decision.FilePath!);
                     return;
 
                 case BrowserRequestAction.Continue:
@@ -94,39 +100,180 @@ public sealed class BrowserRouteHandler
         CancellationToken ct)
     {
         var current = new Uri(url);
-        var response = await route.FetchAsync(new RouteFetchOptions { MaxRedirects = 0, Timeout = 15000 });
+        var documentHost = current.Host;
+        var pageContext = route.Request.Frame?.Page?.Context;
+        var method = route.Request.Method;
+        var initialPostData = route.Request.PostDataBuffer;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(45));
 
-        for (var hop = 0; response.Status is 301 or 302 or 303 or 307 or 308; hop++)
+        for (var hop = 0; ; hop++)
         {
-            if (hop >= MaxRedirects || !response.Headers.TryGetValue("location", out var location))
-                break;
+            // BROWSER_DNS_PINNING: route.FetchAsync performs its own DNS lookup. Use the same
+            // connect-time pinned transport as fetch_web_page so a rebinding answer cannot redirect
+            // this socket to loopback, RFC1918 or cloud metadata.
+            using var request = new HttpRequestMessage(new HttpMethod(method), current);
+            var postData = method == route.Request.Method ? initialPostData : null;
+            if (postData is { Length: > 0 })
+                request.Content = new ByteArrayContent(postData);
+            // BROWSER_REDIRECT_CREDENTIALS: a redirect to another host must not carry the first host's
+            // cookies or Authorization header (the same rule PcTools applies to its redirect hops).
+            var crossHost = !current.Host.Equals(documentHost, StringComparison.OrdinalIgnoreCase);
+            foreach (var (name, value) in await route.Request.AllHeadersAsync())
+            {
+                // Hop-by-hop and framing headers belong to the connection being replaced, not to the
+                // document: forwarding them either throws or corrupts the body length.
+                if (IsHopByHop(name) || name.Equals("content-length", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (crossHost && IsCredentialHeader(name))
+                    continue;
+                if (!request.Headers.TryAddWithoutValidation(name, value) && request.Content is not null)
+                    request.Content.Headers.TryAddWithoutValidation(name, value);
+            }
+            using var response = await _publicHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            var status = (int)response.StatusCode;
+            if (status is not (301 or 302 or 303 or 307 or 308))
+            {
+                var headers = response.Headers.Concat(response.Content.Headers)
+                    .Where(h => !IsHopByHop(h.Key)
+                                && !h.Key.Equals("content-length", StringComparison.OrdinalIgnoreCase)
+                                && !h.Key.Equals("set-cookie", StringComparison.OrdinalIgnoreCase)
+                                // HttpClient already decompressed the body; a stale encoding header
+                                // would make the browser decode it a second time.
+                                && !h.Key.Equals("content-encoding", StringComparison.OrdinalIgnoreCase))
+                    .GroupBy(h => h.Key, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => string.Join(", ", g.SelectMany(h => h.Value)), StringComparer.OrdinalIgnoreCase);
+                await ApplySetCookiesAsync(pageContext, response, current);
+                await route.FulfillAsync(new RouteFulfillOptions
+                {
+                    Status = status,
+                    Headers = headers,
+                    BodyBytes = await response.Content.ReadAsByteArrayAsync(timeout.Token),
+                });
+                return;
+            }
 
-            var next = new Uri(current, location);
-            var decision = await DecideCachedAsync(chatId, next.AbsoluteUri, verdicts, ct);
+            if (hop >= MaxRedirects || response.Headers.Location is null)
+            {
+                await route.AbortAsync("blockedbyclient");
+                return;
+            }
+            var next = new Uri(current, response.Headers.Location);
+            var decision = await _policy.DecideAsync(chatId, next.AbsoluteUri, timeout.Token);
             if (decision.Action != BrowserRequestAction.FetchPublic)
             {
                 _logger.LogInformation("browser: blocked a redirect ({Reason}).", decision.Reason);
                 await route.AbortAsync("blockedbyclient");
                 return;
             }
-
             current = next;
-            // 301/302/303 turn into GET (what browsers do); 307/308 keep the method and body.
-            var keepMethod = response.Status is 307 or 308;
-            response = await route.FetchAsync(new RouteFetchOptions
-            {
-                Url = next.AbsoluteUri,
-                Method = keepMethod ? null : "GET",
-                PostData = keepMethod ? null : Array.Empty<byte>(),
-                MaxRedirects = 0,
-                Timeout = 15000,
-            });
+            if (status is 301 or 302 or 303)
+                method = "GET";
         }
-
-        await route.FulfillAsync(new RouteFulfillOptions { Response = response });
     }
 
-    private static async Task ServeWorkspaceFileAsync(IRoute route, string fullPath)
+    /// <summary>
+    /// BROWSER_COOKIES: Set-Cookie нельзя склеить в словарь заголовков — значений несколько, а в Expires
+    /// есть запятые, поэтому cookie ставятся в контекст напрямую, а заголовок из ответа убирается.
+    /// </summary>
+    private static async Task ApplySetCookiesAsync(IBrowserContext? context, HttpResponseMessage response, Uri url)
+    {
+        if (context is null || !response.Headers.TryGetValues("Set-Cookie", out var values))
+            return;
+
+        var cookies = values.Select(raw => TryParseCookie(raw, url)).OfType<Cookie>().ToList();
+        if (cookies.Count == 0)
+            return;
+        try
+        {
+            await context.AddCookiesAsync(cookies);
+        }
+        catch (PlaywrightException)
+        {
+            // Page/context already gone: the body is still served, the browser just loses this cookie.
+        }
+    }
+
+    private static Cookie? TryParseCookie(string raw, Uri url)
+    {
+        var segments = raw.Split(';');
+        var pair = segments[0];
+        var equals = pair.IndexOf('=');
+        if (equals <= 0)
+            return null;
+        var name = pair[..equals].Trim();
+        if (name.Length == 0)
+            return null;
+
+        var cookie = new Cookie { Name = name, Value = pair[(equals + 1)..].Trim(), Path = "/" };
+        var hasDomain = false;
+        foreach (var segment in segments.Skip(1))
+        {
+            var part = segment.Trim();
+            var separator = part.IndexOf('=');
+            var key = (separator < 0 ? part : part[..separator]).Trim();
+            var value = separator < 0 ? string.Empty : part[(separator + 1)..].Trim();
+            switch (key.ToLowerInvariant())
+            {
+                case "domain":
+                    if (value.Length > 0)
+                    {
+                        cookie.Domain = value.TrimStart('.');
+                        hasDomain = true;
+                    }
+                    break;
+                case "path":
+                    if (value.StartsWith('/'))
+                        cookie.Path = value;
+                    break;
+                case "expires":
+                    if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture,
+                            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var expires))
+                        cookie.Expires = expires.ToUnixTimeSeconds();
+                    break;
+                case "max-age":
+                    if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seconds))
+                        cookie.Expires = DateTimeOffset.UtcNow.AddSeconds(seconds).ToUnixTimeSeconds();
+                    break;
+                case "httponly":
+                    cookie.HttpOnly = true;
+                    break;
+                case "secure":
+                    cookie.Secure = true;
+                    break;
+                case "samesite":
+                    cookie.SameSite = value.ToLowerInvariant() switch
+                    {
+                        "strict" => SameSiteAttribute.Strict,
+                        "none" => SameSiteAttribute.None,
+                        _ => SameSiteAttribute.Lax,
+                    };
+                    break;
+            }
+        }
+
+        // Host-only cookie (no Domain attribute): bind it to this exact origin via Url.
+        if (!hasDomain)
+            cookie.Url = url.GetLeftPart(UriPartial.Authority);
+        return cookie;
+    }
+
+    private static bool IsCredentialHeader(string name) =>
+        name.Equals("cookie", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("authorization", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("proxy-authorization", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsHopByHop(string name) =>
+        name.Equals("connection", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("keep-alive", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("proxy-connection", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("transfer-encoding", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("upgrade", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("te", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("trailer", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("host", StringComparison.OrdinalIgnoreCase);
+
+    private async Task ServeWorkspaceFileAsync(Guid chatId, IRoute route, string fullPath)
     {
         var info = new FileInfo(fullPath);
         if (!info.Exists || info.Length > MaxWorkspaceFileBytes)
@@ -142,7 +289,7 @@ public sealed class BrowserRouteHandler
         {
             Status = 200,
             ContentType = contentType,
-            BodyBytes = await File.ReadAllBytesAsync(fullPath),
+            BodyBytes = await _policy.ReadWorkspaceFileAsync(chatId, fullPath, CancellationToken.None),
         });
     }
 
@@ -152,14 +299,8 @@ public sealed class BrowserRouteHandler
         ConcurrentDictionary<string, Task<BrowserRequestDecision>> verdicts,
         CancellationToken ct)
     {
-        // Workspace files are decided per path (the jail check is per file), public hosts per host.
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            uri.Scheme is not ("http" or "https") ||
-            string.Equals(uri.Host, BrowserRequestPolicy.WorkspaceHost, StringComparison.OrdinalIgnoreCase))
-        {
-            return _policy.DecideAsync(chatId, url, ct);
-        }
-
-        return verdicts.GetOrAdd(uri.GetLeftPart(UriPartial.Authority), _ => _policy.DecideAsync(chatId, url, ct));
+        // Public verdicts are deliberately not cached by origin: the pinned transport rechecks
+        // every connection, and a cached public answer must not outlive a DNS change.
+        return _policy.DecideAsync(chatId, url, ct);
     }
 }

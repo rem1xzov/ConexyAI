@@ -11,6 +11,7 @@ using ConexyAI.Service.Email;
 // YOOKASSA: добавлено 2026-09-27 — приём платежей.
 using ConexyAI.Service.Payments;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.Extensions.Options;
@@ -31,11 +32,11 @@ builder.WebHost.ConfigureKestrel(options =>
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 // SIGNALR_KEEPALIVE: добавлено 2026-09-22 — параметры заданы явно и согласованы с таймаутами
-// прокси (nginx.conf: proxy_read_timeout 3600s для /hubs/, Cloudflare). Причина: во время долгой
+// прокси (nginx.conf: proxy_read_timeout 3600s для /hubs/). Причина: во время долгой
 // задачи агента соединение рвалось само по себе. Две конкретные причины:
 //   * дефолтный ClientTimeoutInterval = 30s — если вкладка браузера в фоне, JS-таймеры, включая
 //     клиентский keep-alive, троттлятся до ~1 раза в минуту, и сервер считал клиента мёртвым;
-//   * 15s keep-alive гарантирует, что ни nginx, ни Cloudflare не увидят idle-соединение.
+//   * 15s keep-alive гарантирует, что ни nginx, ни сеть не увидят idle-соединение.
 builder.Services.AddSignalR(options =>
 {
     options.KeepAliveInterval = TimeSpan.FromSeconds(15);
@@ -44,7 +45,13 @@ builder.Services.AddSignalR(options =>
     // DESKTOP_AGENT: десктоп возвращает результаты инструментов (вывод bash до 30 тыс. символов, файлы, скриншоты)
     // через хаб. С дефолтным лимитом 32 КБ любой большой вывод рвал соединение — «bash отваливается».
     options.MaximumReceiveMessageSize = 16 * 1024 * 1024;
+    // SIGNALR_LIVE_REVOCATION: фильтр обязан быть добавлен в HubOptions. Обычная DI-регистрация
+    // IHubFilter (AddSingleton<IHubFilter, …>) SignalR НЕ видит — тогда пер-вызовная проверка отзыва
+    // молча не работает и остаётся только 30-секундный сторож соединения.
+    options.AddFilter<ConexyHubFilter>();
 });
+// SIGNALR_LIVE_REVOCATION: реестр живых соединений для logout/revoke; сам фильтр — в HubOptions.
+builder.Services.AddSingleton<ConexyHubConnections>();
 // STREAM_SCOPE_TAG: добавлено 2026-09-24 — ревью H6: каждое событие группы task_{id} несёт {id}
 // последним аргументом, чтобы клиент раскладывал поток по своим ходам (см. ScopeTaggingHubContext).
 builder.Services.AddSingleton<Microsoft.AspNetCore.SignalR.IHubContext<ConexyHub>, ScopeTaggingHubContext>();
@@ -223,7 +230,19 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 }
                 return Task.CompletedTask;
             },
-            OnTokenValidated = AuthSecurityExtensions.OnTokenValidatedAsync
+            OnTokenValidated = async context =>
+            {
+                await AuthSecurityExtensions.OnTokenValidatedAsync(context);
+                // HUB_TICKET: в query string допустим только короткоживущий hub-ticket. Долгоживущий
+                // account-JWT в URL попадает в логи прокси/APM, поэтому старые клиенты
+                // должны обновиться: веб и десктоп уже берут ticket в /api/auth/hub-ticket.
+                if (context.Principal is not null
+                    && !string.IsNullOrEmpty(context.Request.Query["access_token"])
+                    && !context.Principal.HasClaim(ITokenService.HubScopeClaim, ITokenService.HubScopeValue))
+                {
+                    context.Fail("hub_ticket_required");
+                }
+            }
         };
     });
 

@@ -30,6 +30,8 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
     // PHONE_AGENT: добавлено 2026-10-29
     private readonly ConexyAI.Service.Phone.IPhoneToolBridge _phones;
     private readonly ConexyAI.Service.Phone.IPhoneApprovalService _phoneApprovals;
+    private readonly ConexyHubConnections _connections;
+    private readonly IServiceScopeFactory _scopeFactory;
 
     public ConexyHub(
         IIdeTerminalService terminalService,
@@ -45,7 +47,9 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
         ConexyAI.Service.Device.IDeviceRemoteInteractionService deviceRemote,
         ConexyAI.Service.Device.IDeviceWorkspaceResults workspaceResults,
         ConexyAI.Service.Phone.IPhoneToolBridge phones,
-        ConexyAI.Service.Phone.IPhoneApprovalService phoneApprovals)
+        ConexyAI.Service.Phone.IPhoneApprovalService phoneApprovals,
+        ConexyHubConnections connections,
+        IServiceScopeFactory scopeFactory)
     {
         _phones = phones;
         _phoneApprovals = phoneApprovals;
@@ -61,13 +65,23 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
         _support = support;
         _sandboxTerminal = sandboxTerminal;
         _logger = logger;
+        _connections = connections;
+        _scopeFactory = scopeFactory;
     }
 
+    // SIGNALR_LIVE_REVOCATION: the principal is checked again while the connection is open.
     // SIGNALR_RESILIENCE: добавлено 2026-09-22 — без этих строк невозможно понять, ПОЧЕМУ
     // оборвалось соединение: раньше хабу было нечего сказать про connect/disconnect, и причину
     // (idle-таймаут прокси, рестарт бэкенда, сеть клиента) приходилось угадывать.
     public override async Task OnConnectedAsync()
     {
+        var userId = CallerIdOrDefault();
+        Guid? deviceKeyId = Guid.TryParse(Context.User?.FindFirst(ConexyAI.Service.ITokenService.DeviceKeyIdClaim)?.Value, out var parsedKeyId)
+            ? parsedKeyId
+            : null;
+        if (userId is { } owner)
+            _connections.Register(Context.ConnectionId, owner, deviceKeyId, Context);
+        MonitorRevocation();
         _logger.LogInformation(
             "SignalR connected: {ConnectionId} user={UserId} path={Path}",
             Context.ConnectionId, Context.UserIdentifier, Context.GetHttpContext()?.Request.Path.Value);
@@ -76,6 +90,7 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
+        _connections.Remove(Context.ConnectionId);
         // WORKSPACE_ADD_DISCONNECT: добавлено 2026-11-29 — если оборвалось именно АКТИВНОЕ подключение
         // ПК, пока на нём открыт диалог «Добавить рабочее пространство», веб иначе остался бы в
         // состоянии «Добавляю…» навсегда (исхода не будет никогда). Фиксируем ошибку ДО Unregister:
@@ -141,6 +156,52 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
         }
 
         await base.OnDisconnectedAsync(exception);
+    }
+
+    private void MonitorRevocation()
+    {
+        if (_scopeFactory is null)
+            return;
+        _ = Task.Run(async () =>
+        {
+            var connectionId = Context.ConnectionId;
+            var principal = Context.User;
+            var aborted = Context.ConnectionAborted;
+            try
+            {
+                while (!aborted.IsCancellationRequested)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(30), aborted);
+                    bool valid;
+                    try
+                    {
+                        await using var scope = _scopeFactory.CreateAsyncScope();
+                        valid = await ConexyHubConnections.ValidateAsync(scope.ServiceProvider, principal!, aborted);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch
+                    {
+                        // SEC_LIVE_REVOCATION: временный сбой БД/кэша не убивает живое соединение —
+                        // ждём следующего тика. Протухшее соединение всё равно поймает per-call фильтр.
+                        continue;
+                    }
+
+                    if (!valid)
+                    {
+                        _connections.Remove(connectionId);
+                        Context.Abort();
+                        return;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Normal disconnect.
+            }
+        });
     }
 
     // WORKSPACE_ADD_DISCONNECT: в OnDisconnectedAsync контекст ещё может отдавать пользователя

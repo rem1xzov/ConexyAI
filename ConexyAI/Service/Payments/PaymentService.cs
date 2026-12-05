@@ -206,13 +206,6 @@ public class PaymentService : IPaymentService
             return;
         }
 
-        var user = await _users.GetByIdAsync(payment.UserId, ct);
-        if (user is null)
-        {
-            _logger.LogError("Payment {PaymentId}: user {UserId} not found, tariff not granted.", payment.Id, payment.UserId);
-            return;
-        }
-
         var now = DateTime.UtcNow;
         // SEC_PAYMENT_RACE: атомарно «забираем» платёж до выдачи — второй одновременный вебхук сюда не пройдёт.
         if (!await _payments.TryClaimActivationAsync(payment.Id, now, ct))
@@ -222,25 +215,28 @@ public class PaymentService : IPaymentService
         }
         payment.ActivatedAt = now;
 
+        // SEC_PAYMENT_ATOMIC: тариф и срок применяются ОДНИМ UPDATE к ТЕКУЩЕЙ строке пользователя, а не
+        // к прочитанной ранее копии. Раньше два разных платежа одного пользователя читали одну и ту же
+        // старую строку и второй UPDATE затирал первый — оплаченный срок терялся.
         // Автопродления нет: каждый платёж — разовый и ПРОДЛЕВАЕТ доступ от текущего срока, если он
-        // ещё не истёк, иначе — от сегодняшнего дня.
-        var from = user.SubscriptionExpiresAt is { } expires && expires > now ? expires : now;
+        // ещё не истёк, иначе — от сегодняшнего дня. Активный более высокий тариф покупкой не
+        // понижается: иначе пользователь потерял бы доступ, случайно докупив младший тариф.
+        if (!await ApplyOrReleaseAsync(
+                payment, token => _users.ApplyPaidAccessAsync(payment.UserId, tier, payment.Months, now, token), ct))
+        {
+            _logger.LogError("Payment {PaymentId}: user {UserId} not found, tariff not granted.", payment.Id, payment.UserId);
+            return;
+        }
 
-        // Активный более высокий тариф разовой покупкой не понижаем: иначе пользователь потерял бы
-        // доступ, случайно докупив младший тариф.
-        var activeExisting = user.SubscriptionExpiresAt is { } e && e > now ? user.SubscriptionTier : SubscriptionTier.Free;
-        var granted = (int)activeExisting > (int)tier ? activeExisting : tier;
-
-        user.SubscriptionTier = granted;
-        user.SubscriptionExpiresAt = from.AddMonths(Math.Max(1, payment.Months));
-        // LIMIT_RESET: акция для Pro и выше — при каждой оплате выдаём один сброс лимитов на период.
-        if (IsProOrHigher(granted))
-            user.LimitResetAvailable = true;
-        await UpdateUserOrReleaseAsync(payment, user, ct);
+        // Читаем уже применённое состояние для лога и уведомления: в строке БД теперь фактический тариф,
+        // а не тот, что был в памяти до выдачи.
+        var updated = await _users.GetByIdAsync(payment.UserId, ct);
+        var granted = updated?.SubscriptionTier ?? tier;
+        var expiresAt = updated?.SubscriptionExpiresAt;
 
         _logger.LogInformation(
             "YooKassa: payment {ProviderId} activated — user {UserId} is on {Tier} until {Expires:u}.",
-            payment.ProviderPaymentId, payment.UserId, granted, user.SubscriptionExpiresAt);
+            payment.ProviderPaymentId, payment.UserId, granted, expiresAt);
 
         // ADMIN_ALERTS: владелец узнаёт об оплате сразу, даже с закрытым приложением.
         if (_adminNotifier is not null)
@@ -254,13 +250,6 @@ public class PaymentService : IPaymentService
     /// </summary>
     private async Task GrantTokensAsync(PaymentEntity payment, CancellationToken ct)
     {
-        var user = await _users.GetByIdAsync(payment.UserId, ct);
-        if (user is null)
-        {
-            _logger.LogError("Payment {PaymentId}: user {UserId} not found, tokens not credited.", payment.Id, payment.UserId);
-            return;
-        }
-
         if (payment.TokenAmount <= 0)
         {
             _logger.LogError("Payment {PaymentId}: token plan with non-positive amount, nothing credited.", payment.Id);
@@ -276,11 +265,15 @@ public class PaymentService : IPaymentService
         }
         payment.ActivatedAt = now;
 
-        if (string.Equals(payment.Pool, "Cowork", StringComparison.OrdinalIgnoreCase))
-            user.CoworkTokenTopUp += payment.TokenAmount;
-        else
-            user.CoderTokenTopUp += payment.TokenAmount;
-        await UpdateUserOrReleaseAsync(payment, user, ct);
+        // SEC_PAYMENT_ATOMIC: прибавка к пулу — инкремент в самой БД, поэтому параллельные пополнения
+        // складываются, а не затирают друг друга копией строки из памяти.
+        var isCoworkPool = string.Equals(payment.Pool, "Cowork", StringComparison.OrdinalIgnoreCase);
+        if (!await ApplyOrReleaseAsync(
+                payment, token => _users.AddTokenTopUpAsync(payment.UserId, isCoworkPool, payment.TokenAmount, token), ct))
+        {
+            _logger.LogError("Payment {PaymentId}: user {UserId} not found, tokens not credited.", payment.Id, payment.UserId);
+            return;
+        }
 
         _logger.LogInformation(
             "YooKassa: payment {ProviderId} credited {Amount} tokens to {Pool} for user {UserId}.",
@@ -291,13 +284,18 @@ public class PaymentService : IPaymentService
             await _adminNotifier.PaymentAsync(payment.UserId, payment, null, CancellationToken.None);
     }
 
-    // SEC_PAYMENT_RACE: если запись пользователя упала, снимаем захват — повторная доставка вебхука
-    // должна смочь выдать оплаченное.
-    private async Task UpdateUserOrReleaseAsync(PaymentEntity payment, User user, CancellationToken ct)
+    // SEC_PAYMENT_RACE: если атомарная запись пользователя упала, снимаем захват — повторная доставка
+    // вебхука должна смочь выдать оплаченное. <c>false</c> значит, что строки пользователя уже нет:
+    // захват тоже отпускаем, чтобы платёж не остался «выданным» без выдачи.
+    private async Task<bool> ApplyOrReleaseAsync(
+        PaymentEntity payment,
+        Func<CancellationToken, Task<bool>> apply,
+        CancellationToken ct)
     {
+        bool applied;
         try
         {
-            await _users.UpdateAsync(user, ct);
+            applied = await apply(ct);
         }
         catch
         {
@@ -305,11 +303,13 @@ public class PaymentService : IPaymentService
             await _payments.ReleaseActivationAsync(payment.Id, CancellationToken.None);
             throw;
         }
-    }
 
-    // LIMIT_RESET: акция сброса лимитов — только Pro и выше.
-    private static bool IsProOrHigher(SubscriptionTier tier) =>
-        tier is SubscriptionTier.Pro or SubscriptionTier.ProMax or SubscriptionTier.Ultra;
+        if (applied) return true;
+
+        payment.ActivatedAt = null;
+        await _payments.ReleaseActivationAsync(payment.Id, CancellationToken.None);
+        return false;
+    }
 
     private string BuildReturnUrl(Guid paymentId, string? returnUrlBase)
     {

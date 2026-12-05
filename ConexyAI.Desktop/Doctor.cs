@@ -104,7 +104,7 @@ public static class Doctor
                 var hub = new HubConnectionBuilder()
                     .WithUrl($"{url!.TrimEnd('/')}{HubProtocol.Path}", options =>
                     {
-                        options.AccessTokenProvider = async () => await server.GetTokenAsync();
+                        options.AccessTokenProvider = async () => (string?)await server.GetHubTicketAsync();
                         if (server.Proxy is { } webProxy)
                             options.Proxy = webProxy;
                     })

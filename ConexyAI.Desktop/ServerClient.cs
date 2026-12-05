@@ -117,6 +117,19 @@ public sealed class ServerClient : IDisposable
         }
     }
 
+    public async Task<string> GetHubTicketAsync(CancellationToken ct = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "api/auth/hub-ticket");
+        request.Headers.Authorization = new("Bearer", await GetTokenAsync(ct));
+        using var response = await _http.SendAsync(request, ct);
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            throw new AuthRejectedException("Сессия недействительна. Выполните вход заново.");
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadFromJsonAsync<TokenBody>(Json, ct)
+                   ?? throw new InvalidOperationException("Пустой ответ сервера.");
+        return body.Token;
+    }
+
     /// <summary>
     /// VISUAL_DESKTOP: одноразовый код, которым визуальное окно (веб-версия в Edge/Chrome) входит в
     /// тот же аккаунт, что и консольный клиент. Код живёт две минуты, сгорает при первом использовании

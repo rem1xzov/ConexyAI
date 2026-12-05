@@ -336,23 +336,28 @@ public class EmailVerificationService : IEmailVerificationService
             throw new AuthException("code_attempts_exhausted", "Попытки исчерпаны. Запросите новый код.", 400);
         }
 
-        // A wrong code spends one attempt. The counter lives on the row, so it survives a page reload
-        // and cannot be reset by simply retrying.
+        if (!await _codes.SpendAttemptAsync(row, ct))
+        {
+            throw new AuthException("code_attempts_exhausted", "Попытки исчерпаны. Запросите новый код.", 400);
+        }
+
         var typed = (code ?? string.Empty).Trim();
         if (typed.Length != 6 || !BCrypt.Net.BCrypt.Verify(typed, row.CodeHash))
         {
-            row.AttemptsLeft = EmailCodePolicy.SpendAttempt(row.AttemptsLeft);
-            await _codes.UpdateAsync(row, ct);
-
             if (row.AttemptsLeft <= 0)
             {
                 throw new AuthException("code_attempts_exhausted", "Попытки исчерпаны. Запросите новый код.", 400);
             }
-
             throw new AuthException(
                 "invalid_code",
                 $"Неверный код. Осталось попыток: {row.AttemptsLeft}.",
                 400) { AttemptsLeft = row.AttemptsLeft };
+        }
+
+        // ATOMIC_CODE_CONSUME: exactly one parallel request may perform the account side effect.
+        if (!await _codes.TryRemoveAsync(row.Id, ct))
+        {
+            throw new AuthException("code_expired", "Код уже использован. Запросите новый.", 400);
         }
     }
 

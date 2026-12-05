@@ -56,6 +56,43 @@ Google запрещает OAuth внутри WebView («This browser or app may 
 На сайте всё работает через браузерный `SpeechRecognition`: `nativeSpeech()` в `utils/mobile.ts`
 возвращает null, когда приложения нет.
 
+## Артефакты и мост: почему на Android нет скриптов
+
+Превью HTML/SVG-артефакта показывает код модели в `<iframe sandbox srcdoc>` (`ArtifactPanel`).
+На сайте и в десктопе sandbox = `allow-scripts`: интерактивные превью работают, а без
+`allow-same-origin` документ получает «opaque» origin и не видит ни токен, ни localStorage, ни
+DOM приложения.
+
+На нативном Android скрипты артефакта **выключены** (`sandbox=""`): статический HTML/SVG
+рисуется, JS не выполняется. Решение принимает `utils/artifactSandbox.ts`. Причина — мост
+Capacitor доступен не только главному фрейму:
+
+- Capacitor 7 регистрирует `androidBridge` через `WebMessageListener` и сам отбрасывает сообщения
+  не из главного фрейма (`isMainFrame`);
+- если `WebViewFeature.WEB_MESSAGE_LISTENER` недоступен (старый WebView) или
+  `addWebMessageListener` бросил исключение, `MessageHandler` откатывается на
+  `addJavascriptInterface("androidBridge")` — этот интерфейс видит **любой** фрейм WebView;
+- `OriginGuard` проверяет только URL верхнего документа (`WebView.getUrl()`), а он в этом случае
+  как раз `https://conexyai.ru`, то есть доверенный.
+
+Итог: JS артефакта мог бы звать привилегированные плагины (`PhoneAgent` — инструменты телефона,
+`ApkUpdater` — установка APK, `SpeechInput` — микрофон, `FileOpener` — файлы) без обычного
+подтверждения. Поэтому защита двухслойная:
+
+1. фронт на нативном Android не даёт артефакту исполняться вообще — это основная защита;
+2. `MainActivity.isSecureBridgeAvailable()` регистрирует привилегированные локальные плагины
+   только если мост реально использует `WebMessageListener` (поддержка фичи И выключенный
+   `android.useLegacyBridge`; загруженный `CapConfig` передаётся Bridge, чтобы проверка и реальный
+   режим не разошлись). В режиме legacy-моста плагины не регистрируются, и на телефоне остаются
+   веб-функции — это осознанный fail-closed, а не регрессия;
+3. `OriginGuard` по-прежнему отсекает вызовы со страниц чужого сайта, но фрейм он различить не
+   может: callback'и Capacitor не передают в плагин ни origin, ни признак главного фрейма. Поэтому
+   проверка фрейма живёт на уровне регистрации плагинов, а не в нём.
+
+Остаточный риск: если `addWebMessageListener` бросит исключение уже после успешной проверки
+(сейчас правила origin'ов валидны, так что этого не происходит), Capacitor уйдёт в fallback уже
+с зарегистрированными плагинами — эту дыру закрывает пункт 1.
+
 ## Обновления
 
 При старте приложение читает список релизов на GitHub (`releases`) и берёт первый по времени,
@@ -138,6 +175,85 @@ npm run mobile:apk     # gradlew assembleDebug
 ```
 
 APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
+
+Если `vite build` падает с `[vite:esbuild-transpile] remove ...\Temp\esbuild-...: Access is denied`,
+переопределите TEMP внутрь репозитория (песочница/антивирус не дают удалять файлы в системном Temp):
+
+```powershell
+$env:TEMP = "$PWD\..\.tmp-build\temp"; $env:TMP = $env:TEMP
+```
+
+## Подпись release-APK
+
+Release-ключ уже сгенерирован (RSA 4096, PKCS12, alias `conexy`, действует до 2056 года):
+
+| Что | Где лежит |
+| --- | --- |
+| keystore | `.secrets/android-signing/conexy-release.jks` (корень репозитория, вне `android/`; каталог в `.gitignore`) |
+| пароли и alias | `frontend/android/keystore.properties` (в `.gitignore`) |
+| шаблон | `frontend/android/keystore.properties.example` |
+
+Отпечаток сертификата (нужен для `assetlinks.json`, RuStore, Play):
+
+```
+SHA-256 60:AB:35:DC:23:8F:9A:31:A6:39:03:44:2F:0D:AA:5F:8F:E4:F3:53:EC:3E:BA:7A:E9:5A:84:BD:E6:C4:D0:A0
+SHA-1   B8:76:4B:B3:25:F8:73:61:6D:AF:11:5C:8F:D2:90:16:8D:B8:EB:B6
+```
+
+Сборка подписанного APK:
+
+```
+npm run build
+npm run mobile:sync
+npm run mobile:apk:release   # gradlew assembleRelease -> app/build/outputs/apk/release/app-release.apk
+```
+
+`app/build.gradle` берёт подпись из первого доступного источника:
+
+1. env `CONEXY_ANDROID_KEYSTORE`, `CONEXY_ANDROID_KEYSTORE_PASSWORD`, `CONEXY_ANDROID_KEY_ALIAS`,
+   `CONEXY_ANDROID_KEY_PASSWORD` — для CI и сборки на сервере;
+2. `android/keystore.properties` — для локальной машины.
+
+Если нет ни того, ни другого, release собирается неподписанным (debug-сборка не затрагивается).
+
+Правила обращения с ключом:
+
+- Ключ **не** кладётся в git, в Docker-образ и в веб-корень сайта. Прод-сервер, который просто
+  раздаёт готовый APK, ключ не использует вообще.
+- Если APK собирается на сервере: файл в `/srv/conexyai/secrets/android/conexy-release.jks`,
+  владелец — пользователь сборки, `chmod 600`, пароли — только в env/`keystore.properties`,
+  каталог не монтируется в контейнеры фронтенда.
+- GitHub Actions: `ANDROID_KEYSTORE_BASE64` (base64 от .jks) + `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`; на раннере файл распаковывается в `$RUNNER_TEMP`
+  и путь отдаётся в `CONEXY_ANDROID_KEYSTORE`.
+- Потеря ключа = невозможность обновить уже установленное приложение (`conexy.app`) — храните
+  минимум две офлайн-копии. Смена ключа требует нового `applicationId`.
+
+## Публикация APK для пользователей
+
+Юзеру уходит **готовый подписанный файл**, ключ при этом остаётся на машине сборки. На сервере
+каталог раздачи уже есть: хостовый `${DOWNLOADS_DIR:-/root/conexyai/downloads}` смонтирован в
+контейнер nginx как `/usr/share/nginx/html/downloads` (тот же, куда `publish.ps1` кладёт exe и
+`latest.json`). Пересобирать контейнер после заливки не нужно — это bind mount.
+
+```powershell
+# 1. собрать подписанный APK (ключ подхватится из android/keystore.properties)
+npm run build; npm run mobile:sync; npm run mobile:apk:release
+
+# 2. положить на сервер: стабильное имя для постоянной ссылки + версия для истории
+scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy.apk
+scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy-1.0.7.apk
+```
+
+Ссылка: `https://conexyai.ru/downloads/conexy.apk` (отдаётся статикой nginx, Content-Type
+`application/vnd.android.package-archive`). Проверка после заливки:
+
+```powershell
+(Invoke-WebRequest https://conexyai.ru/downloads/conexy.apk -Method Head).Headers['Content-Length']
+```
+
+В этот каталог кладётся **только APK**. Ни `.jks`, ни `keystore.properties` там быть не должно:
+каталог читается снаружи как обычная статика.
 
 ## Установка на телефон
 

@@ -53,11 +53,13 @@ public static class ToolResultSpill
     {
         try
         {
-            var dir = Path.Combine(workspaceRoot, ".conexy", "spill", "session-" + taskId.ToString("N")[..12]);
-            Directory.CreateDirectory(dir);
+            var relativeDir = Path.Combine(".conexy", "spill", "session-" + taskId.ToString("N")[..12]);
             var safeTool = string.Concat(tool.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_'));
-            var path = Path.Combine(dir, Guid.NewGuid().ToString("N")[..12] + "-" + safeTool + ".txt");
-            File.WriteAllText(path, output, new UTF8Encoding(false));
+            var fileName = Guid.NewGuid().ToString("N")[..12] + "-" + safeTool + ".txt";
+            // WORKSPACE_JAIL: пишем через дескриптор внутри jail. Иначе подменённый `.conexy`
+            // (симлинк) уводил бы запись за пределы рабочей папки.
+            WorkspaceJail.WriteAllText(workspaceRoot, Path.Combine(relativeDir, fileName), output);
+            var path = Path.Combine(workspaceRoot, relativeDir, fileName);
 
             var half = PreviewChars / 2;
             var head = output[..Math.Min(half, output.Length)];

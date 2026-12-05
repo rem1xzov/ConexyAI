@@ -185,7 +185,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         // обещать пользователю спросить разрешение на открытие.
         // EXISTING_WINDOW_FIRST: перед открытием обязательна проверка окон — если нужное окно/вкладка уже
         // открыты, открывать нельзя (гейт отклоняет первый computer_open без window_list).
-        Function("computer_open", "Открыть сайт (http/https — в браузере по умолчанию), существующий локальный файл/папку по пути или программу/раздел настроек по имени через поиск «Пуска» ('Telegram', 'Параметры', 'AmneziaVPN'). Открывается сразу по инструкции пользователя, без подтверждения — не спрашивай разрешение на открытие. Опасные цели запрещены и отклоняются: сетевые пути (\\\\хост\\ресурс), file: и незнакомые схемы. НЕ ИСПОЛЬЗУЙ, если нужное окно/программа/вкладка уже открыты: сначала `window_list`, затем `window_focus` — и работай в существующем окне. Ничего не запускай, о чём пользователь не просил.",
+        Function("computer_open", "Открыть сайт (http/https — в браузере по умолчанию), существующий локальный файл/папку по пути или программу/раздел настроек по имени через поиск «Пуска» ('Telegram', 'Параметры', 'AmneziaVPN'). Документы и папки открываются сразу по инструкции пользователя, без подтверждения. Всё, что может запустить код, требует отдельной карточки подтверждения — это не обходится: программы по имени, ярлыки (.lnk/.url), скрипты (.bat/.cmd/.ps1/.vbs/.js/.hta), .exe/.msi и файлы неизвестного типа. Опасные цели запрещены и отклоняются: сетевые пути (\\\\хост\\ресурс), file: и незнакомые схемы. НЕ ИСПОЛЬЗУЙ, если нужное окно/программа/вкладка уже открыты: сначала `window_list`, затем `window_focus` — и работай в существующем окне. Ничего не запускай, о чём пользователь не просил.",
             new { type = "object", properties = new { target = new { type = "string" } }, required = new[] { "target" } }),
         Function("computer_wait", "Подождать, пока загрузится страница/программа, и получить новый снимок.",
             new { type = "object", properties = new { ms = new { type = "integer", description = "По умолчанию 1000, макс. 15000" } } }),
@@ -6180,13 +6180,24 @@ public class ConexyAgentRunner : IConexyAgentRunner
         if (!_mcpRegistry.TryResolve(toolCall.Function.Name, out var descriptor))
             return new ConexyToolResult(toolCall.Id, $"Unknown MCP tool '{toolCall.Function.Name}'.", true);
 
-        // SEC_MCP_CONFIRM: личный MCP-сервер может что-то менять или отправлять наружу (создать issue, написать письмо).
-        // Prompt injection со страницы или из файла иначе выводит данные без ведома пользователя, поэтому
-        // всё, что сервер не пометил readOnlyHint, идёт через ту же карточку подтверждения, что и bash.
-        // Десктопные прогоны (UseDevice) веб-карточку не показывают — там гейта пока нет.
+        // SEC_MCP_CONFIRM: readOnlyHint присылает сам удалённый сервер и не является разрешением.
+        // Поэтому любые инструменты личного MCP требуют явного подтверждения; в device-режиме
+        // используется тот же pending-action flow, а не прямой вызов.
         Guid? actionId = null;
-        if (descriptor.IsUserServer && !descriptor.ReadOnly && !_job.UseDevice && !_pendingActionService.IsTaskAutoApproved(taskId))
+        if (descriptor.IsUserServer && !_pendingActionService.IsTaskAutoApproved(taskId))
         {
+            // SEC_MCP_CONFIRM: в консольном прогоне на ПК (UseDevice без RemoteApprovals) веб-карточки
+            // нет и подтвердить вызов некому. Ждать пять минут и всё равно отклонить бессмысленно —
+            // отказываем сразу и видимо (fail-closed), чтобы агент не висел и не обходил гейт.
+            if (_job.UseDevice && !_job.RemoteApprovals)
+            {
+                return new ConexyToolResult(toolCall.Id,
+                    $"MCP_CONFIRM_UNAVAILABLE: «{descriptor.ServerName} / {descriptor.ToolName}» не выполнен. " +
+                    "Инструменты личного MCP требуют подтверждения пользователя, а в консольном режиме карточка " +
+                    "подтверждения недоступна. Попроси пользователя запустить задачу с сайта (в веб-интерфейсе " +
+                    "подтверждение придёт) или продолжи без этого инструмента.", true);
+            }
+
             var (approvedId, rejection) = await ConfirmMcpCallAsync(taskId, toolCall, descriptor, root, ct);
             if (rejection is not null)
                 return rejection;

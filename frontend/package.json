@@ -8,7 +8,8 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "mobile:sync": "cap sync android",
-    "mobile:apk": "cd android && gradlew assembleDebug"
+    "mobile:apk": "cd android && gradlew assembleDebug",
+    "mobile:apk:release": "cd android && gradlew assembleRelease"
   },
   "dependencies": {
     "@capacitor/android": "^7.6.9",
@@ -43,5 +44,10 @@
     "tailwindcss": "^3.4.15",
     "typescript": "^5.6.3",
     "vite": "^5.4.11"
+  },
+  "overrides": {
+    "monaco-editor": {
+      "dompurify": "^3.5.0"
+    }
   }
 }

@@ -1,5 +1,6 @@
 using ConexyAI.DbContext;
 using ConexyAI.Entity;
+using ConexyAI.Model;
 using ConexyAI.Service.Auth;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,11 +13,14 @@ public class UserRepository : IUserRepository
     // TOKEN_REVOCATION: добавлено 2026-09-24 — любая запись/удаление пользователя сбрасывает его
     // запись в кэше проверки токена, чтобы логаут/разжалование/удаление действовали сразу.
     private readonly IUserAuthStateCache? _authStateCache;
+    private readonly ConexyAI.Hub.ConexyHubConnections? _hubConnections;
 
-    public UserRepository(DbConexy context, IUserAuthStateCache? authStateCache = null)
+    public UserRepository(DbConexy context, IUserAuthStateCache? authStateCache = null,
+        ConexyAI.Hub.ConexyHubConnections? hubConnections = null)
     {
         _context = context;
         _authStateCache = authStateCache;
+        _hubConnections = hubConnections;
     }
 
     public async Task<User?> GetByGitHubIdAsync(string gitHubId, CancellationToken ct = default)
@@ -50,6 +54,10 @@ public class UserRepository : IUserRepository
     public async Task UpdateAsync(User user, CancellationToken ct = default)
     {
         var local = _context.Users.Local.FirstOrDefault(e => e.Id == user.Id);
+        // HUB_REVOKE_ADMIN: прежнее значение читаем ДО SetValues: иначе трекнутая копия уже содержит
+        // новый IsAdmin, adminChanged всегда false и снятие прав не отзывает живое соединение.
+        var previousAdmin = local?.IsAdmin
+            ?? await _context.Users.AsNoTracking().Where(u => u.Id == user.Id).Select(u => (bool?)u.IsAdmin).FirstOrDefaultAsync(ct);
         var entry = local != null ? _context.Entry(local) : _context.Users.Update(user);
         if (local != null)
         {
@@ -62,8 +70,11 @@ public class UserRepository : IUserRepository
         // Поэтому версия меняется только атомарным BumpTokenVersionAsync.
         entry.Property(u => u.TokenVersion).IsModified = false;
 
+        var adminChanged = previousAdmin != user.IsAdmin;
         await _context.SaveChangesAsync(ct);
         _authStateCache?.Invalidate(user.Id);
+        if (adminChanged)
+            _hubConnections?.RevokeUser(user.Id);
     }
 
     public async Task EnsureExistsAsync(Guid userId, CancellationToken ct = default)
@@ -108,6 +119,7 @@ public class UserRepository : IUserRepository
         _context.Users.Remove(user);
         await _context.SaveChangesAsync(ct);
         _authStateCache?.Invalidate(id);
+        _hubConnections?.RevokeUser(id);
     }
 
     // TOKEN_REVOCATION: добавлено 2026-09-24 (ревью M19)
@@ -149,6 +161,233 @@ public class UserRepository : IUserRepository
         }
 
         _authStateCache?.Invalidate(userId);
+        _hubConnections?.RevokeUser(userId);
         return found;
+    }
+
+    // ============================================================================================
+    // SEC_PAYMENT_ATOMIC / SEC_RESET_ATOMIC: добавлено 2026-12-05. Атомарные мутации строки
+    // пользователя. Раньше сервисы (PaymentService, SubscriptionService) читали пользователя,
+    // считали новые значения в памяти и записывали строку целиком. Два параллельных запроса —
+    // два разных платежа или два сброса лимитов — брали одну и ту же копию, и последняя запись
+    // затирала предыдущую: оплаченный срок/токены терялись, одноразовый сброс тратился дважды.
+    // Теперь каждая мутация — один UPDATE, а «проигравший» видит 0 затронутых строк.
+    // ============================================================================================
+
+    // LIMIT_RESET: гасим право на сброс ДО сброса счётчиков, одним условным UPDATE.
+    public async Task<bool> TryConsumeLimitResetAsync(
+        Guid userId, bool isAdmin, DateTime now, CancellationToken ct = default)
+    {
+        bool consumed;
+        if (_context.Database.IsRelational())
+        {
+            if (isAdmin)
+            {
+                // У админа флага оплаты нет: право возобновляется раз в месяц, проверка — в WHERE,
+                // поэтому из двух одновременных сбросов проходит только один.
+                var cutoff = now.AddMonths(-1);
+                var rows = await _context.Users
+                    .Where(u => u.Id == userId && (u.LimitResetUsedAt == null || u.LimitResetUsedAt < cutoff))
+                    .ExecuteUpdateAsync(s => s.SetProperty(u => u.LimitResetUsedAt, (DateTime?)now), ct);
+                consumed = rows == 1;
+            }
+            else
+            {
+                // Pro+ получает сброс по оплате: ровно один UPDATE превращает флаг true -> false.
+                // Флаг в WHERE — это и есть защита от гонки: второй запрос уже не найдёт строку.
+                var rows = await _context.Users
+                    .Where(u => u.Id == userId && u.LimitResetAvailable)
+                    .ExecuteUpdateAsync(s => s
+                            .SetProperty(u => u.LimitResetAvailable, false)
+                            .SetProperty(u => u.LimitResetUsedAt, (DateTime?)now), ct);
+                consumed = rows == 1;
+            }
+
+            DetachTracked(userId);
+        }
+        else
+        {
+            // Нереляционный провайдер (InMemory в тестах) не умеет ExecuteUpdate — повторяем ту же
+            // семантику read-modify-write. Настоящая параллельность проверяется на Postgres.
+            var user = await LoadTrackedForUpdateAsync(userId, ct);
+            if (user is null)
+            {
+                consumed = false;
+            }
+            else if (isAdmin)
+            {
+                consumed = user.LimitResetUsedAt is null || user.LimitResetUsedAt < now.AddMonths(-1);
+                if (consumed)
+                {
+                    user.LimitResetUsedAt = now;
+                    await _context.SaveChangesAsync(ct);
+                }
+            }
+            else
+            {
+                consumed = user.LimitResetAvailable;
+                if (consumed)
+                {
+                    user.LimitResetAvailable = false;
+                    user.LimitResetUsedAt = now;
+                    await _context.SaveChangesAsync(ct);
+                }
+            }
+        }
+
+        if (consumed)
+            _authStateCache?.Invalidate(userId);
+        return consumed;
+    }
+
+    // YOOKASSA: продление/повышение оплаченного тарифа — одним UPDATE по текущей строке БД.
+    public async Task<bool> ApplyPaidAccessAsync(
+        Guid userId, SubscriptionTier purchasedTier, int months, DateTime now, CancellationToken ct = default)
+    {
+        var grantedMonths = Math.Max(1, months);
+        bool applied;
+        if (_context.Database.IsRelational())
+        {
+            // Тариф хранится СТРОКОЙ (HasConversion<string>), поэтому «какой выше» напрямую сравнивать
+            // нельзя: разворачиваем текущий тариф в числовой ранг через CASE. Один UPDATE считает и
+            // срок, и тариф от АКТУАЛЬНОЙ строки, а не от прочитанной ранее копии:
+            //   срок  = GREATEST(COALESCE(SubscriptionExpiresAt, now), now) + months месяцев;
+            //   тариф = max(активный текущий, купленный) — активный более высокий не понижаем;
+            //   сброс = true для Pro и выше (акция «один сброс за оплату»).
+            var purchasedTierName = purchasedTier.ToString();
+            var purchasedRank = (int)purchasedTier;
+            FormattableString sql = $"""
+                UPDATE users
+                SET "SubscriptionTier" = CASE
+                        WHEN "SubscriptionExpiresAt" IS NOT NULL AND "SubscriptionExpiresAt" > {now} THEN
+                            CASE
+                                WHEN {purchasedRank} > CASE "SubscriptionTier"
+                                        WHEN 'Ultra' THEN 4
+                                        WHEN 'ProMax' THEN 3
+                                        WHEN 'Pro' THEN 2
+                                        WHEN 'Go' THEN 1
+                                        WHEN 'Admin' THEN 5
+                                        ELSE 0
+                                    END
+                                    THEN {purchasedTierName}
+                                ELSE "SubscriptionTier"
+                            END
+                        ELSE {purchasedTierName}
+                    END,
+                    "SubscriptionExpiresAt" = GREATEST(COALESCE("SubscriptionExpiresAt", {now}), {now})
+                        + make_interval(months => {grantedMonths}),
+                    "LimitResetAvailable" = CASE
+                        WHEN {purchasedRank} >= 2 THEN TRUE
+                        WHEN "SubscriptionExpiresAt" IS NOT NULL AND "SubscriptionExpiresAt" > {now}
+                             AND "SubscriptionTier" IN ('Pro', 'ProMax', 'Ultra') THEN TRUE
+                        ELSE "LimitResetAvailable"
+                    END
+                WHERE "Id" = {userId}
+                """;
+            var rows = await _context.Database.ExecuteSqlInterpolatedAsync(sql, ct);
+            applied = rows == 1;
+            DetachTracked(userId);
+        }
+        else
+        {
+            // InMemory-путь (тесты): та же семантика, что и в SQL выше.
+            var user = await LoadTrackedForUpdateAsync(userId, ct);
+            if (user is null)
+            {
+                applied = false;
+            }
+            else
+            {
+                var activeExisting = user.SubscriptionExpiresAt is { } expires && expires > now
+                    ? user.SubscriptionTier
+                    : SubscriptionTier.Free;
+                var granted = (int)activeExisting > (int)purchasedTier ? activeExisting : purchasedTier;
+                var from = user.SubscriptionExpiresAt is { } current && current > now ? current : now;
+                user.SubscriptionTier = granted;
+                user.SubscriptionExpiresAt = from.AddMonths(grantedMonths);
+                if (granted is SubscriptionTier.Pro or SubscriptionTier.ProMax or SubscriptionTier.Ultra)
+                    user.LimitResetAvailable = true;
+                await _context.SaveChangesAsync(ct);
+                applied = true;
+            }
+        }
+
+        if (applied)
+            _authStateCache?.Invalidate(userId);
+        return applied;
+    }
+
+    // TOKEN_TOPUP: докупка токенов — инкремент в самой БД (иначе второе пополнение затирало первое).
+    public async Task<bool> AddTokenTopUpAsync(
+        Guid userId, bool isCoworkPool, long amount, CancellationToken ct = default)
+    {
+        if (amount <= 0)
+            throw new ArgumentOutOfRangeException(nameof(amount), "Сумма пополнения должна быть положительной.");
+
+        bool applied;
+        if (_context.Database.IsRelational())
+        {
+            var rows = isCoworkPool
+                ? await _context.Users
+                    .Where(u => u.Id == userId)
+                    .ExecuteUpdateAsync(
+                        s => s.SetProperty(u => u.CoworkTokenTopUp, u => u.CoworkTokenTopUp + amount), ct)
+                : await _context.Users
+                    .Where(u => u.Id == userId)
+                    .ExecuteUpdateAsync(
+                        s => s.SetProperty(u => u.CoderTokenTopUp, u => u.CoderTokenTopUp + amount), ct);
+            applied = rows == 1;
+            DetachTracked(userId);
+        }
+        else
+        {
+            var user = await LoadTrackedForUpdateAsync(userId, ct);
+            if (user is null)
+            {
+                applied = false;
+            }
+            else
+            {
+                if (isCoworkPool)
+                    user.CoworkTokenTopUp += amount;
+                else
+                    user.CoderTokenTopUp += amount;
+                await _context.SaveChangesAsync(ct);
+                applied = true;
+            }
+        }
+
+        if (applied)
+            _authStateCache?.Invalidate(userId);
+        return applied;
+    }
+
+    /// <summary>
+    /// Загружает строку пользователя для изменения на нереляционном провайдере и перечитывает её,
+    /// если EF уже отслеживает копию: иначе мутация легла бы на устаревший снапшот.
+    /// </summary>
+    private async Task<User?> LoadTrackedForUpdateAsync(Guid userId, CancellationToken ct)
+    {
+        var local = _context.Users.Local.FirstOrDefault(u => u.Id == userId);
+        if (local is not null)
+        {
+            var state = _context.Entry(local).State;
+            if (state is EntityState.Unchanged or EntityState.Modified)
+                await _context.Entry(local).ReloadAsync(ct);
+            return local;
+        }
+
+        return await _context.Users.FirstOrDefaultAsync(u => u.Id == userId, ct);
+    }
+
+    /// <summary>
+    /// ExecuteUpdate/ExecuteSql идут мимо ChangeTracker: снимаем устаревшую отслеживаемую копию,
+    /// чтобы её нельзя было записать обратно через <see cref="UpdateAsync"/> и откатить атомарную запись.
+    /// </summary>
+    private void DetachTracked(Guid userId)
+    {
+        var local = _context.Users.Local.FirstOrDefault(u => u.Id == userId);
+        if (local is not null)
+            _context.Entry(local).State = EntityState.Detached;
     }
 }

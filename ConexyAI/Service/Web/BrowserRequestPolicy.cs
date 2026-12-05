@@ -119,6 +119,16 @@ public sealed class BrowserRequestPolicy
         return new Uri($"http://{WorkspaceHost}/{escaped}");
     }
 
+    /// <summary>HTTP transport whose actual socket address is checked at connect time.</summary>
+    internal HttpMessageHandler CreatePinnedHandler() => WebPageFetcher.CreatePinnedHandler(_guard);
+
+    /// <summary>Reads an already-approved workspace path through the race-safe jail.</summary>
+    public Task<byte[]> ReadWorkspaceFileAsync(Guid chatId, string fullPath, CancellationToken ct)
+    {
+        var root = _paths.ResolveSafePath(chatId, ".");
+        return WorkspaceJail.ReadAllBytesAsync(root, Path.GetRelativePath(root, fullPath), ct);
+    }
+
     /// <summary>Decides one browser request (the page itself, a sub-resource or a redirect hop).</summary>
     public async Task<BrowserRequestDecision> DecideAsync(Guid chatId, string url, CancellationToken ct = default)
     {

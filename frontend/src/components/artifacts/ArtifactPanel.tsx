@@ -8,6 +8,7 @@ import {
   svgPreviewDocument,
   type ArtifactKind,
 } from '../../utils/artifacts';
+import { artifactSandbox } from '../../utils/artifactSandbox';
 import { triggerDownload } from '../../utils/download';
 import { ChevronDownIcon, CloseIcon, DownloadIcon } from '../Icons';
 import { Markdown } from '../Markdown';
@@ -36,6 +37,12 @@ import {
  * документа уникальный «opaque» origin, поэтому скрипты артефакта работают (калькулятор
  * кликабелен), но не видят ни токен, ни localStorage, ни DOM приложения и не могут
  * навигировать вкладку.
+ *
+ * ARTIFACT_SANDBOX_ANDROID: на нативном Android скрипты артефакта ВЫКЛЮЧЕНЫ (sandbox без
+ * allow-scripts, см. utils/artifactSandbox.ts). Причина: мост Capacitor на legacy-WebView
+ * доступен и из вложенного фрейма, а OriginGuard проверяет только URL верхнего документа, —
+ * JS артефакта мог бы звать привилегированные инструменты телефона. На вебе и десктопе
+ * поведение прежнее.
  */
 
 const CODE_LANGUAGE: Record<ArtifactKind, string | undefined> = {
@@ -65,7 +72,9 @@ function PreviewFrame({ type, content, title }: { type: ArtifactKind; content: s
     <iframe
       className="artifact-panel__frame"
       title={title}
-      sandbox="allow-scripts"
+      // ARTIFACT_SANDBOX_ANDROID: на нативном Android — пустой sandbox (без allow-scripts),
+      // на вебе/десктопе — прежнее allow-scripts. Почему — см. utils/artifactSandbox.ts.
+      sandbox={artifactSandbox()}
       srcDoc={srcDoc}
       referrerPolicy="no-referrer"
     />

@@ -1,4 +1,7 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using ConexyAI.Desktop.Tools;
 
@@ -61,10 +64,9 @@ internal static class WebVerifyTests
 
     private static async Task IntegrationAsync()
     {
-        var root = Path.Combine(Path.GetTempPath(), "conexy_webverify_test_" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(root);
-        var page = Path.Combine(root, "page.html");
-        await File.WriteAllTextAsync(page, """
+        // WEB_VERIFY_HTTP_ONLY: file:// больше не поддерживается (он читал локальные файлы в обход
+        // PathGuard), поэтому страница отдаётся локальным HTTP-сервером на loopback.
+        var html = """
             <!doctype html>
             <html><body>
               <h1 id="title">Verdant</h1>
@@ -79,39 +81,116 @@ internal static class WebVerifyTests
                 });
               </script>
             </body></html>
-            """);
+            """;
 
-        var failed = await RunAsync(page, """
-            [
-              {"action":"click","selector":"#add"},
-              {"action":"expect_count","selector":".plant-card","count":2},
-              {"action":"expect_text","text":"Роза"}
-            ]
-            """);
-        Assert(failed.IsError, "a wrong expected count must fail the check: " + failed.Output);
+        var (url, stop) = await ServeAsync(html);
+        try
+        {
+            var failed = await RunAsync(url, """
+                [
+                  {"action":"click","selector":"#add"},
+                  {"action":"expect_count","selector":".plant-card","count":2},
+                  {"action":"expect_text","text":"Роза"}
+                ]
+                """);
+            Assert(failed.IsError, "a wrong expected count must fail the check: " + failed.Output);
 
-        var passed = await RunAsync(page, """
-            [
-              {"action":"click","selector":"#add"},
-              {"action":"expect_count","selector":".plant-card","count":1},
-              {"action":"expect_text","text":"Роза"},
-              {"action":"expect_visible","selector":".plant-card"}
-            ]
-            """);
-        Assert(!passed.IsError, "clicking the button must produce a visible card: " + passed.Output);
-        Assert(passed.Output.Contains("ошибки JS: нет", StringComparison.Ordinal), "a healthy page reports no JS errors");
-
-        try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+            var passed = await RunAsync(url, """
+                [
+                  {"action":"click","selector":"#add"},
+                  {"action":"expect_count","selector":".plant-card","count":1},
+                  {"action":"expect_text","text":"Роза"},
+                  {"action":"expect_visible","selector":".plant-card"}
+                ]
+                """);
+            Assert(!passed.IsError, "clicking the button must produce a visible card: " + passed.Output);
+            Assert(passed.Output.Contains("ошибки JS: нет", StringComparison.Ordinal), "a healthy page reports no JS errors");
+        }
+        finally
+        {
+            stop();
+        }
     }
 
-    private static async Task<ToolResult> RunAsync(string page, string stepsJson)
+    /// <summary>Одноразовый HTTP-сервер на loopback: отдаёт одну страницу, чтобы не использовать file://.</summary>
+    private static Task<(string Url, Action Stop)> ServeAsync(string html)
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var cts = new CancellationTokenSource();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!cts.IsCancellationRequested)
+                {
+                    var client = await listener.AcceptTcpClientAsync(cts.Token);
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            using (client)
+                            using (var stream = client.GetStream())
+                            {
+                                using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, leaveOpen: true);
+                                await reader.ReadLineAsync(cts.Token);
+                                string? line;
+                                while (!string.IsNullOrEmpty(line = await reader.ReadLineAsync(cts.Token)))
+                                {
+                                }
+
+                                var body = Encoding.UTF8.GetBytes(html);
+                                var head = $"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n" +
+                                           $"Content-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+                                await stream.WriteAsync(Encoding.ASCII.GetBytes(head), cts.Token);
+                                await stream.WriteAsync(body, cts.Token);
+                                await stream.FlushAsync(cts.Token);
+                            }
+                        }
+                        catch
+                        {
+                            // One aborted request must not stop the fixture.
+                        }
+                    });
+                }
+            }
+            catch
+            {
+                // Listener stopped.
+            }
+        });
+
+        return Task.FromResult<(string, Action)>(( $"http://127.0.0.1:{port}/page.html", () =>
+        {
+            cts.Cancel();
+            listener.Stop();
+            cts.Dispose();
+        }));
+    }
+
+    private static async Task<ToolResult> RunAsync(string url, string stepsJson)
     {
         var args = JsonSerializer.Serialize(new
         {
-            url = new Uri(page).AbsoluteUri,
+            url,
             steps = JsonDocument.Parse(stepsJson).RootElement.Clone(),
             timeout_seconds = 60,
         });
-        return await new WebVerifyTool().RunAsync(ToolArgs.Parse(args), CancellationToken.None);
+        return await NewTool().RunAsync(ToolArgs.Parse(args), CancellationToken.None);
+    }
+
+    /// <summary>WEB_VERIFY_APPROVAL: локальный HTTP-запрос инструмента — проверяется PcTools; в тесте разрешаем.</summary>
+    private sealed class AllowAllApprover : ICommandApprover
+    {
+        public Task<bool> ApproveAsync(string command, string workingDirectory, CancellationToken ct) =>
+            Task.FromResult(true);
+    }
+
+    private static WebVerifyTool NewTool()
+    {
+        var guard = new PathGuard(Path.GetTempPath());
+        var approver = new AllowAllApprover();
+        return new WebVerifyTool(new PcTools(guard, approver, new ShellTool(guard, approver)));
     }
 }

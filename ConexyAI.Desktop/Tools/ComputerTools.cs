@@ -62,9 +62,9 @@ public sealed class ComputerTools
 
     /// <summary>
     /// COMPUTER_OPEN_PREAUTHORIZED: действия, которые пользователь уже разрешил самой инструкцией.
-    /// <c>computer_open</c> открывает программу, сайт, файл или папку сразу — отдельного подтверждения
-    /// «Открыть на ПК» и общего «Управление ПК» для него нет, иначе прямая просьба «открой …» требовала
-    /// бы ещё одного разрешения. Остальные действия на экране этим флагом не покрыты.
+    /// <c>computer_open</c> не требует общего подтверждения «Управление ПК» — открытие идёт сразу,
+    /// однако запускающие код цели (программы по имени, файлы вне белого списка документов) получают
+    /// отдельную карточку «Открыть файл на ПК / Запуск программы» (см. <see cref="NeedsOpenApproval"/>).
     /// </summary>
     public static bool IsPreauthorizedComputerTool(string tool) => tool == "computer_open";
 
@@ -85,7 +85,7 @@ public sealed class ComputerTools
     {
         if (!RequiresPcControlApproval(tool, fullPcControl))
             return;
-        if (!await _approver.ApproveAsync("Управление ПК",
+        if (!await _approver.ApproveSensitiveAsync("Управление ПК",
                 description + "\n(чтобы не спрашивать каждый раз: /control on)", _root, ct))
             throw new ToolException("Пользователь не разрешил действие на экране. Не повторяй его; спроси, как поступить.");
     }
@@ -97,7 +97,13 @@ public sealed class ComputerTools
         EnsureDpiAware();
 
         if (tool == "computer_screen")
+        {
+            // SCREEN_APPROVAL: разрешение должно быть получено до захвата, а не после него.
+            await EnsurePcControlApprovalAsync(tool, "Снимок экрана", ClientConfig.LoadFullPcControl(), ct);
+            _log("🖱 Снимок экрана");
+            ControlLog("Снимок экрана");
             return ToolResult.Ok(Capture());
+        }
 
         if (FailsafeTriggered())
             throw new ToolException("Пользователь остановил управление ПК (курсор в левом верхнем углу экрана). Не продолжай действия на экране — опиши, что успел сделать, и спроси, продолжать ли.");
@@ -137,6 +143,19 @@ public sealed class ComputerTools
             if (!TryClassifyOpenTarget(args.Required("target", tool), _root, out var parsed, out var why))
                 throw new ToolException(why ?? "Цель для открытия не разрешена.");
             openTarget = parsed;
+            // COMPUTER_OPEN_APPROVAL: ShellExecute запускает код не только для .exe/.bat, но и для
+            // ярлыков (.lnk/.url), сценариев (.hta/.jse), файлов по ассоциации и голых имён программ
+            // из «Пуска». Поэтому подтверждение нужно для всего, что не каталог и не документ из
+            // белого списка; иначе агент мог бы создать payload.lnk через file_write и выполнить его.
+            if (NeedsOpenApproval(openTarget.Value)
+                && !await _approver.ApproveSensitiveAsync(
+                    openTarget.Value.Kind == ComputerOpenKind.LocalPath ? "Открыть файл на ПК" : "Запуск программы",
+                    $"Открыть на ПК?\n{openTarget.Value.Launch}",
+                    _root, ct))
+            {
+                throw new ToolException(
+                    "Пользователь не разрешил открытие этого файла/программы. Не повторяй действие; предложи другой способ.");
+            }
         }
 
         var description = Describe(tool, args);
@@ -282,7 +301,7 @@ public sealed class ComputerTools
         "computer_move" => $"Курсор в ({args.Int("x")}, {args.Int("y")})",
         "computer_drag" => $"Перетаскивание ({args.Int("x")}, {args.Int("y")}) → ({args.Int("to_x")}, {args.Int("to_y")})",
         "computer_scroll" => $"Прокрутка {(args.Int("amount") ?? -5) switch { < 0 => "вниз", _ => "вверх" }} на {Math.Abs(args.Int("amount") ?? -5)}",
-        "computer_type" => $"Набор текста: «{Short(args.Str("text"))}»",
+        "computer_type" => $"Набор текста длиной {(args.Str("text") ?? string.Empty).Length} символов",
         "computer_key" => $"Клавиши: {args.Str("keys")}",
         "computer_open" => $"Открыть: {args.Str("target")}",
         "computer_wait" => $"Пауза {args.Int("ms") ?? 1000} мс",
@@ -618,6 +637,8 @@ public sealed class ComputerTools
     // открыть `\\чужой-хост\шара`, `file:`, произвольный обработчик протокола — то есть выполнить код или
     // дотянуться до сети без вопроса, а в режиме полного доступа вообще молча. Теперь цель сначала
     // классифицируется, и разрешены только безопасные формы.
+    // COMPUTER_OPEN_APPROVAL: добавлено 2026-12-05 (аудит D1) — классификация сама по себе не защищает
+    // от ярлыков и ассоциаций, поэтому всё, что может запустить код, дополнительно подтверждается.
     /// <summary>Как открывается проверенная цель computer_open.</summary>
     public enum ComputerOpenKind
     {
@@ -766,6 +787,32 @@ public sealed class ComputerTools
         return true;
     }
 
+    private static readonly string[] SafeDocumentExtensions =
+    [
+        // Documents and media: ShellExecute shows them in a viewer, it does not run code.
+        ".pdf", ".txt", ".md", ".rtf", ".csv", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+        ".odt", ".ods", ".odp", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico",
+        ".mp3", ".wav", ".ogg", ".mp4", ".webm", ".mkv", ".mov", ".avi", ".zip", ".7z", ".rar",
+    ];
+
+    /// <summary>
+    /// COMPUTER_OPEN_APPROVAL: цели computer_open, которые запускают код и потому требуют отдельного
+    /// подтверждения. Каталоги, сайты и обычные документы открываются сразу (это просмотр); файлы,
+    /// которые Windows запускает по ассоциации (ярлыки .lnk/.url, .hta, .jse, .msi …), и голые имена
+    /// программ из «Пуска» — только после согласия. Список запрещённых расширений не используется:
+    /// ассоциацию может получить любой файл, поэтому разрешаем явный белый список документов.
+    /// </summary>
+    public static bool NeedsOpenApproval(ComputerOpenTarget target) => target.Kind switch
+    {
+        ComputerOpenKind.WebUrl or ComputerOpenKind.Mailto => false,
+        ComputerOpenKind.Arbitrary => true,
+        ComputerOpenKind.LocalPath => !Directory.Exists(target.Launch) && !IsSafeDocumentTarget(target.Launch),
+        _ => true,
+    };
+
+    private static bool IsSafeDocumentTarget(string path) =>
+        SafeDocumentExtensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase);
+
     private static string? ResolveLocalPath(string value, string root)
     {
         try
@@ -788,12 +835,10 @@ public sealed class ComputerTools
 
     private static async Task OpenAsync(ComputerOpenTarget target, CancellationToken ct)
     {
-        // COMPUTER_OPEN_PREAUTHORIZED: здесь намеренно НЕТ подтверждений. Пользователь попросил открыть —
-        // это и есть разрешение, поэтому ни ApproveSensitiveAsync («Открыть на ПК»), ни общее
-        // подтверждение «Управление ПК» для computer_open не вызываются. Безопасность держится на
-        // классификаторе TryClassifyOpenTarget выше: UNC-пути, file:, незнакомые схемы, секретные и
-        // несуществующие пути отклоняются. Компромисс: .exe/.bat и голое имя программы могут запустить
-        // код, но это не обходит bash — выполнение команд по-прежнему требует подтверждения.
+        // COMPUTER_OPEN_APPROVAL: подтверждение запрашивается ДО вызова этого метода (RunAsync),
+        // поэтому здесь его нет. Безопасность держится на классификаторе TryClassifyOpenTarget и на
+        // NeedsOpenApproval: UNC-пути, file:, незнакомые схемы и секретные пути отклоняются, а всё,
+        // что ShellExecute может выполнить как код, доходит сюда только с согласия пользователя.
         if (target.Kind == ComputerOpenKind.Arbitrary)
         {
             await OpenViaStartMenuAsync(target.Launch, ct);

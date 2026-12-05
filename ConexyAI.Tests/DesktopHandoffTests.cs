@@ -274,6 +274,8 @@ internal static class DesktopHandoffTests
             return deviceToken ?? token;
         }
 
+        public TokenResponse CreateHubToken(User user, Guid? deviceKeyId = null) => deviceToken ?? token;
+
         public ValidatedToken? ValidateToken(string token) => null;
     }
 

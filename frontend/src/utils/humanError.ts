@@ -4,7 +4,7 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
 /**
  * Turns anything that was thrown into a short, human, safe message.
  *
- * Why this exists: during a deploy the origin is briefly gone and the edge (Cloudflare) answers with
+ * Why this exists: during a deploy the origin is briefly gone and the edge proxy answers with
  * a full HTML error page — "Bad gateway / Host: conexai.ru / Error". Any code path that surfaces a
  * raw response body would have pasted that markup straight into the UI. This helper guarantees that
  * cannot happen: markup is detected and dropped, long/multi-line bodies are flattened and truncated,

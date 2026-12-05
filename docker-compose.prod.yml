@@ -4,8 +4,8 @@
 #   docker compose -f docker-compose.prod.yml --env-file .env up -d --wait --build
 #
 # DEPLOY_WINDOW: use --wait. `up -d` returns as soon as the container is *started*, not when nginx
-# is serving, and recreating the edge container (frontend) means nobody listens on :80 for a few
-# seconds. Cloudflare answers with its own 502 to anyone who loads the site in that window. --wait
+# is serving, and recreating the edge container (frontend) means nobody listens on :80/:443 for a few
+# seconds. In that window the browser gets a gateway error from the edge itself. --wait
 # blocks the deploy command until every healthcheck passes, so at least the window is bounded and
 # the deploy is not reported as done while the site is down. A true zero-downtime edge needs two
 # replicas behind a load balancer (the client already retries the initial connect for 60s and shows
@@ -237,7 +237,11 @@ services:
         # SEC_FORWARDED_HEADERS: фиксированный адрес — бэкенд доверяет X-Forwarded-* только ему (TrustedProxies).
         ipv4_address: ${FRONTEND_PROXY_IP:-172.30.250.10}
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      # HTTPS_ONLY_EDGE: :80 в nginx.conf теперь отдаёт только ACME + 301 на https, поэтому проверяем
+      # https на loopback. --no-check-certificate обязателен: сертификат выписан на conexyai.ru, а не
+      # на 127.0.0.1. wget здесь — busybox из nginx:alpine (curl в образе нет); nginx отвечает 200
+      # дефолтным server'ом :443, поэтому проверка не зависит от Host.
+      test: ["CMD-SHELL", "wget -q -O /dev/null --no-check-certificate https://127.0.0.1/ || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5

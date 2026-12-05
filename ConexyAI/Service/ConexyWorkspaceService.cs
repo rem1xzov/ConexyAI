@@ -265,7 +265,14 @@ public class ConexyWorkspaceService : IConexyWorkspaceService
                 if (scannedChars + info.Length > MaxGrepScanBytes) break;
 
                 string content;
-                try { content = File.ReadAllText(file); }
+                try
+                {
+                    // JAIL_TOCTOU: проверяем дескриптор уже открытого файла, а не только путь.
+                    using var input = WorkspaceJail.OpenRead(realRoot, Path.GetRelativePath(realRoot, file));
+                    using var reader = new StreamReader(input);
+                    content = reader.ReadToEnd();
+                }
+                catch (UnauthorizedAccessException) { continue; }
                 catch { continue; }
                 if (content.IndexOf('\0') >= 0) continue; // binary — пропускаем
 
@@ -875,16 +882,17 @@ public class ConexyWorkspaceService : IConexyWorkspaceService
         var modified = string.Empty;
         try
         {
+            var root = GetTaskWorkspacePath(chatId);
             if (File.Exists(fullPath))
             {
-                var bytes = await File.ReadAllBytesAsync(fullPath, ct);
+                var bytes = await WorkspaceJail.ReadAllBytesAsync(root, Path.GetRelativePath(root, fullPath), ct);
                 hasModified = true;
                 modified = System.Text.Encoding.UTF8.GetString(bytes);
             }
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Unreadable file: report it as absent rather than failing the whole diff.
+            // Unreadable or escaping file: report it as absent rather than failing the whole diff.
         }
 
         // Binary (NUL byte) or oversized files are not diffable in the editor.

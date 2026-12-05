@@ -5,17 +5,20 @@ using ConexyAI.Service;
 
 // COMPUTER_OPEN_PREAUTHORIZED: добавлено 2026-12-02 — пользователь говорит «открой программу/сайт/файл»,
 // а агент упирался в подтверждения: отдельное «Открыть на ПК» для .exe/.bat/голого имени программы и
-// общее «Управление ПК» при выключенном полном доступе. Теперь computer_open выполняется сразу после
-// проверки цели, а клик/ввод/клавиши без полного доступа по-прежнему подтверждает человек.
+// общее «Управление ПК» при выключенном полном доступе. Теперь computer_open не требует общего
+// подтверждения PC control, а клик/ввод/клавиши без полного доступа по-прежнему подтверждает человек.
+// COMPUTER_OPEN_APPROVAL: 2026-12-05 — открытие больше не «без подтверждения» для целей, которые
+// ShellExecute выполняет как код (ярлыки, скрипты, программы по имени): у них своя карточка.
 internal static class ComputerOpenPreauthorizedTests
 {
     [ModuleInitializer]
     internal static void Register()
     {
-        TestRegistry.Add("computer_open: programs, scripts, documents, URLs and folders open without a prompt", OpenMakesNoApprovalCallsAsync);
+        TestRegistry.Add("computer_open: the general PC-control gate never prompts for opening", OpenMakesNoApprovalCallsAsync);
+        TestRegistry.Add("computer_open: documents/folders open directly, code targets ask for confirmation", OpenApprovalMatrixAsync);
         TestRegistry.Add("computer_open: click and type still ask the user when full PC control is off", OtherActionsStillAskAsync);
         TestRegistry.Add("computer_open: dangerous targets are refused by the classifier, before any prompt", DangerousTargetsRefusedAsync);
-        TestRegistry.Add("computer_open: the tool description promises direct opening, not a confirmation", DescriptionAsync);
+        TestRegistry.Add("computer_open: the tool description promises direct opening for documents and confirmation for code", DescriptionAsync);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -65,13 +68,54 @@ internal static class ComputerOpenPreauthorizedTests
             }
 
             Assert(approver.Calls == 0,
-                $"opening must never ask for approval even without full PC control, got {approver.Calls} prompt(s)");
+                $"the general PC-control gate must never prompt for computer_open, got {approver.Calls} prompt(s); " +
+                "target-specific approval for code-executing targets is a separate gate (see NeedsOpenApproval)");
             Assert(ComputerTools.IsPreauthorizedComputerTool("computer_open"),
                 "computer_open is the preauthorized computer tool");
             Assert(!ComputerTools.IsPreauthorizedComputerTool("computer_click"),
                 "click is not preauthorized and must keep the usual approval semantics");
             Assert(ComputerTools.IsPreauthorizedComputerTool("computer_screen") == false,
                 "observation tools are not silently considered preauthorized actions");
+        }
+        finally
+        {
+            Delete(root);
+        }
+    }
+
+    private static async Task OpenApprovalMatrixAsync()
+    {
+        var root = TempRoot();
+        try
+        {
+            var document = Path.Combine(root, "report.pdf");
+            await File.WriteAllTextAsync(document, "x");
+            var image = Path.Combine(root, "shot.png");
+            await File.WriteAllTextAsync(image, "x");
+            var script = Path.Combine(root, "payload.bat");
+            await File.WriteAllTextAsync(script, "echo hi");
+            var shortcut = Path.Combine(root, "payload.lnk");
+            await File.WriteAllTextAsync(shortcut, "x");
+            var html = Path.Combine(root, "payload.html");
+            await File.WriteAllTextAsync(html, "x");
+            var folder = Path.Combine(root, "docs");
+            Directory.CreateDirectory(folder);
+
+            ComputerTools.ComputerOpenTarget Target(string value)
+            {
+                Assert(ComputerTools.TryClassifyOpenTarget(value, root, out var parsed, out var why),
+                    $"«{value}» must classify as an allowed target, got: {why}");
+                return parsed;
+            }
+
+            Assert(!ComputerTools.NeedsOpenApproval(Target(document)), "a document opens without a prompt");
+            Assert(!ComputerTools.NeedsOpenApproval(Target(image)), "an image opens without a prompt");
+            Assert(!ComputerTools.NeedsOpenApproval(Target(folder)), "a folder opens without a prompt");
+            Assert(!ComputerTools.NeedsOpenApproval(Target("https://example.com/docs")), "a URL opens without a prompt");
+            Assert(ComputerTools.NeedsOpenApproval(Target(script)), "a script needs a prompt (D1: payload.bat must not run silently)");
+            Assert(ComputerTools.NeedsOpenApproval(Target(shortcut)), ".lnk needs a prompt (ShellExecute would run its target)");
+            Assert(ComputerTools.NeedsOpenApproval(Target(html)), "an HTML file needs a prompt (browser scripts are code)");
+            Assert(ComputerTools.NeedsOpenApproval(Target("telegram")), "a bare program name needs a prompt (it starts a program)");
         }
         finally
         {
@@ -185,7 +229,10 @@ internal static class ComputerOpenPreauthorizedTests
 
         Assert(description.Contains("сразу", StringComparison.Ordinal)
                && description.Contains("без подтверждения", StringComparison.Ordinal),
-            "the description must say opening runs immediately without a confirmation: " + description);
+            "the description must say documents open immediately without a confirmation: " + description);
+        Assert(description.Contains("ярлыки", StringComparison.OrdinalIgnoreCase)
+               && description.Contains("подтверждени", StringComparison.OrdinalIgnoreCase),
+            "the description must warn that code targets (shortcuts, scripts, programs) need a separate confirmation: " + description);
         Assert(!description.Contains("спроси разрешение", StringComparison.OrdinalIgnoreCase)
                && !description.Contains("спросить разрешение", StringComparison.OrdinalIgnoreCase),
             "the description must not promise to ask for permission to open: " + description);

@@ -440,6 +440,8 @@ internal static class HandoffCodeStoreTests
 
         public TokenResponse CreateDeviceToken(User user, Guid deviceKeyId) => token;
 
+        public TokenResponse CreateHubToken(User user, Guid? deviceKeyId = null) => token;
+
         public ValidatedToken? ValidateToken(string value) =>
             value == token.Token
                 ? new ValidatedToken(

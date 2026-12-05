@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.PermissionRequest;
 import android.webkit.WebView;
@@ -12,9 +13,11 @@ import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.webkit.WebViewFeature;
 
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
+import com.getcapacitor.CapConfig;
 import com.getcapacitor.WebViewListener;
 
 /**
@@ -28,8 +31,16 @@ import com.getcapacitor.WebViewListener;
  * <p>SAFE_AREA: Android 15 рисует WebView во весь экран (edge-to-edge), а env(safe-area-inset-*)
  * внутри WebView на Android остаётся нулевым — шапка уезжала под статус-бар, а композер под
  * полосу жестов. Отсюда отступы системных панелей уходят в CSS переменными --safe-*.
+ *
+ * <p>BRIDGE_FAIL_CLOSED: привилегированные локальные плагины (инструменты телефона, установка APK,
+ * микрофон, открытие файлов) регистрируются ТОЛЬКО когда мост Capacitor реально работает через
+ * WebMessageListener (проверка главного фрейма + разрешённые origin). Иначе MessageHandler
+ * Capacitor'а откатывается на addJavascriptInterface("androidBridge"), который виден и вложенным
+ * iframe, а OriginGuard проверяет только URL верхнего документа. Подробности — в MOBILE.md.
  */
 public class MainActivity extends BridgeActivity {
+
+    private static final String TAG = "ConexyBridge";
 
     private static final int AUDIO_REQUEST = 4211;
     private static final int CAMERA_REQUEST = 4212;
@@ -52,12 +63,21 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         // APK_UPDATER / VOICE_INPUT: локальные плагины регистрируются до создания Bridge.
-        registerPlugin(ApkUpdaterPlugin.class);
-        registerPlugin(SpeechInputPlugin.class);
-        // PHONE_AGENT: инструменты телефона, разрешения, уведомления и push.
-        registerPlugin(PhoneAgentPlugin.class);
-        // ATTACHMENT_ORIGINALS: открыть отправленный в чат файл в системном приложении.
-        registerPlugin(FileOpenerPlugin.class);
+        // BRIDGE_FAIL_CLOSED: только если мост — WebMessageListener (главный фрейм + origin-правила).
+        // При fallback Capacitor'а на addJavascriptInterface интерфейс виден вложенным iframe, а
+        // OriginGuard проверяет лишь URL верхнего документа, поэтому привилегированные плагины в
+        // таком режиме НЕ регистрируются: лучше потерять инструменты телефона на старом WebView,
+        // чем дать чужому JS доступ к телефону. Веб-клиент и остальные плагины Capacitor работают.
+        if (isSecureBridgeAvailable()) {
+            registerPlugin(ApkUpdaterPlugin.class);
+            registerPlugin(SpeechInputPlugin.class);
+            // PHONE_AGENT: инструменты телефона, разрешения, уведомления и push.
+            registerPlugin(PhoneAgentPlugin.class);
+            // ATTACHMENT_ORIGINALS: открыть отправленный в чат файл в системном приложении.
+            registerPlugin(FileOpenerPlugin.class);
+        } else {
+            Log.w(TAG, "Legacy Capacitor bridge (addJavascriptInterface): privileged plugins are NOT registered");
+        }
         super.onCreate(savedInstanceState);
 
         WebView webView = getBridge().getWebView();
@@ -252,5 +272,28 @@ public class MainActivity extends BridgeActivity {
 
     private boolean hasPermission(String permission) {
         return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /**
+     * BRIDGE_FAIL_CLOSED: повторяет ровно то условие, по которому Capacitor 7 (MessageHandler)
+     * регистрирует мост через WebMessageListener, а не через addJavascriptInterface:
+     * поддержка {@code WebViewFeature.WEB_MESSAGE_LISTENER} И выключенный android.useLegacyBridge.
+     *
+     * <p>Загруженный конфиг отдаём Bridge через поле {@code config}, чтобы мост гарантированно
+     * использовал его же, а не перечитывал файл; иначе проверка и реальный режим могли бы
+     * разойтись. Остаётся редкий случай, когда addWebMessageListener бросает исключение уже
+     * после успешной проверки, — его закрывает вторая линия защиты: фронтовый sandbox артефактов
+     * без allow-scripts (frontend/src/utils/artifactSandbox.ts).
+     */
+    private boolean isSecureBridgeAvailable() {
+        try {
+            CapConfig loaded = CapConfig.loadDefault(getApplication());
+            this.config = loaded;
+            return WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) && !loaded.isUsingLegacyBridge();
+        } catch (RuntimeException error) {
+            // Не смогли доказать, что мост безопасный, — считаем его legacy (fail-closed).
+            Log.w(TAG, "Bridge capability check failed, treating bridge as legacy", error);
+            return false;
+        }
     }
 }

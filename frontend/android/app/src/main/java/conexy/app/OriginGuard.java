@@ -17,6 +17,15 @@ import java.util.concurrent.atomic.AtomicReference;
  * BRIDGE_ORIGIN_GUARD: нативные плагины (инструменты телефона, установка APK, микрофон) доступны
  * только странице нашего сервера. Если WebView каким-то образом оказался на чужом сайте, его JS
  * не должен получить доступ к мосту.
+ *
+ * <p>BRIDGE_FRAME_LIMIT: проверка идёт по {@link WebView#getUrl()} — то есть по URL ВЕРХНЕГО
+ * документа. Callback'и Capacitor 7 не передают в плагин ни origin, ни признак главного фрейма,
+ * поэтому отличить вызов из вложенного iframe здесь нельзя. Пока мост работает через
+ * WebMessageListener, такие вызовы до плагинов не доходят (Capacitor сам отбрасывает
+ * {@code isMainFrame == false}), а при откате на addJavascriptInterface — доходят, и URL верхнего
+ * документа при этом доверенный. Поэтому такой откат закрыт на уровне регистрации плагинов
+ * (MainActivity.isSecureBridgeAvailable), а не здесь; сам OriginGuard остаётся защитой от
+ * перехода WebView на чужой сайт.
  */
 final class OriginGuard {
     /** SERVER_ORIGIN: единственный адрес сервера; из JS адрес больше не принимается. */

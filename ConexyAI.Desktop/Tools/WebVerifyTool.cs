@@ -14,6 +14,10 @@ namespace ConexyAI.Desktop.Tools;
 // ошибки JS. Скриншот показывает «красиво», а этот инструмент — «работает ли».
 public sealed class WebVerifyTool
 {
+    private readonly PcTools _pc;
+
+    public WebVerifyTool(PcTools pc) => _pc = pc;
+
     private const int MaxSteps = 15;
     private const int DefaultTimeoutSeconds = 60;
     private const int MaxTimeoutSeconds = 180;
@@ -44,8 +48,18 @@ public sealed class WebVerifyTool
     public async Task<ToolResult> RunAsync(ToolArgs args, CancellationToken ct)
     {
         var url = args.Required("url", "web_verify").Trim();
-        if (!IsSupportedUrl(url))
-            return ToolResult.Fail("web_verify: url должен быть http://, https:// или file://. Для локального сайта сначала запусти сервер (bg_start) и передай http://localhost:<порт>.");
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var pageUri)
+            || pageUri.Scheme is not ("http" or "https")
+            || !string.IsNullOrEmpty(pageUri.UserInfo))
+        {
+            return ToolResult.Fail("web_verify: нужен абсолютный http(s)-URL без учётных данных. Локальные файлы читайте через file_read.");
+        }
+        await _pc.EnsureHostAllowed(pageUri, "Проверка страницы в браузере", $"{HttpMethod.Get} {url}", ct, sensitive: false);
+
+        // WEB_VERIFY_NAVIGATION: клики по ссылкам и редиректы меняют адрес уже ПОСЛЕ проверки
+        // стартового URL, поэтому каждый новый хост страницы проверяется отдельно. Иначе страница-
+        // приманка могла бы увести браузер на loopback/метаданные, а expect_text прочитал бы ответ.
+        var approvedHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { pageUri.Host };
 
         var parsed = ParseSteps(args.Raw("steps"));
         if (parsed.Error is not null)
@@ -99,6 +113,9 @@ public sealed class WebVerifyTool
             if (!await WaitForReadyAsync(cdp, cts.Token))
                 return ToolResult.Fail($"web_verify: страница не загрузилась за {PageReadyTimeoutSeconds} с: {url}. Проверь, что сервер запущен и отвечает.");
             await Task.Delay(SettleDelayMs, cts.Token);
+            if (!await PageHostApprovedAsync(cdp, approvedHosts, ct))
+                return ToolResult.Fail($"web_verify: страница ушла на адрес вне проверенного хоста — проверка остановлена " +
+                                       $"(стартовый хост: {pageUri.Host}). Укажи прямой URL нужного сайта.");
 
             stage = "steps";
             var results = new List<string>();
@@ -112,6 +129,9 @@ public sealed class WebVerifyTool
                 if (!outcome.Ok)
                     failures++;
                 await Task.Delay(StepDelayMs, cts.Token);
+                if (!await PageHostApprovedAsync(cdp, approvedHosts, cts.Token))
+                    return ToolResult.Fail($"web_verify: шаг {i + 1} увёл страницу на непроверенный адрес — " +
+                                           "проверка остановлена, содержимое не читается. Укажи прямой URL нужного сайта.");
             }
 
             var consoleErrors = await ReadErrorsAsync(cdp, cts.Token);
@@ -148,10 +168,31 @@ public sealed class WebVerifyTool
         }
     }
 
-    private static bool IsSupportedUrl(string url) =>
-        url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-        || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-        || url.StartsWith("file://", StringComparison.OrdinalIgnoreCase);
+    /// <summary>
+    /// WEB_VERIFY_NAVIGATION: текущий адрес страницы обязан оставаться http(s)-хостом, который прошёл
+    /// проверку. Новый публичный хост спрашиваем у пользователя один раз; loopback/приватные адреса и
+    /// file: отклоняются политикой PcTools.
+    /// </summary>
+    private async Task<bool> PageHostApprovedAsync(CdpClient cdp, HashSet<string> approvedHosts, CancellationToken ct)
+    {
+        var href = await TryEvaluateStringAsync(cdp, "location.href", ct);
+        if (string.IsNullOrEmpty(href))
+            return true;
+        if (!Uri.TryCreate(href, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return false;
+        if (approvedHosts.Contains(uri.Host))
+            return true;
+        try
+        {
+            await _pc.EnsureHostAllowed(uri, "Проверка страницы в браузере", $"GET {uri.AbsoluteUri}", ct, sensitive: false);
+        }
+        catch (ToolException)
+        {
+            return false;
+        }
+        approvedHosts.Add(uri.Host);
+        return true;
+    }
 
     private static int GetFreePort()
     {
