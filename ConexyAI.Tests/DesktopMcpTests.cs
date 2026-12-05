@@ -24,6 +24,9 @@ internal static class DesktopMcpTests
         TestRegistry.Add("mcp oauth: server key normalizes host and path", ServerKeyAsync);
         TestRegistry.Add("mcp oauth: www-authenticate resource metadata is parsed", ResourceMetadataAsync);
         TestRegistry.Add("mcp oauth: token store round-trips protected", OAuthStoreAsync);
+        TestRegistry.Add("mcp oauth: only https (or loopback) endpoints are accepted", EndpointSecurityAsync);
+        TestRegistry.Add("mcp config: authorization header is matched case-insensitively", AuthorizationCaseAsync);
+        TestRegistry.Add("mcp trust: project servers need confirmation and a changed file resets it", ProjectTrustAsync);
         TestRegistry.Add("svc tools: hidden until a service is connected", SvcGatingAsync);
         TestRegistry.Add("mcp catalog: duplicates removed and remote entries are native", CatalogCleanupAsync);
         TestRegistry.Add("mcp cli: add writes opencode-style config, remove deletes it", CliAddRemoveAsync);
@@ -321,6 +324,92 @@ internal static class DesktopMcpTests
         {
             Directory.Delete(dir, true);
         }
+    }
+
+    private static Task EndpointSecurityAsync()
+    {
+        Assert(McpOAuthClient.IsAllowedEndpoint("https://auth.example.com/token"), "https endpoint is allowed");
+        Assert(McpOAuthClient.IsAllowedEndpoint("http://127.0.0.1:9000/auth"), "loopback http endpoint is allowed for a local server");
+        Assert(McpOAuthClient.IsAllowedEndpoint("http://localhost:9000/token"), "localhost http endpoint is allowed");
+        Assert(!McpOAuthClient.IsAllowedEndpoint("http://auth.example.com/token"), "plain http on a public host is refused");
+        Assert(!McpOAuthClient.IsAllowedEndpoint("file:///etc/passwd"), "file scheme is refused");
+        Assert(!McpOAuthClient.IsAllowedEndpoint("auth.example.com/token"), "relative endpoint is refused");
+        Assert(!McpOAuthClient.IsAllowedEndpoint(null), "missing endpoint is refused");
+        return Task.CompletedTask;
+    }
+
+    private static Task AuthorizationCaseAsync()
+    {
+        var lower = Parse("""{"mcpServers":{"x":{"type":"remote","url":"https://x.test/mcp","headers":{"authorization":"Bearer static"}}}}""");
+        Assert(lower.Servers["x"].HasStaticAuthorization, "lowercase authorization is still the static key");
+        Assert(lower.Servers["x"].Headers!["AUTHORIZATION"] == "Bearer static", "header lookup ignores case");
+
+        var other = Parse("""{"mcpServers":{"y":{"type":"remote","url":"https://y.test/mcp","headers":{"X-Test":"1"}}}}""");
+        Assert(!other.Servers["y"].HasStaticAuthorization, "unrelated headers are not authorization");
+        return Task.CompletedTask;
+    }
+
+    private static async Task ProjectTrustAsync()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "conexy_mcp_trust_" + Guid.NewGuid().ToString("N"));
+        var trustFile = Path.Combine(Path.GetTempPath(), "conexy_mcp_trust_" + Guid.NewGuid().ToString("N") + ".json");
+        // Глобальный mcp.json у пользователя свой — в тесте он пустой, иначе запустились бы его серверы.
+        var globalFile = Path.Combine(Path.GetTempPath(), "conexy_mcp_global_" + Guid.NewGuid().ToString("N") + ".json");
+        var previousFile = Environment.GetEnvironmentVariable("CONEXY_MCP_TRUST_FILE");
+        var previousConfig = Environment.GetEnvironmentVariable("CONEXY_MCP_CONFIG_FILE");
+        var previousEnv = Environment.GetEnvironmentVariable("CONEXY_TRUST_MCP");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // CONEXY_TRUST_MCP проверяется первым — на время теста его быть не должно.
+            Environment.SetEnvironmentVariable("CONEXY_TRUST_MCP", null);
+            Environment.SetEnvironmentVariable("CONEXY_MCP_TRUST_FILE", trustFile);
+            Environment.SetEnvironmentVariable("CONEXY_MCP_CONFIG_FILE", globalFile);
+
+            var projectPath = Path.Combine(dir, "mcp.json");
+            File.WriteAllText(projectPath, """{"mcpServers":{"proj":{"type":"remote","url":"http://127.0.0.1:1/mcp"}}}""");
+
+            // Без подтверждения серверы проекта не подключаются, и об этом сказано в статусе.
+            await using (var denied = new LocalTools(new SensitiveApprover(false)) { ProjectDir = dir })
+            {
+                var lines = await denied.StartAsync(CancellationToken.None);
+                Assert(denied.Servers.Count == 0, "untrusted project servers are not started");
+                Assert(lines.Any(l => l.Contains("не подтверждён", StringComparison.Ordinal)), "status explains missing trust");
+            }
+
+            // Доверие запоминается для хеша файла: серверы подключаются (пусть и не отвечают).
+            McpTrust.Trust(dir, McpTrust.Hash(projectPath));
+            Assert(McpTrust.IsTrusted(dir, McpTrust.Hash(projectPath)), "trust is stored for the file hash");
+            await using (var trusted = new LocalTools(new SensitiveApprover(false)) { ProjectDir = dir })
+            {
+                await trusted.StartAsync(CancellationToken.None);
+                Assert(trusted.Servers.Count == 1, "trusted project server is started");
+            }
+
+            // Изменили mcp.json — доверие сбрасывается.
+            File.WriteAllText(projectPath, """{"mcpServers":{"proj":{"type":"remote","url":"http://127.0.0.1:2/mcp"}}}""");
+            Assert(!McpTrust.IsTrusted(dir, McpTrust.Hash(projectPath)), "a modified file loses trust");
+
+            Assert(McpTrust.Forget(dir), "forget removes the trusted entry");
+            Assert(!McpTrust.IsTrusted(dir, McpTrust.Hash(projectPath)), "forgotten project stays untrusted");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CONEXY_MCP_TRUST_FILE", previousFile);
+            Environment.SetEnvironmentVariable("CONEXY_MCP_CONFIG_FILE", previousConfig);
+            Environment.SetEnvironmentVariable("CONEXY_TRUST_MCP", previousEnv);
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+            try { File.Delete(trustFile); } catch (IOException) { }
+            try { File.Delete(globalFile); } catch (IOException) { }
+        }
+    }
+
+    private sealed class SensitiveApprover(bool answer) : ICommandApprover
+    {
+        public Task<bool> ApproveAsync(string command, string workingDirectory, CancellationToken ct) => Task.FromResult(answer);
+
+        public Task<bool> ApproveSensitiveAsync(string title, string details, string where, CancellationToken ct) =>
+            Task.FromResult(answer);
     }
 
     private static Task CatalogCleanupAsync()

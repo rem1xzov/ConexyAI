@@ -21,8 +21,16 @@ public sealed partial class McpServerEntry
     /// <summary>Адрес удалённого MCP-сервера (Streamable HTTP). Есть адрес — сервер удалённый.</summary>
     public string? Url { get; set; }
 
-    /// <summary>Заголовки удалённого сервера (например Authorization: Bearer ${secret:TOKEN}).</summary>
+    /// <summary>
+    /// Заголовки удалённого сервера (например Authorization: Bearer ${secret:TOKEN}).
+    /// Имена HTTP-заголовков регистронезависимы (RFC 9110) — словарь тоже, иначе «authorization:»
+    /// в mcp.json не распознавался как статический ключ и запрос уходил с двумя Authorization.
+    /// </summary>
     public Dictionary<string, string>? Headers { get; set; }
+
+    /// <summary>В mcp.json задан свой Authorization — тогда OAuth-токен не подмешивается.</summary>
+    [JsonIgnore]
+    public bool HasStaticAuthorization => Headers?.ContainsKey("Authorization") == true;
 
     public bool Disabled { get; set; }
 
@@ -99,7 +107,7 @@ public sealed class McpServerEntryConverter : JsonConverter<McpServerEntry>
         if (root.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String)
             entry.Url = url.GetString();
         if (root.TryGetProperty("headers", out var headers) && headers.ValueKind == JsonValueKind.Object)
-            entry.Headers = StringDict(headers);
+            entry.Headers = HeaderDict(headers);
         if (root.TryGetProperty("disabled", out var disabled) && disabled.ValueKind is JsonValueKind.True or JsonValueKind.False)
             entry.Disabled = disabled.GetBoolean();
         else if (root.TryGetProperty("enabled", out var enabled) && enabled.ValueKind is JsonValueKind.True or JsonValueKind.False)
@@ -153,6 +161,11 @@ public sealed class McpServerEntryConverter : JsonConverter<McpServerEntry>
         obj.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.String)
             .ToDictionary(p => p.Name, p => p.Value.GetString()!, StringComparer.Ordinal);
 
+    /// <summary>HTTP-заголовки: имена регистронезависимы (RFC 9110), поэтому словарь — OrdinalIgnoreCase.</summary>
+    private static Dictionary<string, string> HeaderDict(JsonElement obj) =>
+        obj.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.String)
+            .ToDictionary(p => p.Name, p => p.Value.GetString()!, StringComparer.OrdinalIgnoreCase);
+
     private static void WriteDict(Utf8JsonWriter writer, string name, Dictionary<string, string> dict)
     {
         writer.WriteStartObject(name);
@@ -172,7 +185,11 @@ public sealed class McpConfig
     [JsonPropertyName("mcpServers")]
     public Dictionary<string, McpServerEntry> Servers { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public static string FilePath => Path.Combine(ProjectStore.ConfigDir, "mcp.json");
+    /// <summary>CONEXY_MCP_CONFIG_FILE — свой файл конфига (тесты, изолированные профили).</summary>
+    public static string FilePath =>
+        Environment.GetEnvironmentVariable("CONEXY_MCP_CONFIG_FILE") is { Length: > 0 } custom
+            ? custom
+            : Path.Combine(ProjectStore.ConfigDir, "mcp.json");
 
     private static readonly JsonSerializerOptions Options = new() { WriteIndented = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 

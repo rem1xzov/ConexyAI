@@ -1748,6 +1748,11 @@ static async Task McpCommandAsync(LocalTools local, string arg)
                 Ui.Error(warning);
             Ui.Info($"  Конфиг: {McpConfig.FilePath}" +
                     (McpConfig.ProjectFilePath(local.ProjectDir) is { } projectPath ? $" + проектный {projectPath}" : string.Empty));
+            // MCP_TRUST: неподтверждённый проектный конфиг виден сразу — иначе «серверы пропали» без причины.
+            if (McpConfig.ProjectFilePath(local.ProjectDir) is { } untrustedPath
+                && McpConfig.LoadFile(untrustedPath).Servers.Count > 0
+                && !McpTrust.IsTrusted(local.ProjectDir, McpTrust.Hash(untrustedPath)))
+                Ui.Error("  Проектный mcp.json не подтверждён — его серверы не подключены. Подтвердить: /mcp trust");
             break;
         case "catalog":
             var installed = McpConfig.Load().Servers;
@@ -1816,6 +1821,25 @@ static async Task McpCommandAsync(LocalTools local, string arg)
             Ui.Info($"  Вход «{parts[1]}» забыт. Повторить: /mcp auth {parts[1]}");
             break;
         }
+        // MCP_TRUST: проектный mcp.json — чужой код; доверие подтверждается здесь, если агент спросил при старте.
+        case "trust":
+        {
+            if (McpConfig.ProjectFilePath(local.ProjectDir) is not { } trustedPath)
+            {
+                Ui.Error("  В папке проекта нет mcp.json (или .mcp.json) — доверять нечего.");
+                break;
+            }
+            McpTrust.Trust(local.ProjectDir!, McpTrust.Hash(trustedPath));
+            Ui.Info($"  Проектный {Path.GetFileName(trustedPath)} подтверждён, подключаю серверы…");
+            foreach (var line in await local.StartAsync(CancellationToken.None, restart: true))
+                Ui.Info("  " + line);
+            break;
+        }
+        case "forget":
+            Ui.Info(McpTrust.Forget(local.ProjectDir!)
+                ? "  Доверие к проектному mcp.json снято."
+                : "  Доверенного проектного mcp.json не было.");
+            break;
         case "remove" or "rm" when parts.Length >= 2:
             var cfg = McpConfig.Load();
             if (!cfg.Servers.Remove(parts[1]))
@@ -1841,7 +1865,7 @@ static async Task McpCommandAsync(LocalTools local, string arg)
             Ui.Info($"  {McpConfig.FilePath} — после правки: /mcp reload");
             break;
         default:
-            Ui.Error("Используйте: /mcp, /mcp catalog, /mcp add <id>, /mcp add <имя> <url|команда ...>, /mcp auth <имя>, /mcp logout <имя>, /mcp remove <имя>, /mcp reload, /mcp config");
+            Ui.Error("Используйте: /mcp, /mcp catalog, /mcp add <id>, /mcp add <имя> <url|команда ...>, /mcp auth <имя>, /mcp logout <имя>, /mcp trust, /mcp forget, /mcp remove <имя>, /mcp reload, /mcp config");
             break;
     }
 }
@@ -1925,7 +1949,7 @@ static async Task InstallRemoteFromCatalogAsync(LocalTools local, CatalogEntry e
     var server = new McpServerEntry
     {
         Url = entry.Url,
-        Headers = entry.Headers is null ? null : new Dictionary<string, string>(entry.Headers),
+        Headers = entry.Headers is null ? null : new Dictionary<string, string>(entry.Headers, StringComparer.OrdinalIgnoreCase),
         CatalogId = entry.Id,
     };
     foreach (var input in entry.Inputs ?? [])

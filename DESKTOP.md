@@ -336,11 +336,20 @@ conexy mcp add context7 --url https://mcp.context7.com/mcp     # удалённ�
 conexy mcp add sentry --url https://mcp.sentry.dev/mcp         # вход в браузере откроется сам
 conexy mcp add pg --header "Authorization=Bearer {env:PG_TOKEN}" --url https://my-mcp.test/mcp
 conexy mcp add everything -- npx -y @modelcontextprotocol/server-everything   # локальный (stdio)
-conexy mcp list / remove <имя> / auth <имя> / logout <имя>
+conexy mcp list / remove <имя> / auth <имя> / logout <имя> / trust / forget
 ```
 
 В TUI: `/mcp add <имя> <url>` (удалённый), `/mcp add <имя> <команда …>` (локальный),
-`/mcp add <id>` из каталога, `/mcp auth|logout|remove <имя>`, `/mcp reload`, `/mcp config`.
+`/mcp add <id>` из каталога, `/mcp auth|logout|remove <имя>`, `/mcp trust|forget`, `/mcp reload`,
+`/mcp config`.
+
+**Доверие к проектному конфигу.** `mcp.json` из репозитория — это чужой код (локальная запись
+запускает команду на ПК) и чужие адреса (удалённая получает чат и файлы). Поэтому серверы из
+проектного файла подключаются только после подтверждения: при старте чата клиент спрашивает один
+раз и запоминает SHA-256 файла (как хуки проекта). Файл изменился — подтверждение спрашивается
+снова. В headless/CI подтвердить некого — серверы проекта не запускаются до `conexy mcp trust`,
+снять доверие: `conexy mcp forget`. Глобальный `%APPDATA%\ConexyAI\mcp.json` — ваш собственный,
+он подтверждения не требует.
 
 **Конфиг** — `%APPDATA%\ConexyAI\mcp.json` плюс проектный `mcp.json` (или `.mcp.json`) в корне
 проекта: проектная запись перекрывает глобальную с тем же именем. Формат совместим с OpenCode
@@ -363,7 +372,9 @@ discovery (RFC 9728/8414) → динамическая регистрация к
 токены за DPAPI в `mcp-oauth.json` (refresh автоматический). В интерактивном терминале браузер
 открывается при запуске сервера; в демоне/headless сервер помечается «нужен вход» — выполните
 `conexy mcp auth <имя>`. Мост `mcp-remote` остался только для каталожных серверов со старым
-SSE-транспортом (`/sse`: Atlassian, Asana, Square, Wix).
+SSE-транспортом (`/sse`: Atlassian, Asana, Square, Wix). Адреса авторизации и токенов берутся из
+метаданных сервера, но принимаются только по `https` (исключение — свой сервер на `127.0.0.1`):
+по http код и токены ушли бы открытым текстом.
 
 **Лимиты**: сервер принимает от десктопа ≤48 инструментов; при превышении агент получает шлюз
 `local__mcpgw__find/call` и видит все инструменты через поиск. Вызов стороннего MCP всегда

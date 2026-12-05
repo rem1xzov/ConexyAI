@@ -228,8 +228,8 @@ public sealed class RemoteMcpClient : IMcpServerClient
                 message.Headers.TryAddWithoutValidation(key, _entry.Expand(value));
 
             // Статический Authorization из конфига важнее; OAuth-токен — только без него.
-            var hasStaticAuth = _entry.Headers?.ContainsKey("Authorization") == true;
-            var oauthToken = hasStaticAuth ? null : await McpOAuthClient.GetAccessTokenAsync(_entry.Url!, forceRefresh: attempt > 0, ct);
+            // Имена заголовков регистронезависимы: словарь Headers — OrdinalIgnoreCase (см. McpConfig).
+            var oauthToken = _entry.HasStaticAuthorization ? null : await McpOAuthClient.GetAccessTokenAsync(_entry.Url!, forceRefresh: attempt > 0, ct);
             if (!string.IsNullOrEmpty(oauthToken))
                 message.Headers.TryAddWithoutValidation("Authorization", "Bearer " + oauthToken);
 

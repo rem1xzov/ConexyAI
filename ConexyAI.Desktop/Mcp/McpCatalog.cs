@@ -66,7 +66,8 @@ public static class McpCatalog
         string id, string title, string description, string url, string category,
         string? note = null, CatalogInput[]? inputs = null, Dictionary<string, string>? headers = null) =>
         new(id, title, description, string.Empty, [],
-            Inputs: inputs, Note: note ?? OAuthNote, Category: category, Url: url, Headers: headers);
+            Inputs: inputs, Note: note ?? OAuthNote, Category: category, Url: url,
+            Headers: headers is null ? null : new Dictionary<string, string>(headers, StringComparer.OrdinalIgnoreCase));
 
     // Старый SSE-транспорт (/sse): нативный Streamable HTTP его не понимает — остаётся мост mcp-remote.
     private static CatalogEntry RemoteSse(

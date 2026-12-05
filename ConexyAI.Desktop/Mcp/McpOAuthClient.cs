@@ -72,6 +72,14 @@ public static class McpOAuthClient
 
     // ── PKCE и discovery (чистые функции — проверяются тестами без сети) ─────
 
+    /// <summary>
+    /// SEC_MCP_OAUTH: адреса из discovery/метаданных сервера — только https; http допустим лишь на loopback
+    /// (свой локальный сервер для разработки). Иначе код и токены ушли бы открытым текстом на чужой хост.
+    /// </summary>
+    internal static bool IsAllowedEndpoint(string? endpoint) =>
+        Uri.TryCreate((endpoint ?? string.Empty).Trim(), UriKind.Absolute, out var uri)
+        && (uri.Scheme == "https" || (uri.Scheme == "http" && uri.IsLoopback));
+
     internal static string CreateVerifier() => Base64Url(RandomNumberGenerator.GetBytes(32));
 
     internal static string CreateChallenge(string verifier) =>
@@ -235,7 +243,12 @@ public static class McpOAuthClient
         if (authorizationEndpoint is null || tokenEndpoint is null)
             return (false, "Не удалось найти метаданные сервера авторизации (/.well-known/oauth-authorization-server или openid-configuration). " +
                            "Если сервер работает по API-ключу, добавьте заголовок: conexy mcp add <имя> --url <url> --header \"Authorization=Bearer <ключ>\".");
+        // SEC_MCP_OAUTH: код и токены уходят на эти адреса — только https (или loopback для своего сервера).
+        if (!IsAllowedEndpoint(authorizationEndpoint) || !IsAllowedEndpoint(tokenEndpoint))
+            return (false, "Сервер авторизации предложил адрес без https — вход отменён. Проверьте URL MCP-сервера.");
         var registrationEndpoint = GetString(metadata, "registration_endpoint");
+        if (registrationEndpoint is not null && !IsAllowedEndpoint(registrationEndpoint))
+            return (false, "Сервер авторизации предложил регистрацию клиента без https — вход отменён. Проверьте URL MCP-сервера.");
         if (registrationEndpoint is null)
             return (false, "Сервер авторизации не поддерживает динамическую регистрацию клиента (RFC 7591). " +
                            "Подключите сервер по API-ключу: conexy mcp add <имя> --url <url> --header \"Authorization=Bearer <ключ>\".");
@@ -365,6 +378,8 @@ public static class McpOAuthClient
     private static async Task<(string Access, string? Refresh, DateTimeOffset? ExpiresAtUtc, string? Scope)?> PostTokenRequestAsync(
         string tokenEndpoint, Dictionary<string, string> form, CancellationToken ct)
     {
+        // SEC_MCP_OAUTH: refresh-токен и код уходят на адрес из метаданных — только https (или loopback).
+        if (!IsAllowedEndpoint(tokenEndpoint)) return null;
         try
         {
             using var http = new HttpClient(RemoteMcpClient.CreateHandler()) { Timeout = RequestTimeout };
@@ -389,7 +404,8 @@ public static class McpOAuthClient
     {
         foreach (var candidate in candidates)
         {
-            if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            // SEC_MCP_OAUTH: метаданные по http с публичного хоста не читаем — их мог подменить тот же канал.
+            if (!IsAllowedEndpoint(candidate))
                 continue;
             try
             {

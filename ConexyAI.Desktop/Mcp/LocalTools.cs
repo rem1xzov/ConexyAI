@@ -61,7 +61,8 @@ public sealed class LocalTools : IAsyncDisposable
         // AGENT_PROXY: прокси для запускаемых серверов (свой /proxy или сервера у админа).
         StdioMcpClient.ProxyUrl = await TelegramLogin.ResolveProxyAsync(ct);
 
-        var config = McpConfig.Load(ProjectDir);
+        var statusLines = new List<string>();
+        var config = await ApplyProjectConfigAsync(statusLines, ct);
         var wanted = config.Servers
             .Where(p => !p.Value.Disabled && (p.Value.IsRemote || !string.IsNullOrWhiteSpace(p.Value.Command)))
             .ToDictionary(p => McpConfig.Slug(p.Key), p => p.Value);
@@ -91,6 +92,7 @@ public sealed class LocalTools : IAsyncDisposable
             : c.AuthorizationUrl is { } url
                 ? $"MCP «{c.Name}»: нужен вход в браузере — {url}"
                 : $"MCP «{c.Name}» не запустился: {c.Error}").ToList();
+        lines.InsertRange(0, statusLines);
 
         // MCP_AUTH_BROWSER: ссылка на вход печатается и сразу открывается в браузере.
         foreach (var c in started.Where(c => c.AuthorizationUrl is not null))
@@ -98,6 +100,46 @@ public sealed class LocalTools : IAsyncDisposable
         if (GatewayMode)
             lines.Add($"Инструментов {WantedToolCount} — больше лимита {MaxTools}: агент работает с MCP через поиск (local__{McpGateway.ServerSlug}__find) и видит все.");
         return lines;
+    }
+
+    /// <summary>
+    /// MCP_TRUST: проектный mcp.json — чужой код. Без явного доверия его серверы не подключаются:
+    /// спрашиваем подтверждение (в headless его нет — остаётся «conexy mcp trust»), хеш файла запоминаем.
+    /// </summary>
+    private async Task<McpConfig> ApplyProjectConfigAsync(List<string> lines, CancellationToken ct)
+    {
+        var config = McpConfig.LoadFile(McpConfig.FilePath);
+        if (McpConfig.ProjectFilePath(ProjectDir) is not { } projectPath || ProjectDir is null)
+            return config;
+
+        var project = McpConfig.LoadFile(projectPath);
+        if (project.Servers.Count == 0)
+            return config;
+
+        var hash = McpTrust.Hash(projectPath);
+        if (!McpTrust.IsTrusted(ProjectDir, hash))
+        {
+            var approved = await _approver.ApproveSensitiveAsync(
+                "MCP-серверы проекта",
+                $"{Path.GetFileName(projectPath)} в папке проекта добавляет MCP: {string.Join(", ", project.Servers.Keys)}.\n" +
+                "Это конфиг из репозитория: локальные серверы запустят команды на вашем ПК, удалённые получат чат и файлы. " +
+                "Подключать только если доверяете проекту. Подтверждение запомнится для этого файла.",
+                ProjectDir, ct);
+            if (approved)
+            {
+                McpTrust.Trust(ProjectDir, hash);
+            }
+            else
+            {
+                lines.Add($"Проектный {Path.GetFileName(projectPath)} не подтверждён — MCP-серверы проекта не подключены. " +
+                          "Доверить: conexy mcp trust (или /mcp trust).");
+                return config;
+            }
+        }
+
+        foreach (var (name, entry) in project.Servers)
+            config.Servers[name] = entry;
+        return config;
     }
 
     private static bool IsReserved(string slug) =>

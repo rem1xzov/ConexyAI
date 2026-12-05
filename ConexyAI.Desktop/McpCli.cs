@@ -17,6 +17,7 @@ internal static class McpCli
           conexy mcp remove <имя>             убрать сервер
           conexy mcp auth <имя>               войти в удалённый сервер через браузер
           conexy mcp logout <имя>             забыть сохранённый вход
+          conexy mcp trust|forget             доверить проектный mcp.json или снять доверие
         """;
 
     internal static async Task<int> RunAsync(string[] rest, string? dirOption)
@@ -53,6 +54,10 @@ internal static class McpCli
                 return await AuthAsync(args, dir);
             case "logout":
                 return Logout(args, dir);
+            case "trust":
+                return Trust(dir);
+            case "forget":
+                return ForgetTrust(dir);
             default:
                 Console.Error.WriteLine(Usage);
                 return 1;
@@ -255,6 +260,28 @@ internal static class McpCli
             return 1;
         }
         Console.WriteLine($"Вход «{args[0]}» забыт. Повторить: conexy mcp auth {args[0]}");
+        return 0;
+    }
+
+    // MCP_TRUST: явное доверие проектному mcp.json — для headless/CI, где спросить некого.
+    private static int Trust(string dir)
+    {
+        if (McpConfig.ProjectFilePath(dir) is not { } path)
+        {
+            Console.Error.WriteLine("В этой папке нет проектного mcp.json (или .mcp.json) — доверять нечего.");
+            return 1;
+        }
+        McpTrust.Trust(dir, McpTrust.Hash(path));
+        Console.WriteLine($"Проектный {Path.GetFileName(path)} подтверждён: {path}");
+        Console.WriteLine("Серверы проекта подключатся при следующем запуске чата.");
+        return 0;
+    }
+
+    private static int ForgetTrust(string dir)
+    {
+        Console.WriteLine(McpTrust.Forget(dir)
+            ? "Доверие к проектному mcp.json снято — его серверы больше не подключаются."
+            : "Доверенного проектного mcp.json не было.");
         return 0;
     }
 }
