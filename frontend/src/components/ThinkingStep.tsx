@@ -106,7 +106,8 @@ export const ThinkingStep = memo(function ThinkingStep({
       >
         <LightbulbIcon size={14} className="think-step__icon" />
         <span className="think-step__title">{title}</span>
-        {running && <span className="think-step__pulse" aria-hidden="true" />}
+        {/* DEVICE_FEED_UI: розовая пульсирующая точка убрана — «работаю» показывает уже мерцающий
+            заголовок и живой таймер, отдельный кружок был лишним шумом. */}
         {running && <span className="think-step__timer">{formatThinkingDuration(shownMs, t)}</span>}
         <ChevronDownIcon
           size={14}

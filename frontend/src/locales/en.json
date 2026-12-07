@@ -958,7 +958,10 @@
     "webPages_other": "{{count}} pages found",
     "webQueries_one": "{{count}} query",
     "webQueries_other": "{{count}} queries",
-    "webExpand": "Show the queries and the pages read"
+    "webExpand": "Show the queries and the pages read",
+    "actionsGroup": "Ran commands, wrote files, called tools",
+    "actionsSteps_one": "{{count}} step",
+    "actionsSteps_other": "{{count}} steps"
   },
   "toolAction": {
     "completed": "Done",
@@ -1059,7 +1062,14 @@
     "readFile": "Read",
     "editFile": "Edit",
     "listFiles": "List",
-    "search": "Search"
+    "search": "Search",
+    "download": "Downloading",
+    "install": "Installing",
+    "runTests": "Running tests",
+    "checkProject": "Checking the project",
+    "writeFile": "Writing file",
+    "request": "Request from PC",
+    "background": "Background process"
   },
   "todo": {
     "plan": "Task Plan"

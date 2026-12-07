@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TeamAgent, TurnBlock, TurnThoughtBlock, TurnToolBlock } from '../types/chat';
 import type { CommandDecisionHandler, AgentCursorPayload, ToolActionEvent } from '../types/signalr';
 import { WebVerifyCard } from './ChatExtras';
 import { ActionStepLine, type ActionKind, type ActionState } from './ActionStepLine';
-import { ChevronDownIcon, GlobeIcon } from './Icons';
+import { ChevronDownIcon, GlobeIcon, TerminalIcon } from './Icons';
 import { CommandConfirmCard } from './CommandConfirmCard';
 import { ThinkingStep } from './ThinkingStep';
 import { TodoPanel } from './TodoPanel';
@@ -75,6 +75,25 @@ interface ActionDescriptor {
   path?: string;
 }
 
+// DEVICE_FEED_UI: добавлено 2026-12-07 — для ПК-задач бэкенд раньше присылал только плашку
+// статуса, и лента выглядела пустой. Теперь он шлёт обычные ToolAction-события (bash, файлы,
+// экран, установка ПО и т.д.), но сырые имена инструментов ничего не говорят пользователю:
+// ниже — читаемые строки «что именно сделано» с командой или путём в хвосте.
+const WriteFileTools = new Set([
+  'file_write',
+  'file_write_bytes',
+  'file_patch',
+  'apply_patch',
+  'create_document',
+]);
+
+const ReadFileTools = new Set(['file_read', 'file_read_bytes', 'pc_read_file', 'read_document_file']);
+
+/** «Глагол: аргумент», когда аргумент есть; иначе только глагол — без висящего двоеточия. */
+function withArg(verb: string, value: string): string {
+  return value ? `${verb}: ${value}` : verb;
+}
+
 /**
  * Turns a raw tool invocation into the short description the reference feed uses
  * ("Read ConexyAgentRunner.cs" instead of the whole shell line where that is obvious).
@@ -125,7 +144,78 @@ function describeAction(event: ToolActionEvent, t: Translate): ActionDescriptor 
     return { action: kind, label: command ? `${base}: ${command}` : base };
   }
 
-  if (event.toolName === 'bash' || event.toolName === 'terminal_exec') {
+  if (event.toolName === 'download_file') {
+    return {
+      action: 'download',
+      label: withArg(t('toolPill.download'), command || event.summary || ''),
+      path: event.path || undefined,
+    };
+  }
+
+  if (event.toolName === 'install_software') {
+    // command здесь — имя пакета, поэтому в строке видно, что именно ставится.
+    return { action: 'install', label: withArg(t('toolPill.install'), command || event.summary || '') };
+  }
+
+  if (event.toolName === 'run_tests') {
+    // command у run_tests может быть пустым (тесты гоняются по умолчанию) — тогда подпись из summary.
+    return { action: 'command', label: withArg(t('toolPill.runTests'), command || event.summary || '') };
+  }
+
+  if (event.toolName === 'get_diagnostics') {
+    return { action: 'command', label: withArg(t('toolPill.checkProject'), command || event.summary || '') };
+  }
+
+  if (WriteFileTools.has(event.toolName)) {
+    return { action: 'edit_file', label: t('toolPill.writeFile'), path: event.path || undefined };
+  }
+
+  if (ReadFileTools.has(event.toolName)) {
+    return { action: 'read_file', label: t('toolPill.readFile'), path: event.path || undefined };
+  }
+
+  if (event.toolName === 'grep' || event.toolName === 'glob') {
+    return { action: 'search', label: withArg(t('toolPill.search'), command) };
+  }
+
+  if (event.toolName === 'workspace_list_files' || event.toolName === 'pc_list_dir') {
+    return { action: 'list', label: withArg(t('toolPill.listFiles'), command || event.path) };
+  }
+
+  if (event.toolName === 'pc_copy_to_project') {
+    return { action: 'edit_file', label: withArg(t('toolPill.editFile'), command) };
+  }
+
+  // Экран и ПК-манипуляции: сервер уже присылает человеческую подпись в summary
+  // («Работаю мышью на ПК…»), команда — только короткий хвост-уточнение. Полный текст
+  // computer_type в строку не тянем: сервер его и так обрезает до читаемого вида.
+  if (
+    event.toolName === 'screen_capture' ||
+    event.toolName === 'page_screenshot' ||
+    event.toolName.startsWith('window_') ||
+    event.toolName.startsWith('computer_')
+  ) {
+    const base = event.summary || command || event.toolName;
+    const short = command && command.length <= 60 ? command : '';
+    return { action: 'screen', label: short ? `${base} · ${short}` : base };
+  }
+
+  if (event.toolName === 'http_request') {
+    return { action: 'web', label: withArg(t('toolPill.request'), command) };
+  }
+
+  if (event.toolName === 'bg_start' || event.toolName === 'bg_logs' || event.toolName === 'bg_stop') {
+    return { action: 'command', label: withArg(t('toolPill.background'), command) };
+  }
+
+  // Локальные MCP-инструменты: осмысленное имя приходит в summary, сырое `local__…` не показываем.
+  if (event.toolName.startsWith('local__')) {
+    return { action: 'command', label: event.summary || event.toolName };
+  }
+
+  // DEVICE_FEED_UI: к bash/terminal_exec добавляем cmd_exec — на ПК команды идут через него,
+  // а разбор строки тот же: чтение файла, список, поиск, обычная команда.
+  if (event.toolName === 'bash' || event.toolName === 'terminal_exec' || event.toolName === 'cmd_exec') {
     const read = /^(?:cat|head|tail|bat)\s+(?:-[^\s]+\s+)*(\S+)\s*$/.exec(command);
     if (read) return { action: 'read_file', label: t('toolPill.readFile'), path: read[1] };
     if (/^(?:ls|dir|tree)\b/.test(command))
@@ -246,6 +336,85 @@ function WebResearchGroup({ blocks, renderRow }: WebResearchGroupProps) {
         />
       </button>
       {open && <div className="web-group__body">{blocks.map(renderRow)}</div>}
+    </div>
+  );
+}
+
+// TOOL_RUN_GROUP: добавлено 2026-12-07 — как в DeepSeek Harness: подряд идущие служебные шаги
+// (команды, правки файлов, вызовы инструментов) сворачиваются в одну строку «Выполнение команд…».
+// Пока прогон идёт, группа раскрыта — видно, чем агент занят; когда прогон завершился, она
+// авто-сворачивается, и лента становится читаемой. Решения по командам (approval) и карточка
+// web_verify в группу не попадают никогда: пользователь должен их видеть.
+const RunGroupExcluded = new Set(['web_verify']);
+
+function isToolRunBlock(block: TurnBlock): block is TurnToolBlock {
+  return (
+    block.type === 'tool' &&
+    !block.actionId &&
+    !RunGroupExcluded.has(block.name) &&
+    !WebTools.has(block.name)
+  );
+}
+
+interface ToolRunGroupProps {
+  blocks: TurnToolBlock[];
+  renderRow: (block: TurnToolBlock) => ReactNode;
+  /**
+   * Прогон — последний элемент ещё идущего хода: ход стримится, и после него появятся новые
+   * шаги. Пока это так, группа раскрыта, даже если все её блоки уже завершились (между двумя
+   * инструментами статус на мгновение «терминальный», и без этой метки группа схлопывалась бы
+   * посреди работы).
+   */
+  live: boolean;
+}
+
+function ToolRunGroup({ blocks, renderRow, live }: ToolRunGroupProps) {
+  const { t } = useTranslation();
+  // Первый запуск группы: если она уже завершена (например, лента восстановлена из истории),
+  // она свёрнута — «по умолчанию всё свёрнуто», как в Harness.
+  const running = blocks.some((block) => !isTerminalToolStatus(block.status));
+  const [open, setOpen] = useState(live || running);
+
+  // Автосворачивание: прогон завершился и перестал быть хвостом живого хода — группа убирает
+  // подробности, и лента успокаивается. Вручную её можно переключить в любой момент.
+  useEffect(() => {
+    if (!live && !running) setOpen(false);
+  }, [live, running]);
+
+  const failed = !running && blocks.some((block) => block.status === 'error' || block.status === 'rejected');
+  const last = blocks[blocks.length - 1];
+  // Пока идёт работа — последняя строка действия как живой статус; после — количество шагов.
+  const meta = running
+    ? (last ? describeAction(toolEventFromBlock(last), t).label : '')
+    : t('timeline.actionsSteps', { count: blocks.length });
+
+  return (
+    <div className="tool-run">
+      <button
+        type="button"
+        className="tool-run__head"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+        title={t('timeline.actionsGroup')}
+      >
+        <span className="tool-run__icon" aria-hidden="true">
+          <TerminalIcon size={13} />
+        </span>
+        <span className="tool-run__title">{t('timeline.actionsGroup')}</span>
+        {meta && <span className="tool-run__meta">{meta}</span>}
+        {running ? (
+          <span className="action-line__spinner" aria-hidden="true" />
+        ) : failed ? (
+          <span className="action-line__mark chat-danger">✕</span>
+        ) : (
+          <span className="action-line__mark chat-ok">✓</span>
+        )}
+        <ChevronDownIcon
+          size={12}
+          className={`action-line__chevron ${open ? 'action-line__chevron--open' : ''}`}
+        />
+      </button>
+      {open && <div className="tool-run__body">{blocks.map(renderRow)}</div>}
     </div>
   );
 }
@@ -436,6 +605,30 @@ export function AgentTimeline({
         index = end - 1;
         continue;
       }
+      // TOOL_RUN_GROUP: максимальный прогон подряд идущих служебных шагов — в одну группу.
+      // Текст, размышления, план и подтверждения остаются на своих местах в хронологии и
+      // разрывают прогон, поэтому группы не «переезжают» через реплики модели.
+      if (isToolRunBlock(block)) {
+        let end = index;
+        while (end < list.length && isToolRunBlock(list[end])) end++;
+        const run = list.slice(index, end) as TurnToolBlock[];
+        // Одиночное действие не прячем за заголовком: один лишний клик ради одной строки.
+        if (run.length === 1) {
+          nodes.push(renderBlock(run[0], index));
+        } else {
+          // live: прогон — хвост ещё идущего хода, поэтому он раскрыт до конца работы.
+          nodes.push(
+            <ToolRunGroup
+              key={`tool-run-${run[0].id}`}
+              blocks={run}
+              live={streaming && end === list.length}
+              renderRow={(row) => renderBlock(row, index)}
+            />,
+          );
+        }
+        index = end - 1;
+        continue;
+      }
       nodes.push(renderBlock(block, index));
     }
     return nodes;
@@ -464,7 +657,7 @@ export function AgentTimeline({
 
   const statusRow = showStatusRow && statusPill ? (
     <div className="tl-step tl-step--running" role="status">
-      <span className="tl-step__pulse" aria-hidden="true" />
+      <span className="tl-step__spinner" aria-hidden="true" />
       <span className="tl-step__label">{statusPill.label}</span>
     </div>
   ) : null;

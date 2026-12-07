@@ -5063,8 +5063,18 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     return new ConexyToolResult(toolCall.Id, $"Инструмент '{toolCall.Function.Name}' сейчас недоступен.", true);
                 if (DeviceOfflineRefusal(toolCall.Function.Name) is { } offlineLocal)
                     return new ConexyToolResult(toolCall.Id, offlineLocal, true);
-                await SendAgentStatusAsync(taskId, "executing", DeviceToolLabel(toolCall.Function.Name), ct: ct);
-                var outcome = await _deviceBridge.ExecuteAsync(_job.UserId, taskId, toolCall.Function.Name, toolCall.Function.Arguments, ct, _job.DeviceProjectId, _job.RemoteApprovals);
+                var localTool = toolCall.Function.Name;
+                await SendAgentStatusAsync(taskId, "executing", DeviceToolLabel(localTool), ct: ct);
+                // DEVICE_FEED: добавлено 2026-12-07 — событие до/после вызова на ПК, чтобы в ленте была
+                // раскрываемая строка с командой и выводом, а не только плашка «что делаю».
+                var (localCommand, localPath) = DescribeDeviceToolCall(localTool, toolCall.Function.Arguments);
+                await SendToolActionAsync(taskId, localTool, localCommand, "started", DeviceToolLabel(localTool), null, ct, localPath);
+                var outcome = await _deviceBridge.ExecuteAsync(_job.UserId, taskId, localTool, toolCall.Function.Arguments, ct, _job.DeviceProjectId, _job.RemoteApprovals);
+                var localRejected = outcome.IsError && IsUserDecline(outcome.Output);
+                await SendToolActionAsync(taskId, localTool, localCommand,
+                    localRejected ? "rejected" : outcome.IsError ? "failed" : "completed",
+                    localRejected ? "Отклонено пользователем" : DeviceOutcomeSummary(outcome.Output, outcome.IsError, localTool),
+                    DeviceFeedOutput(outcome.Output), ct, localPath);
                 if (outcome.IsError && IsDeviceOffline(outcome.Output))
                 {
                     _deviceOffline = true;
@@ -5106,7 +5116,23 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
                     // WEB_DEVICE: видно, что агент не завис, — плашка с действием на время вызова на ПК.
                     await SendAgentStatusAsync(taskId, "executing", DeviceToolLabel(name), ct: ct);
+                    // DEVICE_FEED: добавлено 2026-12-07 — started/completed вокруг вызова на ПК. ask_user
+                    // исключён: вопрос и так рисуется отдельной карточкой в чате.
+                    var feedVisible = name != AskUserTool;
+                    var (feedCommand, feedPath) = feedVisible
+                        ? DescribeDeviceToolCall(name, toolCall.Function.Arguments)
+                        : (string.Empty, string.Empty);
+                    if (feedVisible)
+                        await SendToolActionAsync(taskId, name, feedCommand, "started", DeviceToolLabel(name), null, ct, feedPath);
                     var outcome = await _deviceBridge.ExecuteAsync(_job.UserId, taskId, name, toolCall.Function.Arguments, ct, _job.DeviceProjectId, _job.RemoteApprovals);
+                    if (feedVisible)
+                    {
+                        var rejected = outcome.IsError && IsUserDecline(outcome.Output);
+                        await SendToolActionAsync(taskId, name, feedCommand,
+                            rejected ? "rejected" : outcome.IsError ? "failed" : "completed",
+                            rejected ? "Отклонено пользователем" : DeviceOutcomeSummary(outcome.Output, outcome.IsError, name),
+                            DeviceFeedOutput(outcome.Output), ct, feedPath);
+                    }
                     if (outcome.IsError && IsDeviceOffline(outcome.Output))
                     {
                         _deviceOffline = true;
@@ -6153,16 +6179,36 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 return new ConexyToolResult(toolCall.Id, "create_document requires non-empty 'content' (Markdown).", true);
 
             await SendAgentStatusAsync(taskId, "writing", $"Создаю документ {Path.GetFileName(path)}...", file: path, ct: ct);
+            // DEVICE_FEED: добавлено 2026-12-07 — документ пишется на ПК служебным file_write_bytes; в ленте
+            // показываем путь и короткий итог, содержимое/байты в событие не попадают.
+            await SendToolActionAsync(taskId, "create_document", string.Empty, "started",
+                $"Создаю документ {Path.GetFileName(path)}…", null, ct, path);
             var bytes = OfficeDocumentWriter.Create(format, content, Optional(root, "title") ?? Path.GetFileNameWithoutExtension(path));
             var args = JsonSerializer.Serialize(new { path, content_base64 = Convert.ToBase64String(bytes) });
             var written = await _deviceBridge.ExecuteAsync(_job.UserId, taskId, "file_write_bytes", args, ct, _job.DeviceProjectId, _job.RemoteApprovals);
+            await SendToolActionAsync(taskId, "create_document", string.Empty,
+                written.IsError ? "failed" : "completed",
+                written.IsError ? DeviceOutcomeSummary(written.Output, true, "create_document") : "Готово",
+                written.IsError
+                    ? DeviceFeedOutput(written.Output)
+                    : $"Документ сохранён: {Path.GetFileName(path)} ({bytes.Length} байт)",
+                ct, path);
             return new ConexyToolResult(toolCall.Id,
                 written.IsError ? written.Output : $"Document '{path}' saved on the user's PC ({bytes.Length} bytes).", written.IsError);
         }
 
         if (!DocumentParser.CanExtract(path))
             return new ConexyToolResult(toolCall.Id, $"Text cannot be extracted from '{Path.GetFileName(path)}'. Supported: .docx, .xlsx, .pptx, .pdf and text files.", true);
+        // DEVICE_FEED: добавлено 2026-12-07 — чтение документа на ПК тоже должно быть видно в ленте.
+        // В событие идёт только путь и итог: содержимое файла (и FILE_BASE64) — данные для модели, не для ленты.
+        await SendToolActionAsync(taskId, "read_document_file", string.Empty, "started",
+            $"Читаю документ {Path.GetFileName(path)}…", null, ct, path);
         var read = await _deviceBridge.ExecuteAsync(_job.UserId, taskId, "file_read_bytes", JsonSerializer.Serialize(new { path }), ct, _job.DeviceProjectId, _job.RemoteApprovals);
+        await SendToolActionAsync(taskId, "read_document_file", string.Empty,
+            read.IsError ? "failed" : "completed",
+            read.IsError ? DeviceOutcomeSummary(read.Output, true, "read_document_file") : "Готово",
+            read.IsError ? DeviceFeedOutput(read.Output) : "Документ прочитан с ПК.",
+            ct, path);
         if (read.IsError || !read.Output.StartsWith(DeviceToolBridge.FilePrefix, StringComparison.Ordinal))
             return new ConexyToolResult(toolCall.Id, read.IsError ? read.Output : "Клиент не вернул файл (обновите conexy).", true);
         byte[] data;
@@ -6719,13 +6765,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
         string status,
         string? summary,
         string? output,
-        CancellationToken ct)
+        CancellationToken ct,
+        string path = "")
     {
         await _hubContext.Clients.Group($"task_{taskId}").SendAsync(HubEvents.ToolAction, new ToolActionEvent
         {
             ToolName = toolName,
             Command = command,
-            Path = "",
+            Path = path,
             Status = status,
             Summary = summary,
             Output = TruncateToolOutput(output),
@@ -6740,6 +6787,195 @@ public class ConexyAgentRunner : IConexyAgentRunner
         string.IsNullOrEmpty(output) || output.Length <= MaxToolOutputChars
             ? output
             : output[..MaxToolOutputChars] + "\n…";
+
+    // DEVICE_FEED: добавлено 2026-12-07 — в вебе вызов инструмента ПК был виден только плашкой
+    // «Выполняю команду на ПК…»: ни команды, ни аргументов, ни вывода. Теперь каждый такой вызов
+    // присылает ToolAction (started → completed/failed/rejected), и лента рисует раскрываемую строку,
+    // как в DeepSeek Harness. Событие — только для показа: на результат инструмента оно не влияет.
+    /// <summary>
+    /// Короткая показываемая команда и путь для ToolAction. Сырые аргументы JSON в событие не попадают:
+    /// у коннекторов и MCP они могут содержать письма, документы и base64-тела.
+    /// </summary>
+    private static (string Command, string Path) DescribeDeviceToolCall(string tool, string argumentsJson)
+    {
+        // local__* — встроенные коннекторы и MCP на ПК: аргументы не показываем вообще.
+        if (tool.StartsWith(DeviceToolSanitizer.Prefix, StringComparison.Ordinal))
+            return (string.Empty, string.Empty);
+
+        try
+        {
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                return (string.Empty, string.Empty);
+            var root = document.RootElement;
+
+            var command = string.Empty;
+            var path = string.Empty;
+            switch (tool)
+            {
+                case "bash":
+                case "terminal_exec":
+                case "cmd_exec":
+                case "bg_start":
+                case "run_tests":
+                case "get_diagnostics":
+                    command = DeviceFeedArg(root, "command");
+                    break;
+                case "install_software":
+                    var package = DeviceFeedArg(root, "package");
+                    command = package.Length > 0 ? $"winget install {package}" : string.Empty;
+                    break;
+                case "download_file":
+                    var downloadUrl = DeviceFeedArg(root, "url");
+                    var destination = DeviceFeedArg(root, "destination");
+                    command = destination.Length > 0 ? $"{downloadUrl} → {destination}" : downloadUrl;
+                    break;
+                case "file_read":
+                case "file_write":
+                case "file_patch":
+                case "file_write_bytes":
+                case "apply_patch":
+                case "create_document":
+                case "read_document_file":
+                    path = DeviceFeedArg(root, "path");
+                    break;
+                case "str_replace_editor":
+                    path = DeviceFeedArg(root, "path");
+                    command = DeviceFeedArg(root, "command");
+                    break;
+                case "pc_read_file":
+                case "pc_list_dir":
+                case "workspace_list_files":
+                    path = DeviceFeedArg(root, "path");
+                    break;
+                case "pc_copy_to_project":
+                    // Показываем путь, который появился в проекте; исходник — только если копии ещё нет.
+                    path = DeviceFeedArg(root, "destination");
+                    if (path.Length == 0)
+                        path = DeviceFeedArg(root, "source");
+                    break;
+                case "grep":
+                case "glob":
+                    path = DeviceFeedArg(root, "path");
+                    var pattern = DeviceFeedArg(root, "pattern");
+                    command = path.Length > 0 ? $"{pattern} in {path}" : pattern;
+                    break;
+                case "window_focus":
+                case "window_keys":
+                case "screen_capture":
+                    var window = DeviceFeedArg(root, "window");
+                    command = window.Length > 0 ? window : DeviceFeedArg(root, "url");
+                    break;
+                case "page_screenshot":
+                    var pageUrl = DeviceFeedArg(root, "url");
+                    command = pageUrl.Length > 0 ? pageUrl : DeviceFeedArg(root, "window");
+                    break;
+                case "computer_type":
+                    command = DeviceFeedClip(DeviceFeedArg(root, "text").ReplaceLineEndings(" "), 80);
+                    break;
+                case "computer_key":
+                    command = DeviceFeedClip(DeviceFeedArg(root, "keys"), 80);
+                    break;
+                case "computer_click":
+                case "computer_move":
+                case "computer_scroll":
+                    command = DeviceFeedCoords(root, "x", "y");
+                    break;
+                case "computer_drag":
+                    var from = DeviceFeedCoords(root, "x", "y");
+                    var to = DeviceFeedCoords(root, "to_x", "to_y");
+                    command = from.Length > 0 && to.Length > 0 ? $"{from} → {to}" : from.Length > 0 ? from : to;
+                    break;
+                case "computer_open":
+                    command = DeviceFeedArg(root, "target");
+                    break;
+                case "computer_wait":
+                    if (int.TryParse(DeviceFeedArg(root, "ms"), out var waitMs) && waitMs > 0)
+                        command = $"{waitMs / 1000.0:0.##} с";
+                    break;
+                case "http_request":
+                    var url = DeviceFeedArg(root, "url");
+                    var method = DeviceFeedArg(root, "method");
+                    command = method.Length > 0 ? $"{method.ToUpperInvariant()} {url}" : url;
+                    break;
+                case "bg_logs":
+                case "bg_stop":
+                    command = DeviceFeedArg(root, "id");
+                    break;
+            }
+
+            return (DeviceFeedClip(command, 300), path);
+        }
+        catch (JsonException)
+        {
+            // Битые/пустые аргументы — плашки «что делаю» достаточно, событие без команды тоже валидно.
+            return (string.Empty, string.Empty);
+        }
+    }
+
+    /// <summary>Короткая подпись результата: успех или первая непустая строка ошибки без секретов/путей.</summary>
+    private static string DeviceOutcomeSummary(string? output, bool isError, string tool)
+    {
+        if (!isError)
+            return "Готово";
+        var firstLine = string.Empty;
+        if (!string.IsNullOrEmpty(output))
+        {
+            foreach (var line in output.Split('\n'))
+            {
+                var candidate = line.Trim();
+                if (candidate.Length == 0)
+                    continue;
+                firstLine = candidate;
+                break;
+            }
+        }
+        var scrubbed = UserFacingError.Scrub(firstLine, 160);
+        return scrubbed.Length > 0 ? scrubbed : "Ошибка";
+    }
+
+    /// <summary>
+    /// Текст результата для ToolAction: base64-картинок в событии быть не должно (лента и лог — не место
+    /// для мегабайтов PNG), остаётся только заметка клиента. «USER_REJECTED» — служебная метка, её убираем.
+    /// </summary>
+    private static string? DeviceFeedOutput(string? output)
+    {
+        if (string.IsNullOrEmpty(output))
+            return output;
+        // Формат снимка: IMAGE_BASE64:<mime>:<base64>[\nзаметка клиента (размер, яркость, screen_state…)].
+        if (output.StartsWith(DeviceToolBridge.ImagePrefix, StringComparison.Ordinal))
+        {
+            var newline = output.IndexOf('\n');
+            var note = newline >= 0 ? output[(newline + 1)..].Trim() : string.Empty;
+            return note.Length > 0 ? note : "Снимок экрана приложен.";
+        }
+        if (output.StartsWith("USER_REJECTED", StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = output["USER_REJECTED".Length..].TrimStart(':', ' ', '\t', '\r', '\n');
+            return rest.Length > 0 ? rest : null;
+        }
+        return output;
+    }
+
+    /// <summary>Строковый аргумент из JSON вызова инструмента ПК (числа/булевы — как текст, объекты — пусто).</summary>
+    private static string DeviceFeedArg(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var element)
+            ? element.ValueKind switch
+            {
+                JsonValueKind.String => (element.GetString() ?? string.Empty).Trim(),
+                JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => element.GetRawText(),
+                _ => string.Empty,
+            }
+            : string.Empty;
+
+    private static string DeviceFeedClip(string value, int maxLength) =>
+        value.Length <= maxLength ? value : value[..maxLength] + "…";
+
+    private static string DeviceFeedCoords(JsonElement root, string xName, string yName) =>
+        root.TryGetProperty(xName, out var x) && x.TryGetInt32(out var xValue)
+        && root.TryGetProperty(yName, out var y) && y.TryGetInt32(out var yValue)
+            ? $"{xValue},{yValue}"
+            : string.Empty;
 
     /// <param name="batchImages">
     /// L9: изменено 2026-09-24 — the screenshot is collected here and appended by the loop after ALL
@@ -6797,12 +7033,20 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
         await SendAgentStatusAsync(taskId, "executing", DeviceToolLabel(tool), ct: ct);
 
+        // DEVICE_FEED: добавлено 2026-12-07 — снимок экрана/действие computer_* тоже становится
+        // раскрываемой строкой в ленте. base64 картинки в событие не попадает: только заметка клиента
+        // и активное окно из screen_state (см. DeviceFeedOutput/DescribeDeviceToolCall).
+        var (screenCommand, screenPath) = DescribeDeviceToolCall(tool, toolCall.Function.Arguments);
+        await SendToolActionAsync(taskId, tool, screenCommand, "started", DeviceToolLabel(tool), null, ct, screenPath);
+
         // AGENT_CURSOR: физическая мышь одна — ввод держит один агент за раз. Второй помощник получает
         // честный отказ с именем владельца, а не молча кликает поверх чужого действия.
         var holdsInput = IsComputerTool(tool) && ComputerUseGuard.HoldsInput(tool);
         if (holdsInput && _inputLease is not null
             && !_inputLease.TryAcquire(_job.UserId, _agent.Id, _agent.Role, out var ownerRole))
         {
+            // DEVICE_FEED: started уже отправлен — закрываем строку rejected, чтобы в ленте не висел «в работе».
+            await SendToolActionAsync(taskId, tool, screenCommand, "rejected", "Экраном управляет другой агент", null, ct, screenPath);
             return new ConexyToolResult(
                 toolCall.Id,
                 $"[Экран занят] Сейчас экраном управляет агент «{ownerRole}». Не действуй параллельно: " +
@@ -6820,6 +7064,20 @@ public class ConexyAgentRunner : IConexyAgentRunner
             if (holdsInput)
                 _inputLease?.Release(_job.UserId, _agent.Id);
         }
+
+        // DEVICE_FEED: итог вызова. Для успешного снимка к заметке клиента добавляем активное окно —
+        // так в ленте видно, ЧТО именно было снято, без мегабайтов base64.
+        var screenRejected = outcome.IsError && IsUserDecline(outcome.Output);
+        var screenFeedOutput = DeviceFeedOutput(outcome.Output);
+        var screenWindow = outcome.IsError
+            ? string.Empty
+            : ScreenStateParser.DescribeWindow(ScreenStateParser.Parse(outcome.Output));
+        if (screenWindow.Length > 0)
+            screenFeedOutput = string.IsNullOrEmpty(screenFeedOutput) ? screenWindow : screenFeedOutput + "\n" + screenWindow;
+        await SendToolActionAsync(taskId, tool, screenCommand,
+            screenRejected ? "rejected" : outcome.IsError ? "failed" : "completed",
+            screenRejected ? "Отклонено пользователем" : DeviceOutcomeSummary(outcome.Output, outcome.IsError, tool),
+            screenFeedOutput, ct, screenPath);
 
         // COMPUTER_USE: состояние кадра после действия — основа защиты от циклов и учёта прогресса.
         // SCREEN_LOOP: screen_capture тоже учитывается — иначе повторные снимки одного окна не ловятся.

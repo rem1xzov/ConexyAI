@@ -2,9 +2,12 @@ import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ChevronDownIcon,
+  CpuIcon,
+  DownloadIcon,
   EditIcon,
   FileIcon,
   FolderIcon,
+  MonitorIcon,
   SearchIcon,
   TerminalIcon,
   GlobeIcon,
@@ -21,7 +24,18 @@ import {
  * real block (see `CommandConfirmCard`), because only there is there something worth hiding and
  * showing.
  */
-export type ActionKind = 'search' | 'read_file' | 'edit_file' | 'list' | 'web' | 'command';
+// DEVICE_FEED_UI: добавлено 2026-12-07 — download/install/screen для инструментов ПК: скачивание,
+// установка ПО и действия на экране получают свою иконку, а не общий терминал.
+export type ActionKind =
+  | 'search'
+  | 'read_file'
+  | 'edit_file'
+  | 'list'
+  | 'web'
+  | 'command'
+  | 'download'
+  | 'install'
+  | 'screen';
 
 export type ActionState = 'running' | 'completed' | 'failed' | 'rejected';
 
@@ -56,6 +70,12 @@ function iconFor(kind: ActionKind) {
       return <FolderIcon size={ICON_SIZE} />;
     case 'web':
       return <GlobeIcon size={ICON_SIZE} />;
+    case 'download':
+      return <DownloadIcon size={ICON_SIZE} />;
+    case 'install':
+      return <CpuIcon size={ICON_SIZE} />;
+    case 'screen':
+      return <MonitorIcon size={ICON_SIZE} />;
     case 'command':
     default:
       return <TerminalIcon size={ICON_SIZE} />;

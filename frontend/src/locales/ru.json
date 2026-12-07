@@ -969,7 +969,11 @@
     "webQueries_one": "{{count}} запрос",
     "webQueries_few": "{{count}} запроса",
     "webQueries_many": "{{count}} запросов",
-    "webExpand": "Показать запросы и прочитанные страницы"
+    "webExpand": "Показать запросы и прочитанные страницы",
+    "actionsGroup": "Выполнение команд, написал файлы, вызываемые инструменты",
+    "actionsSteps_one": "{{count}} шаг",
+    "actionsSteps_few": "{{count}} шага",
+    "actionsSteps_many": "{{count}} шагов"
   },
   "toolAction": {
     "completed": "Выполнено",
@@ -1070,7 +1074,14 @@
     "readFile": "Читаю",
     "editFile": "Правлю",
     "listFiles": "Список файлов",
-    "search": "Поиск"
+    "search": "Поиск",
+    "download": "Скачиваю",
+    "install": "Устанавливаю",
+    "runTests": "Запускаю тесты",
+    "checkProject": "Проверяю проект",
+    "writeFile": "Пишу файл",
+    "request": "Запрос с ПК",
+    "background": "Процесс на ПК"
   },
   "todo": {
     "plan": "План задач"

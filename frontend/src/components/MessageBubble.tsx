@@ -73,8 +73,9 @@ interface MessageBubbleProps {
 // ход продолжается проверками (сборка, тесты, аудитор), и без индикатора чат выглядит зависшим.
 // Строка живёт под ответом всё время, пока сообщение в статусе `streaming` и сервер прислал
 // `currentAction.label` («Проверяю изменения (аудитор)…», «Запускаю тесты: …» и т.п.), и исчезает
-// вместе с завершением хода. Стили — только утилиты Tailwind, цвета — из переменных темы, поэтому
-// индикатор совпадает с остальным чатом в обеих темах.
+// вместе с завершением хода.
+// DEVICE_FEED_UI: добавлено 2026-12-07 — розовую пульсирующую точку и три прыгающие точки
+// заменил нейтральный спиннер (`.activity-spinner`): «AI-slop» кружки не должны мигать в чате.
 function AgentActivityLine({ label }: { label: string }) {
   const { t } = useTranslation();
   return (
@@ -83,17 +84,9 @@ function AgentActivityLine({ label }: { label: string }) {
       aria-live="polite"
       className="mt-3 flex w-fit max-w-full items-center gap-2 rounded-full border border-[color:var(--border)] bg-[var(--bg-soft)] px-3 py-1.5 text-[13px] leading-snug"
     >
-      <span className="relative flex h-2.5 w-2.5 shrink-0" aria-hidden="true">
-        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[color:var(--accent)] opacity-60" />
-        <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[color:var(--accent)]" />
-      </span>
+      <span className="activity-spinner" aria-hidden="true" />
       <span className="shrink-0 text-[color:var(--muted)]">{t('message.activity')}</span>
       <span className="min-w-0 truncate text-[color:var(--text)]">{label}</span>
-      <span className="ml-0.5 flex shrink-0 items-center gap-0.5" aria-hidden="true">
-        <span className="inline-block h-1 w-1 animate-bounce rounded-full bg-[color:var(--accent)] [animation-delay:-0.3s]" />
-        <span className="inline-block h-1 w-1 animate-bounce rounded-full bg-[color:var(--accent)] [animation-delay:-0.15s]" />
-        <span className="inline-block h-1 w-1 animate-bounce rounded-full bg-[color:var(--accent)]" />
-      </span>
     </div>
   );
 }

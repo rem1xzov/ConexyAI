@@ -505,8 +505,10 @@ body {
   background: var(--muted);
 }
 
+/* DEVICE_FEED_UI: добавлено 2026-12-07 — статус «идёт работа» нейтральный (был розовый):
+   пульс остался, но цвет общий с приглушённым текстом, без «AI-slop» розовых кружков. */
 .status-dot--running {
-  background: var(--accent);
+  background: var(--muted);
   animation: pulse 1.4s ease-in-out infinite;
 }
 
@@ -1244,14 +1246,17 @@ body {
   height: 0;
 }
 
+/* DEVICE_FEED_UI: добавлено 2026-12-07 — круглая кнопка отправки больше не розовая: нейтральная
+   монохромная «primary» — светлый круг с тёмным глифом в тёмной теме и тёмный круг со светлым
+   глифом в светлой (--text и --surface-solid меняются в обоих блоках темы на обычные цвета). */
 .send-btn {
   position: relative;
   width: 36px;
   height: 36px;
   border-radius: 50%;
   border: none;
-  background: var(--accent);
-  color: #0f1014;
+  background: var(--text);
+  color: var(--surface-solid, #15161a);
   font-size: 18px;
   cursor: pointer;
   flex-shrink: 0;
@@ -5579,23 +5584,15 @@ html[data-plain-code='true'] .markdown strong.chat-term {
   color: var(--text);
 }
 
+/* DEVICE_FEED_UI: лампочка «Размышления» нейтральная (была розовая accent). */
 .think-step__icon {
   flex-shrink: 0;
-  color: var(--accent);
+  color: var(--muted);
   opacity: 0.9;
 }
 
 .think-step__title {
   font-weight: 600;
-}
-
-.think-step__pulse {
-  flex-shrink: 0;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: tlPulse 1.4s ease-in-out infinite;
 }
 
 .think-step__chevron {
@@ -5617,25 +5614,16 @@ html[data-plain-code='true'] .markdown strong.chat-term {
   opacity: 0.85;
 }
 
-.tl-step__pulse {
+/* DEVICE_FEED_UI: вместо розовой пульсирующей точки — нейтральное кольцо-спиннер, как у строк
+   действий; круглая «живая» точка осталась только в семантических статусах (ok/failed/danger). */
+.tl-step__spinner {
   flex-shrink: 0;
-  width: 8px;
-  height: 8px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
-  background: var(--accent);
-  animation: tlPulse 1.4s ease-in-out infinite;
-}
-
-@keyframes tlPulse {
-  0%,
-  100% {
-    opacity: 0.35;
-    transform: scale(0.85);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1);
-  }
+  border: 2px solid var(--border);
+  border-top-color: var(--muted);
+  animation: toolSpin 0.7s linear infinite;
 }
 
 .tl-step__label {
@@ -5990,6 +5978,74 @@ html[data-plain-code='true'] .markdown strong.chat-term {
   gap: 2px;
 }
 
+/* TOOL_RUN_GROUP: добавлено 2026-12-07 — подряд идущие служебные шаги (команды, файлы,
+   инструменты) в стиле DeepSeek Harness: одна строка-заголовок, разворачивается в те же строки
+   действий. Свёрнута по умолчанию, пока прогон завершён; во время работы раскрыта. */
+.tool-run {
+  max-width: 100%;
+  min-width: 0;
+  margin: 2px 0;
+}
+
+.tool-run__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 2px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.tool-run__head:hover {
+  background: var(--surface-2);
+}
+
+.tool-run__icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
+
+.tool-run__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.tool-run__meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+.tool-run__body {
+  margin: 2px 0 4px 14px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .action-line__head {
   display: flex;
   align-items: center;
@@ -6114,6 +6170,19 @@ html[data-plain-code='true'] .markdown strong.chat-term {
   animation: toolSpin 0.7s linear infinite;
 }
 
+/* DEVICE_FEED_UI: добавлено 2026-12-07 — нейтральный спиннер живой строки «Выполняю: …»
+   в MessageBubble. Раньше там были розовая пульсирующая точка и три прыгающих точки, которые
+   выглядели как «AI-slop»; теперь одно приглушённое кольцо рядом с подписью. */
+.activity-spinner {
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--muted);
+  animation: toolSpin 0.7s linear infinite;
+}
+
 .action-line__toggle {
   flex-shrink: 0;
   display: inline-flex;
@@ -6174,8 +6243,8 @@ html[data-plain-code='true'] .markdown strong.chat-term {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tl-step__pulse,
-  .think-step__pulse,
+  .activity-spinner,
+  .tl-step__spinner,
   .action-line__spinner,
   .cmd-confirm__spinner {
     animation: none;
@@ -13497,9 +13566,10 @@ html:not([data-theme="light"]) .modelpicker__item--active,
 html:not([data-theme="light"]) .modelpicker__item[aria-selected="true"] {
   background: var(--accent-soft);
 }
+/* DEVICE_FEED_UI: тёмная тема — тоже нейтральный круг, а не розовый accent (см. базовый .send-btn). */
 html:not([data-theme="light"]) .send-btn {
-  background: var(--accent);
-  color: #1b0e13;
+  background: var(--text);
+  color: var(--surface-solid, #15161a);
 }
 html:not([data-theme="light"]) .chat-actions__btn {
   border-radius: 999px;
@@ -14489,7 +14559,7 @@ html:not([data-theme="light"]) .inputbar:focus-within .send-btn:not(:disabled) {
 }
 .think-step__head:active { background: var(--bg-hover); }
 .think-step__head:hover { color: var(--text); }
-.think-step__icon { flex: 0 0 auto; color: var(--accent); opacity: 0.9; }
+.think-step__icon { flex: 0 0 auto; color: var(--muted); opacity: 0.9; }
 .think-step__title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .think-step__timer {
   margin-left: auto;
@@ -15032,8 +15102,8 @@ html[data-visual-desktop='true'] .inputbar--visual .send-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--accent);
-  color: #1a0d14;
+  background: var(--text);
+  color: var(--surface-solid, #15161a);
 }
 html[data-visual-desktop='true'] .inputbar--visual .send-btn:disabled {
   opacity: 0.55;
@@ -15041,6 +15111,13 @@ html[data-visual-desktop='true'] .inputbar--visual .send-btn:disabled {
 html[data-visual-desktop='true'] .inputbar--visual .send-btn svg {
   width: 18px;
   height: 18px;
+}
+/* DEVICE_FEED_UI: «Стоп» остаётся семантически красным — нейтральный CTA не должен перекрывать
+   его ни в тёмной теме, ни в visual-desktop (оба селектора специфичнее базового .send-btn--stop). */
+html:not([data-theme="light"]) .send-btn--stop,
+html[data-visual-desktop='true'] .inputbar--visual .send-btn--stop {
+  background: var(--danger, #f43f5e);
+  color: #fff;
 }
 /* VISUAL_DESKTOP: убираем «матовое» затемнение и blur у всех оверлеев окна (меню, шторки,
    диалоги) — покрытие не должно быть видно вообще, ни в агенте, ни в чате/учениках. */
