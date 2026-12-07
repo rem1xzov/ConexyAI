@@ -108,7 +108,7 @@ import { CommandConfirmCard } from './components/CommandConfirmCard';
 import { DeviceTargetBar } from './components/DeviceTargetBar';
 // VISUAL_DESKTOP: в окне `/desktop` вместо «Песочница / Мой ПК» — рабочая область на ПК.
 import { WorkspaceChip, WorkspaceSection } from './components/WorkspacePicker';
-import { DeviceTurnContext, type DeviceTurnActions } from './components/DeviceTurnExtras';
+import { DeviceTurnContext, DeviceQuestionDock, type DeviceTurnActions } from './components/DeviceTurnExtras';
 import { useDeviceStatus } from './hooks/useDeviceStatus';
 import { addWorkspace, cancelQueuedTask, getWorkspaceAddResult, runQueuedTaskInSandbox, setDesktopDefault, setDeviceFullControl, type DeviceStatus, type WorkspaceAddResultState } from './api/deviceApi';
 import {
@@ -1807,13 +1807,8 @@ export default function App() {
           ? m
           : { ...m, deviceQuestions: [...(m.deviceQuestions ?? []), { ...payload, options: payload.options ?? [] }] },
       );
-      // The card may appear well below the viewport (the PC agent asks mid-task), so bring it into
-      // view once React has painted it instead of making the user scroll down to find the question.
-      window.setTimeout(() => {
-        const cards = document.querySelectorAll<HTMLElement>('[data-question-id]');
-        const card = Array.from(cards).find((el) => el.dataset.questionId === payload.requestId);
-        card?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      }, 90);
+      // QUESTION_DOCK: скролл к карточке больше не нужен — живой вопрос стоит в доке над
+      // композером и всегда в поле зрения, где бы лента ни была прокручена.
     },
     onDeviceDiff: (payload, scopeId) => {
       const ctx = resolveTurn(scopeId) ?? (payload.taskId ? registry.byTask(payload.taskId) : undefined);
@@ -4442,6 +4437,8 @@ export default function App() {
                       onUpgrade={handleUpgrade}
                     />
                   )}
+                  {/* QUESTION_DOCK: вопросы агента — внизу над композером, как у Claude. */}
+                  <DeviceQuestionDock messages={activeSession?.messages ?? []} />
                   <InputBar
                     model={model}
                     onModelChange={handleModelChange}

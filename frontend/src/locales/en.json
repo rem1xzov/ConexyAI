@@ -1059,8 +1059,8 @@
   "toolPill": {
     "searchDocs": "Document search",
     "searchWeb": "Web search",
-    "readFile": "Read",
-    "editFile": "Edit",
+    "readFile": "Reading",
+    "editFile": "Editing",
     "listFiles": "List",
     "search": "Search",
     "download": "Downloading",
@@ -1069,7 +1069,14 @@
     "checkProject": "Checking the project",
     "writeFile": "Writing file",
     "request": "Request from PC",
-    "background": "Background process"
+    "background": "Background process",
+    "doneReadFile": "Read",
+    "doneEditFile": "Edited",
+    "doneWriteFile": "Wrote file",
+    "doneDownload": "Downloaded",
+    "doneInstall": "Installed",
+    "doneRunTests": "Ran tests",
+    "doneCheckProject": "Checked the project"
   },
   "todo": {
     "plan": "Task Plan"
@@ -1078,6 +1085,7 @@
     "you": "You",
     "disclaimer": "Conexy is not a human and can make mistakes. Always check the answers.",
     "thinking": "Thinking…",
+    "working": "Working…",
     "activity": "Working:",
     "showThinking": "Thought process",
     "copy": "Copy",

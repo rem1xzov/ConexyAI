@@ -12,20 +12,15 @@ import {
   TerminalIcon,
   GlobeIcon,
 } from './Icons';
+import { Spinner } from './motion/Spinner';
+import { ToolStatusTitle } from './motion/ToolStatusTitle';
 
-// AGENT_FEED_ZED: добавлено 2026-09-23
-/**
- * One agent action as a single dense line: status icon on the left, short description, an
- * optional clickable file path, the result summary on the right.
- *
- * This is the Zed-style workhorse of the feed. Deliberately *not* a card: search, file reads and
- * file edits carry no border and no background, so a run of thirty of them reads as a timeline
- * instead of a column of identical boxes. Only a command that needs the user's decision gets a
- * real block (see `CommandConfirmCard`), because only there is there something worth hiding and
- * showing.
- */
-// DEVICE_FEED_UI: добавлено 2026-12-07 — download/install/screen для инструментов ПК: скачивание,
-// установка ПО и действия на экране получают свою иконку, а не общий терминал.
+// OPENCODE_MOTION: переписано 2026-12-07 — строка действия как в ленте opencode:
+// слева радар пока работает / приглушённая иконка инструмента после, заголовок живёт
+// кроссфейдом глагола («Читаю …» → «Прочитал …») с пружиной ширины, справа приглушённый
+// итог. Зелёных галочек и розовых кружков нет: завершение видно по статичному тексту и иконке,
+// ошибка — тегом «Ошибка», как failed-строка opencode. Раскрытие вывода — шевроном в конце.
+// Голова строки — div с onClick (внутри живут кнопки пути и шеврона: button в button недопустим).
 export type ActionKind =
   | 'search'
   | 'read_file'
@@ -41,8 +36,10 @@ export type ActionState = 'running' | 'completed' | 'failed' | 'rejected';
 
 interface ActionStepLineProps {
   kind: ActionKind;
-  /** Verb/description shown before the path, e.g. "Читаю" or "Поиск:". */
+  /** Verb/description shown while running, e.g. "Читаю". */
   label: string;
+  /** Finished formulation of the same line, e.g. "Прочитал"; falls back to `label`. */
+  doneLabel?: string;
   /** File the action touched — rendered as a link when `onOpenPath` can open it. */
   path?: string;
   /** Opens the path in the workspace editor; without it the path stays plain (but still visible). */
@@ -82,25 +79,13 @@ function iconFor(kind: ActionKind) {
   }
 }
 
-function statusMark(state: ActionState) {
-  switch (state) {
-    case 'completed':
-      return <span className="action-line__mark chat-ok">✓</span>;
-    case 'rejected':
-      return <span className="action-line__mark chat-danger">⊘</span>;
-    case 'failed':
-      return <span className="action-line__mark chat-danger">✕</span>;
-    default:
-      return <span className="action-line__spinner" aria-hidden="true" />;
-  }
-}
-
 // MOBILE_PAINT: строка инструмента перерисовывается на каждый кадр стрима только потому, что её
 // пересоздаёт родитель. Пропсы здесь — примитивы (блок не менялся), поэтому memo убирает
 // десятки лишних перерисовок в ленте из сотни шагов.
 export const ActionStepLine = memo(function ActionStepLine({
   kind,
   label,
+  doneLabel,
   path,
   onOpenPath,
   state,
@@ -111,55 +96,80 @@ export const ActionStepLine = memo(function ActionStepLine({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const expandable = Boolean(detail);
+  const running = state === 'running';
+
+  const head = (
+    <>
+      <span className="oc-row__icon" aria-hidden="true">
+        {running ? <Spinner width={14} /> : iconFor(kind)}
+      </span>
+
+      <span className="oc-row__title">
+        <ToolStatusTitle active={running} activeText={label} doneText={doneLabel ?? label} />
+        {path &&
+          (onOpenPath ? (
+            <button
+              type="button"
+              className="oc-row__path"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPath(path);
+              }}
+              title={path}
+            >
+              {path}
+            </button>
+          ) : (
+            <span className="oc-row__path" title={path}>
+              {path}
+            </span>
+          ))}
+      </span>
+
+      {(state === 'failed' || state === 'rejected') && (
+        <span className="oc-row__tag">
+          {t(state === 'failed' ? 'toolAction.failed' : 'toolAction.rejected')}
+        </span>
+      )}
+
+      {errorLine ? (
+        <span className="oc-row__meta oc-row__meta--error" title={errorLine}>
+          {errorLine}
+        </span>
+      ) : (
+        meta && <span className="oc-row__meta">{meta}</span>
+      )}
+
+      {expandable && (
+        <button
+          type="button"
+          className="oc-row__toggle"
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen((v) => !v);
+          }}
+          aria-expanded={open}
+          aria-label={t('timeline.toggleOutput')}
+        >
+          <ChevronDownIcon
+            size={12}
+            className={`oc-row__chevron ${open ? 'oc-row__chevron--open' : ''}`}
+          />
+        </button>
+      )}
+    </>
+  );
 
   return (
-    <div className={`action-line action-line--${state}`}>
-      <div className="action-line__head">
-        <span className={`action-line__icon action-line__icon--${kind}`} aria-hidden="true">
-          {iconFor(kind)}
-        </span>
-
-        <span className="action-line__text">
-          <span className="action-line__label">{label}</span>
-          {path &&
-            (onOpenPath ? (
-              <button
-                type="button"
-                className="action-line__path action-line__path--link"
-                onClick={() => onOpenPath(path)}
-                title={path}
-              >
-                {path}
-              </button>
-            ) : (
-              <span className="action-line__path" title={path}>
-                {path}
-              </span>
-            ))}
-          {!path && errorLine && <span className="action-line__error">{errorLine}</span>}
-        </span>
-
-        {meta && !errorLine && <span className="action-line__meta">{meta}</span>}
-
-        {statusMark(state)}
-
-        {expandable && (
-          <button
-            type="button"
-            className="action-line__toggle"
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-            aria-label={t('timeline.toggleOutput')}
-          >
-            <ChevronDownIcon
-              size={12}
-              className={`action-line__chevron ${open ? 'action-line__chevron--open' : ''}`}
-            />
-          </button>
-        )}
+    <div className={`oc-row oc-row--${state}`}>
+      <div
+        className={`oc-row__head${expandable ? ' oc-row__head--clickable' : ''}`}
+        onClick={expandable ? () => setOpen((v) => !v) : undefined}
+      >
+        {head}
       </div>
 
-      {expandable && open && <pre className="action-line__body">{detail}</pre>}
+      {expandable && open && <pre className="oc-row__body">{detail}</pre>}
     </div>
   );
 });

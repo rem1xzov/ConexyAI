@@ -1081,7 +1081,14 @@
     "checkProject": "Проверяю проект",
     "writeFile": "Пишу файл",
     "request": "Запрос с ПК",
-    "background": "Процесс на ПК"
+    "background": "Процесс на ПК",
+    "doneReadFile": "Прочитал",
+    "doneEditFile": "Изменил",
+    "doneWriteFile": "Записал файл",
+    "doneDownload": "Скачал",
+    "doneInstall": "Установил",
+    "doneRunTests": "Запустил тесты",
+    "doneCheckProject": "Проверил проект"
   },
   "todo": {
     "plan": "План задач"
@@ -1090,6 +1097,7 @@
     "you": "Вы",
     "disclaimer": "Conexy не человек и может ошибаться. Обязательно проверяйте ответы.",
     "thinking": "Думаю…",
+    "working": "Работаю…",
     "activity": "Выполняю:",
     "showThinking": "Процесс размышлений",
     "copy": "Копировать",

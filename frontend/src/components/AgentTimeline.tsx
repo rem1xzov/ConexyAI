@@ -7,6 +7,8 @@ import { ActionStepLine, type ActionKind, type ActionState } from './ActionStepL
 import { ChevronDownIcon, GlobeIcon, TerminalIcon } from './Icons';
 import { CommandConfirmCard } from './CommandConfirmCard';
 import { ThinkingStep } from './ThinkingStep';
+import { Spinner } from './motion/Spinner';
+import { StatusLane } from './motion/StatusLane';
 import { TodoPanel } from './TodoPanel';
 import { AssistantContent } from './artifacts/AssistantContent';
 import { isTerminalToolStatus, toolEventFromBlock } from '../utils/turnBlocks';
@@ -71,6 +73,8 @@ interface ActionDescriptor {
   action: ActionKind;
   /** The short line itself, e.g. "Читаю" or "Поиск: StudentsMode". */
   label: string;
+  /** OPENCODE_MOTION: finished formulation ("Прочитал") for the running→done title crossfade. */
+  doneLabel?: string;
   /** File the action touched, when there is one worth linking. */
   path?: string;
 }
@@ -106,6 +110,7 @@ function describeAction(event: ToolActionEvent, t: Translate): ActionDescriptor 
     return {
       action: read ? 'read_file' : 'edit_file',
       label: read ? t('toolPill.readFile') : t('toolPill.editFile'),
+      doneLabel: read ? t('toolPill.doneReadFile') : t('toolPill.doneEditFile'),
       path: event.path,
     };
   }
@@ -148,30 +153,53 @@ function describeAction(event: ToolActionEvent, t: Translate): ActionDescriptor 
     return {
       action: 'download',
       label: withArg(t('toolPill.download'), command || event.summary || ''),
+      doneLabel: withArg(t('toolPill.doneDownload'), command || event.summary || ''),
       path: event.path || undefined,
     };
   }
 
   if (event.toolName === 'install_software') {
     // command здесь — имя пакета, поэтому в строке видно, что именно ставится.
-    return { action: 'install', label: withArg(t('toolPill.install'), command || event.summary || '') };
+    return {
+      action: 'install',
+      label: withArg(t('toolPill.install'), command || event.summary || ''),
+      doneLabel: withArg(t('toolPill.doneInstall'), command || event.summary || ''),
+    };
   }
 
   if (event.toolName === 'run_tests') {
     // command у run_tests может быть пустым (тесты гоняются по умолчанию) — тогда подпись из summary.
-    return { action: 'command', label: withArg(t('toolPill.runTests'), command || event.summary || '') };
+    return {
+      action: 'command',
+      label: withArg(t('toolPill.runTests'), command || event.summary || ''),
+      doneLabel: withArg(t('toolPill.doneRunTests'), command || event.summary || ''),
+    };
   }
 
   if (event.toolName === 'get_diagnostics') {
-    return { action: 'command', label: withArg(t('toolPill.checkProject'), command || event.summary || '') };
+    return {
+      action: 'command',
+      label: withArg(t('toolPill.checkProject'), command || event.summary || ''),
+      doneLabel: withArg(t('toolPill.doneCheckProject'), command || event.summary || ''),
+    };
   }
 
   if (WriteFileTools.has(event.toolName)) {
-    return { action: 'edit_file', label: t('toolPill.writeFile'), path: event.path || undefined };
+    return {
+      action: 'edit_file',
+      label: t('toolPill.writeFile'),
+      doneLabel: t('toolPill.doneWriteFile'),
+      path: event.path || undefined,
+    };
   }
 
   if (ReadFileTools.has(event.toolName)) {
-    return { action: 'read_file', label: t('toolPill.readFile'), path: event.path || undefined };
+    return {
+      action: 'read_file',
+      label: t('toolPill.readFile'),
+      doneLabel: t('toolPill.doneReadFile'),
+      path: event.path || undefined,
+    };
   }
 
   if (event.toolName === 'grep' || event.toolName === 'glob') {
@@ -217,7 +245,13 @@ function describeAction(event: ToolActionEvent, t: Translate): ActionDescriptor 
   // а разбор строки тот же: чтение файла, список, поиск, обычная команда.
   if (event.toolName === 'bash' || event.toolName === 'terminal_exec' || event.toolName === 'cmd_exec') {
     const read = /^(?:cat|head|tail|bat)\s+(?:-[^\s]+\s+)*(\S+)\s*$/.exec(command);
-    if (read) return { action: 'read_file', label: t('toolPill.readFile'), path: read[1] };
+    if (read)
+      return {
+        action: 'read_file',
+        label: t('toolPill.readFile'),
+        doneLabel: t('toolPill.doneReadFile'),
+        path: read[1],
+      };
     if (/^(?:ls|dir|tree)\b/.test(command))
       return { action: 'list', label: `${t('toolPill.listFiles')}: ${command}` };
     if (/^(?:grep|rg|ag|find|fd)\b/.test(command))
@@ -324,12 +358,10 @@ function WebResearchGroup({ blocks, renderRow }: WebResearchGroupProps) {
         <span className="web-group__title">{title}</span>
         {details && <span className="web-group__meta">{details}</span>}
         {running ? (
-          <span className="action-line__spinner" aria-hidden="true" />
+          <Spinner width={14} />
         ) : failed ? (
-          <span className="action-line__mark chat-danger">✕</span>
-        ) : (
-          <span className="action-line__mark chat-ok">✓</span>
-        )}
+          <span className="oc-row__tag">{t('toolAction.failed')}</span>
+        ) : null}
         <ChevronDownIcon
           size={12}
           className={`action-line__chevron ${open ? 'action-line__chevron--open' : ''}`}
@@ -403,12 +435,10 @@ function ToolRunGroup({ blocks, renderRow, live }: ToolRunGroupProps) {
         <span className="tool-run__title">{t('timeline.actionsGroup')}</span>
         {meta && <span className="tool-run__meta">{meta}</span>}
         {running ? (
-          <span className="action-line__spinner" aria-hidden="true" />
+          <Spinner width={14} />
         ) : failed ? (
-          <span className="action-line__mark chat-danger">✕</span>
-        ) : (
-          <span className="action-line__mark chat-ok">✓</span>
-        )}
+          <span className="oc-row__tag">{t('toolAction.failed')}</span>
+        ) : null}
         <ChevronDownIcon
           size={12}
           className={`action-line__chevron ${open ? 'action-line__chevron--open' : ''}`}
@@ -549,7 +579,7 @@ export function AgentTimeline({
         }
 
         const event = toolEventFromBlock(block);
-        const { action, label, path } = describeAction(event, t);
+        const { action, label, doneLabel, path } = describeAction(event, t);
         const state = stateFrom(event);
         // WEB_VERIFY_UI: проверка сайта в реальном браузере — отдельная карточка с PASS/FAIL,
         // шагами и ошибками JS (как browser verification в Antigravity).
@@ -569,6 +599,7 @@ export function AgentTimeline({
             key={block.id}
             kind={action}
             label={label}
+            doneLabel={doneLabel}
             path={path}
             onOpenPath={onOpenPath}
             state={state}
@@ -655,12 +686,8 @@ export function AgentTimeline({
     return [...byId.values()];
   })();
 
-  const statusRow = showStatusRow && statusPill ? (
-    <div className="tl-step tl-step--running" role="status">
-      <span className="tl-step__spinner" aria-hidden="true" />
-      <span className="tl-step__label">{statusPill.label}</span>
-    </div>
-  ) : null;
+  // OPENCODE_MOTION: полоса статуса держит высоту и мерцает световым окном, а не крутит кружок.
+  const statusRow = showStatusRow && statusPill ? <StatusLane label={statusPill.label} /> : null;
 
   // ORCHESTRA: с командой лента перестаёт быть одним потоком — на каждого агента своя карточка
   // со своими шагами (и своими подтверждениями команд). Без команды — прежняя единая лента.
@@ -674,7 +701,7 @@ export function AgentTimeline({
             (модель ещё не вернула ни одного шага) выглядит как зависание. */}
         {streaming && (
           <div className="orchestra-banner" role="status">
-            <span className="orchestra-banner__spinner" aria-hidden="true" />
+            <Spinner width={14} />
             <span>{anyStarted ? t('orchestra.running', { count: team.length }) : t('orchestra.starting')}</span>
           </div>
         )}

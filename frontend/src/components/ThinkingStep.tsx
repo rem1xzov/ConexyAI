@@ -2,16 +2,19 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { ChevronDownIcon, LightbulbIcon, SearchIcon } from './Icons';
+import { Spinner } from './motion/Spinner';
+import { TextShimmer } from './motion/TextShimmer';
 // I18N_L2: единицы времени берём из общего локализованного помощника, а не пишем «сек» в коде —
 // иначе в английском интерфейсе таймер размышлений оставался русским.
 import { formatDuration } from './StepDuration';
 
 /**
- * REASONING_BLOCK
- * Блок «Размышления» в стиле мобильного DeepSeek:
- *  - во время генерации — окно-телесуфлёр с маской и автоскроллом;
- *  - после завершения — компактная строка «Размышлял N сек ›»;
- *  - таймер живёт внутри заголовка, отдельного счётчика под блоком нет.
+ * OPENCODE_MOTION: переписано 2026-12-07 — размышление как строка ленты opencode (ThoughtRow):
+ *  - во время работы — точечный радар + мерцающий глагол «Размышление» и живой таймер;
+ *  - после завершения — статичная строка «Размышлял N с» с приглушённой иконкой;
+ *  - тело раскрыто кликом: приглушённый текст размышления, без телесуфлёра-маски и без аккордеона.
+ * Прежний «мобильный DeepSeek» (окно с маской и автоскроллом) убран: в opencode живой текст
+ * просто течёт в раскрытой строке, а свёрнутая строка не занимает места.
  */
 export interface ThinkingSearchInfo {
   count: number;
@@ -31,9 +34,6 @@ interface ThinkingStepProps {
   /** Optional web-search step rendered inside the reasoning flow. */
   search?: ThinkingSearchInfo;
 }
-
-const STREAM_MAX_HEIGHT = 124;
-const STREAM_MASK = 'linear-gradient(to bottom, transparent 0%, black 20%, black 80%, transparent 100%)';
 
 function formatThinkingDuration(ms: number, t: TFunction): string {
   // Минимум 1с — как было у прежней локальной версии: «0с» у только что открытого блока выглядит сбоем.
@@ -75,7 +75,7 @@ export const ThinkingStep = memo(function ThinkingStep({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [running, startedAt]);
 
-  // Автоскролл окна-телесуфлёра к последним пришедшим токенам.
+  // Автоскролл живого текста к последним пришедшим токенам.
   useEffect(() => {
     if (!running || manual === true) return;
     const el = streamRef.current;
@@ -84,80 +84,57 @@ export const ThinkingStep = memo(function ThinkingStep({
   }, [text, running, manual]);
 
   const bodyVisible = manual ?? running;
-  const expanded = manual === true;
   const finalMs = durationMs ?? finalRef.current ?? elapsed;
   const shownMs = running ? elapsed : finalMs;
-  const title = running
-    ? t('timeline.reasoningActive')
-    : t('timeline.reasonedFor', { duration: formatThinkingDuration(shownMs, t) });
 
   function toggle() {
     setManual(bodyVisible ? false : true);
   }
 
   return (
-    <div className={`think-step${running ? ' think-step--running' : ''}`}>
+    <div className="oc-thought">
       <button
         type="button"
-        className="think-step__head"
+        className="oc-thought__head"
         onClick={toggle}
         aria-expanded={bodyVisible}
-        title={title}
       >
-        <LightbulbIcon size={14} className="think-step__icon" />
-        <span className="think-step__title">{title}</span>
-        {/* DEVICE_FEED_UI: розовая пульсирующая точка убрана — «работаю» показывает уже мерцающий
-            заголовок и живой таймер, отдельный кружок был лишним шумом. */}
-        {running && <span className="think-step__timer">{formatThinkingDuration(shownMs, t)}</span>}
+        <span className="oc-thought__icon" aria-hidden="true">
+          {running ? <Spinner width={14} /> : <LightbulbIcon size={14} />}
+        </span>
+        <span className="oc-thought__verb">
+          {running ? (
+            <TextShimmer text={t('timeline.reasoningActive')} active />
+          ) : (
+            t('timeline.reasonedFor', { duration: formatThinkingDuration(shownMs, t) })
+          )}
+        </span>
+        {running && <span className="oc-thought__elapsed">{formatThinkingDuration(shownMs, t)}</span>}
         <ChevronDownIcon
           size={14}
-          className={`think-step__chevron ${bodyVisible ? 'think-step__chevron--open' : ''}`}
+          className={`oc-thought__chevron ${bodyVisible ? 'oc-thought__chevron--open' : ''}`}
         />
       </button>
 
-      <div
-        className={`think-step__panel${bodyVisible ? '' : ' is-collapsed'}${expanded ? ' think-step__panel--expanded' : ''}`}
-        aria-hidden={!bodyVisible}
-      >
-        {bodyVisible && text.trim() && (
-          expanded ? (
-            <div className="think-step__body think-step__body--full">{text}</div>
-          ) : (
-            <div
-              ref={streamRef}
-              className="think-step__stream"
-              style={{
-                maxHeight: STREAM_MAX_HEIGHT,
-                WebkitMaskImage: STREAM_MASK,
-                maskImage: STREAM_MASK,
-              }}
-            >
-              {text}
-            </div>
-          )
-        )}
-        {bodyVisible && search && search.count > 0 && (
-          <button
-            type="button"
-            className="think-step__search"
-            onClick={search.onClick}
-            disabled={!search.onClick}
-          >
-            <SearchIcon size={14} />
-            <span>{t('timeline.webPages', { count: search.count })}</span>
-            <span className="think-step__favicons" aria-hidden="true">
-              {search.hosts.slice(0, 4).map((host) => (
-                <img
-                  key={host}
-                  src={`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`}
-                  alt=""
-                  loading="lazy"
-                />
-              ))}
-            </span>
-          </button>
-        )}
-      </div>
+      {bodyVisible && text.trim() && (
+        <div
+          ref={streamRef}
+          className={`oc-thought__body${running && manual !== true ? ' oc-thought__body--stream' : ''}`}
+        >
+          {text}
+        </div>
+      )}
+      {bodyVisible && search && search.count > 0 && (
+        <button
+          type="button"
+          className="oc-thought__search"
+          onClick={search.onClick}
+          disabled={!search.onClick}
+        >
+          <SearchIcon size={14} />
+          <span>{t('timeline.webPages', { count: search.count })}</span>
+        </button>
+      )}
     </div>
   );
 });

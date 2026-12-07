@@ -20,6 +20,7 @@ import { MessageActions } from './MessageActions';
 import { safeErrorText } from '../utils/humanError';// WEB_DEVICE: добавлено 2026-10-18
 import { MessageExtras } from './ChatExtras';
 import { DeviceTurnExtras, DeviceQuestionCards } from './DeviceTurnExtras';
+import { StatusLane } from './motion/StatusLane';
 import { VariantPager } from './VariantPager';
 import { CopyIcon, EditIcon, ShareIcon, TextSelectIcon } from './Icons';
 
@@ -76,19 +77,10 @@ interface MessageBubbleProps {
 // вместе с завершением хода.
 // DEVICE_FEED_UI: добавлено 2026-12-07 — розовую пульсирующую точку и три прыгающие точки
 // заменил нейтральный спиннер (`.activity-spinner`): «AI-slop» кружки не должны мигать в чате.
-function AgentActivityLine({ label }: { label: string }) {
-  const { t } = useTranslation();
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="mt-3 flex w-fit max-w-full items-center gap-2 rounded-full border border-[color:var(--border)] bg-[var(--bg-soft)] px-3 py-1.5 text-[13px] leading-snug"
-    >
-      <span className="activity-spinner" aria-hidden="true" />
-      <span className="shrink-0 text-[color:var(--muted)]">{t('message.activity')}</span>
-      <span className="min-w-0 truncate text-[color:var(--text)]">{label}</span>
-    </div>
-  );
+// OPENCODE_MOTION: вместо пилюли с кружком — полоса статуса opencode (StatusLane): держит высоту,
+// пока ход идёт, подпись мерцает световым окном; исчезновение подписи не двигает ленту.
+function AgentActivityLine({ label }: { label: string | null }) {
+  return <StatusLane label={label} collapsed={!label} />;
 }
 
 const turnStartedAt = new Map<string, number>();
@@ -157,9 +149,8 @@ function MessageBubbleBase({
   // ASSISTANT_PHASES: добавлено 2026-09-20 — the message lifecycle drives what is shown:
   // a reasoning accordion and tool pills while working, then the streamed answer.
   const phase = assistantPhase(message);
-  // STREAM_LOGO: the running light stays visible for the whole generation and always sits last,
-  // under whatever is currently the newest content — so the growing answer pushes it down.
-  const showGeneratingLogo = streaming;
+  // OPENCODE_MOTION: «running light»-логотип убран — работу показывает полоса статуса (StatusLane)
+  // и радары в строках ленты, как в opencode. Лишний пульсирующий знак был визуальным шумом.
   // AGENT_FEED_ZED: в агентской ленте каждый шаг размышления теперь сам раскрывает свой кусок
   // reasoning-а (ThinkingStep), поэтому отдельная аккордеон-«Процесс размышлений» наверху была бы
   // тем же текстом дважды. Оставляем её только там, где шагов нет: обычный чат, а также
@@ -202,9 +193,11 @@ function MessageBubbleBase({
   // text of their own — the auditor review is one — so this label is the only trace of them, and the
   // feed hides the pill whenever a thought or tool block is running anyway.
   // FINISHED_STATUS: «Готово» (статус idle с бэкенда) — это не действие, а факт завершения, и
-  // отдельной плашкой под ответом оно не нужно. Для Flash плашки нет вообще (см. isFlash).
-  const statusPill =
-    currentAction && !isFlash && currentAction.stage !== 'idle' && currentAction.label
+  // отдельной плашкой под ответом оно не нужно.
+  // OPENCODE_MOTION: единый motion-язык для ВСЕХ моделей (Flash/Pro/Coder/Cowork): вместо пилюли
+  // с кружком — полоса статуса с шиммером, и Flash больше не исключён из неё.
+  const actionPill =
+    currentAction && currentAction.stage !== 'idle' && currentAction.label
       ? { label: currentAction.label }
       : null;
   // LIVE_ACTIVITY: пока ход идёт, сервер присылает текущую фазу в `currentAction`. Показываем её
@@ -217,12 +210,25 @@ function MessageBubbleBase({
     if (block.type === 'tool') return !isTerminalToolStatus(block.status);
     return block.type === 'thought' && streaming && block.durationMs === undefined;
   });
-  const timelineShowsStatus = Boolean(statusPill) && !feedStepRunning && !hasThoughtBlock;
+  // OPENCODE_MOTION: живое размышление (аккордеон Pro или строка ленты) занимает место полосы
+  // статуса — как в opencode lane уступает место live thought, двух индикаторов сразу нет.
+  const thoughtLive = showThinkingAccordion && streaming && phase === 'thinking';
+  // OPENCODE_MOTION: до первого токена у любой модели висит мерцающая строка «Работаю…» —
+  // пауза не выглядит зависанием, и отдельный «running light»-логотип больше не нужен.
+  const statusPill =
+    actionPill ??
+    (streaming && !feedStepRunning && !hasThoughtBlock && !thoughtLive && !content.trim()
+      ? { label: t('message.working') }
+      : null);
+  const timelineShowsStatus =
+    Boolean(statusPill) && !feedStepRunning && !hasThoughtBlock && !thoughtLive;
   // DEVICE_FEED_UI: пока в ленте есть живой шаг (инструмент или размышление), его подпись уже
   // видна в самой ленте — отдельная плашка «Выполняю: …» дублировала бы её. Оставляем плашку
   // только для фаз, которых в ленте нет (аудитор, проверка после готового ответа).
   const activityLabel =
-    streaming && statusPill && !timelineShowsStatus && !feedStepRunning ? statusPill.label : null;
+    streaming && statusPill && !timelineShowsStatus && !feedStepRunning && !thoughtLive
+      ? statusPill.label
+      : null;
   const showActions = message.status !== 'streaming';
   // FILE_CARDS: files the agent wrote during this turn, derived from its logs and editor events.
   const logs = message.logs;
@@ -444,8 +450,8 @@ function MessageBubbleBase({
           the feed, this would only repeat it. */}
       {!parts.plan && <TodoPanel todos={todos} />}
 
-      {/* DEVICE_QUESTION_TOP: the agent's question (and its collapsed "your answer" line) sits at the
-          top of the answer where it was asked, not buried under the whole response — Claude-style. */}
+      {/* QUESTION_DOCK: живой вопрос агента теперь стоит внизу над композером (DeviceQuestionDock),
+          как у Claude. В ленте остаётся только свёрнутая строка «Ваш ответ: …» — история ответа. */}
       <DeviceQuestionCards message={message} />
 
       {/* 1. Thought process: exactly one collapsible plate per answer, before the answer text. */}
@@ -499,17 +505,9 @@ function MessageBubbleBase({
       {/* LIVE_ACTIVITY: строка текущей фазы — под уже выведенным ответом (в том числе под длинным
           и полностью отрисованным), поэтому проверка после ответа видна в самом чате, а не только
           в тонком статус-баре внизу. До завершения хода остаётся на месте. */}
-      {activityLabel && <AgentActivityLine label={activityLabel} />}
+      {streaming && <AgentActivityLine label={activityLabel} />}
 
-      {/* 5. Running light: last element of the message while generating, so it starts directly
-          under the timeline and is pushed down as the answer grows. This is the ONLY stopwatch in
-          the feed: one honest counter for the whole turn, instead of a timer per step that reset
-          to `1с` several times per answer. */}
-      {showGeneratingLogo && (
-        <div className="msg-generating">
-          <ConexyLogo size={24} active />
-        </div>
-      )}
+
 
       {message.error && <div className="msg__error">{safeErrorText(message.error) ?? t('errors.default')}</div>}
       {hasScreenshots && <VisionGallery screenshots={screenshots} />}

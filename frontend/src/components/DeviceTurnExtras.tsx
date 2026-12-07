@@ -20,10 +20,13 @@ export interface DeviceTurnActions {
 
 export const DeviceTurnContext = createContext<DeviceTurnActions | null>(null);
 
+// QUESTION_DOCK: в ленте остаются только ОТВЕЧЕННЫЕ вопросы — свёрнутая строка «Ваш ответ: …»
+// как история. Живые вопросы рисует DeviceQuestionDock внизу над композером (как у Claude),
+// поэтому вверху ответа больше ничего не всплывает и не требует скролла.
 export function DeviceQuestionCards({ message }: { message: ChatMessage }) {
   const actions = useContext(DeviceTurnContext);
   if (message.role !== 'assistant') return null;
-  const questions = message.deviceQuestions ?? [];
+  const questions = (message.deviceQuestions ?? []).filter((q) => q.answer !== undefined);
   if (questions.length === 0) return null;
 
   return (
@@ -39,6 +42,35 @@ export function DeviceQuestionCards({ message }: { message: ChatMessage }) {
         />
       ))}
     </>
+  );
+}
+
+// QUESTION_DOCK: добавлено 2026-12-07 — живые вопросы агента стоят полосой над композером,
+// всегда в поле зрения, независимо от скролла ленты (поведение Claude). Ответил — карточка
+// ушла из дока и осталась в ленте свёрнутой строкой ответа. Крестик сворачивает карточку
+// в тонкую полосу тут же, внизу: вопрос не теряется и разворачивается одним кликом.
+export function DeviceQuestionDock({ messages }: { messages: ChatMessage[] }) {
+  const actions = useContext(DeviceTurnContext);
+  const pending = messages.flatMap((m) =>
+    (m.deviceQuestions ?? [])
+      .filter((q) => q.answer === undefined)
+      .map((q) => ({ message: m, question: q })),
+  );
+  if (pending.length === 0) return null;
+
+  return (
+    <div className="question-dock">
+      {pending.map(({ message, question }) => (
+        <DeviceQuestionCard
+          key={question.requestId}
+          question={question}
+          disabled={!actions}
+          onAnswer={(answer) =>
+            actions?.answerQuestion(message.id, question.requestId, answer) ?? Promise.resolve()
+          }
+        />
+      ))}
+    </div>
   );
 }
 
