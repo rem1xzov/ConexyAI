@@ -15,6 +15,10 @@ import type { ConexyModel, ReasoningEffort, SendOutcome, TaskAttachment } from '
 import { useIsMobile, useMediaQuery } from '../hooks/useMediaQuery';
 // VOICE_DUP_FIX: склейка распознанного текста по перекрытию (см. utils/voiceTranscript).
 import { mergeTranscript } from '../utils/voiceTranscript';
+// SERVER_STT_FALLBACK: добавлено 2026-12-07 — запасной путь диктовки: запись аудио и распознавание
+// на сервере (локальный Whisper, без внешних ключей), когда браузерный/нативный движок не сработал.
+import { isServerSttRecordingSupported, recognizeRecordedAudio, ServerSttError } from '../utils/dictation';
+import { useVoiceRecording } from '../hooks/useVoiceRecording';
 import { isMobileApp, nativeSpeech } from '../utils/mobile';
 import { ModelPicker } from './ModelPicker';
 import { BottomSheet } from './BottomSheet';
@@ -23,6 +27,19 @@ import { SkillsDialog } from './SkillsDialog';
 import { VoiceWaveIcon, MicIcon, PlusIcon, SendIcon, StopIcon, UploadIcon, PhotoIcon, CameraIcon, CodeIcon, CloseIcon, LightbulbIcon } from './Icons';
 
 const MAX_ATTACHMENTS = 10;
+
+// SERVER_STT_FALLBACK: добавлено 2026-12-07 — причина перехода на запись + серверный STT.
+// От неё зависит честный текст ошибки, если записать аудио в этом окружении вообще нельзя.
+type ServerFallbackReason =
+  | 'browser-retries'
+  | 'browser-service'
+  | 'unsupported'
+  | 'native-network'
+  | 'native-server'
+  | 'native-empty';
+
+/** SERVER_STT_FALLBACK: сколько подряд временных сбоев распознавателя терпим до перехода на запись. */
+const VOICE_TRANSIENT_ATTEMPTS = 3;
 
 // ATTACHMENT_SPINNER: добавлено 2026-09-28
 /**
@@ -196,6 +213,9 @@ export function InputBar({
   const [limitHint, setLimitHint] = useState(false);
   // Visible reason why voice input could not start (permission, no device, unsupported…).
   const [micError, setMicError] = useState<string | null>(null);
+  // SERVER_STT_FALLBACK: запись уже остановлена, сервер распознаёт — показываем «Распознаю…» и не
+  // даём повторно нажать микрофон, чтобы не отправить вторую запись параллельно.
+  const [isTranscribing, setIsTranscribing] = useState(false);
   // ATTACHMENTS: files the picker refused, so the user is told instead of seeing nothing happen.
   const [attachError, setAttachError] = useState<string | null>(null);
 
@@ -230,6 +250,21 @@ export function InputBar({
   // VOICE_INPUT: активная нативная сессия Android (в WebView нет Web Speech API) и её подписки.
   const nativeRef = useRef<ReturnType<typeof nativeSpeech>>(null);
   const nativeListenersRef = useRef<Array<{ remove: () => Promise<void> | void }>>([]);
+  // SERVER_STT_FALLBACK: добавлено 2026-12-07 — счётчик ПОДРЯД идущих временных сбоев браузерного
+  // распознавателя (network/audio-capture/aborted/пустые сессии). Сбрасывается на первом результате:
+  // три подряд — тихий переход на запись и серверный STT вместо баннера «проверьте интернет».
+  const browserFailuresRef = useRef(0);
+  // Серверный фолбэк уже запущен для этой диктовки (запись или распознавание) — второй раз не начинаем.
+  const serverFallbackRef = useRef(false);
+  // Идёт запись для серверного STT: синхронный флаг для клика по микрофону (состояние хука
+  // обновляется на следующем рендере и для повторного клика в том же кадре его недостаточно).
+  const serverRecordingRef = useRef(false);
+  // В нативной Android-сессии фолбэк на серверный STT уже был — «fall back once», без цикла.
+  const nativeFallbackRef = useRef(false);
+  // SERVER_STT_FALLBACK: запись микрофона + VAD для серверного распознавания (бывший LiveVoice-хук).
+  const voiceRecording = useVoiceRecording({
+    onBlob: (blob) => handleServerRecordingBlob(blob),
+  });
 
   useEffect(() => {
     // ATTACH_BOTTOM_SHEET: клик вне меню больше не нужен — закрытием занимается сам лист.
@@ -262,6 +297,11 @@ export function InputBar({
         clearNativeListeners();
         void native.cancel().catch(() => {});
       }
+      // SERVER_STT_FALLBACK: запись для серверного распознавания и её таймеры тоже гасим — микрофон
+      // не должен остаться включённым после ухода из чата.
+      serverFallbackRef.current = false;
+      serverRecordingRef.current = false;
+      voiceRecording.cancel();
     },
     [],
   );
@@ -648,6 +688,9 @@ export function InputBar({
     interimRef.current = '';
     emptySessionsRef.current = 0;
     sessionHasResultRef.current = false;
+    // SERVER_STT_FALLBACK: новая диктовка снова имеет право на один серверный фолбэк.
+    browserFailuresRef.current = 0;
+    nativeFallbackRef.current = false;
   }
 
   // VOICE_SEND_RESET: отправка останавливает диктовку. Флаг ставим ДО stopRecognition, чтобы
@@ -656,6 +699,190 @@ export function InputBar({
     transcriptDiscardedRef.current = true;
     stopRecognition();
     resetTranscript();
+  }
+
+  // ===== SERVER_STT_FALLBACK: добавлено 2026-12-07 =====
+  // Запасной путь диктовки: если браузерный (или нативный Android) распознаватель не справился,
+  // записываем микрофон, конвертируем в PCM16 16 кГц и распознаём на сервере. Временные сбои
+  // стримингового движка больше не показываются как фатальная ошибка: сначала — тихие перезапуски,
+  // потом — запись. Уже распознанный в этой диктовке текст не теряется ни в одной ветке.
+
+  /** SERVER_STT_FALLBACK: есть ли в текущей диктовке уже распознанный текст (его нельзя терять). */
+  function hasDictationText(): boolean {
+    return Boolean(committedRef.current.trim() || sessionFinalRef.current.trim() || interimRef.current.trim());
+  }
+
+  /** SERVER_STT_FALLBACK: тихий перезапуск сессии распознавания с паузой — без баннера об ошибке. */
+  function scheduleVoiceRestart(delayMs: number, start: () => void) {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    restartTimerRef.current = window.setTimeout(() => {
+      restartTimerRef.current = null;
+      if (!listeningRef.current) return;
+      start();
+    }, delayMs);
+  }
+
+  /** SERVER_STT_FALLBACK: снимает браузерную сессию, чтобы её end/error не перезапустили её снова. */
+  function detachBrowserRecognition() {
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    if (!recognition) return;
+    recognition.onstart = null;
+    recognition.onaudiostart = null;
+    recognition.onspeechstart = null;
+    recognition.onspeechend = null;
+    recognition.onresult = null;
+    recognition.onerror = null;
+    recognition.onend = null;
+    try {
+      recognition.stop();
+    } catch {
+      // сессия уже остановлена
+    }
+  }
+
+  /**
+   * SERVER_STT_FALLBACK: временный сбой браузерного распознавателя (network/audio-capture/aborted,
+   * пустая сессия, неудачный start). Первые две попытки подряд перезапускают сессию молча, третья —
+   * тихий переход на запись и серверный STT. Раньше `network` сразу показывал «проверьте интернет»,
+   * хотя распознавание могло продолжиться.
+   */
+  function handleBrowserTransientFailure(code: string, start: () => void) {
+    // Ошибка может прийти от нашего же stop() (aborted): это не сбой движка — перезапускать нечего
+    // и микрфон нельзя оставлять «активным» после ручной остановки.
+    if (!listeningRef.current) return;
+    browserFailuresRef.current += 1;
+    const attempt = browserFailuresRef.current;
+    console.warn('[Voice] transient recognizer failure', { code, attempt });
+    detachBrowserRecognition();
+    commitSession();
+    applyTranscript();
+    // Сессия закрыта — её результат больше не «текущий»: иначе следующая ПУСТАЯ сессия была бы
+    // посчитана как успешная и счётчик сбоев не рос бы.
+    sessionHasResultRef.current = false;
+    if (attempt < VOICE_TRANSIENT_ATTEMPTS) {
+      // Кнопка должна остаться активной: пользователь всё ещё диктует.
+      setIsRecording(true);
+      scheduleVoiceRestart(400 + (attempt - 1) * 200, start);
+      return;
+    }
+    // Движок здесь стабильно не работает — записываем аудио и распознаём на сервере.
+    browserFailuresRef.current = 0;
+    listeningRef.current = false;
+    setIsRecording(false);
+    void startServerFallback('browser-retries');
+  }
+
+  /** SERVER_STT_FALLBACK: какой честный текст показать, если запись недоступна в этом окружении. */
+  function fallbackUnavailableKind(reason: ServerFallbackReason): string {
+    switch (reason) {
+      case 'unsupported':
+        return 'unsupported';
+      case 'browser-service':
+      case 'native-server':
+        return 'service-unavailable';
+      default:
+        return 'network';
+    }
+  }
+
+  /**
+   * SERVER_STT_FALLBACK: тихий переход на запись + серверный STT. Никаких баннеров на старте:
+   * запись сама показывает активное состояние, а «Распознаю…» — что дальше происходит. Если запись
+   * невозможна (нет MediaRecorder/getUserMedia), показываем ошибку только когда текста ещё нет.
+   */
+  async function startServerFallback(reason: ServerFallbackReason): Promise<void> {
+    if (serverFallbackRef.current) return;
+    serverFallbackRef.current = true;
+    listeningRef.current = false;
+    setIsRecording(false);
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    setMicError(null);
+    if (!isServerSttRecordingSupported()) {
+      serverFallbackRef.current = false;
+      if (!hasDictationText()) setMicError(micErrorText(fallbackUnavailableKind(reason)));
+      return;
+    }
+    serverRecordingRef.current = true;
+    try {
+      await voiceRecording.start();
+    } catch (error) {
+      serverFallbackRef.current = false;
+      serverRecordingRef.current = false;
+      console.error('[Voice] cannot record audio for server STT:', error);
+      if (!hasDictationText()) reportMicError(error, 'unsupported');
+    }
+  }
+
+  /** SERVER_STT_FALLBACK: запись закончилась (тишина/лимит/клик) — распознаём её на сервере. */
+  function handleServerRecordingBlob(blob: Blob) {
+    serverRecordingRef.current = false;
+    if (transcriptDiscardedRef.current) {
+      serverFallbackRef.current = false;
+      return;
+    }
+    void transcribeServerRecording(blob);
+  }
+
+  /** SERVER_STT_FALLBACK: запись → PCM16 16 кГц → /api/speech/recognize → склейка в композер. */
+  async function transcribeServerRecording(blob: Blob) {
+    setIsTranscribing(true);
+    try {
+      const text = (await recognizeRecordedAudio(blob)).trim();
+      if (transcriptDiscardedRef.current) return;
+      if (!text) {
+        // NO_SPEECH: честно говорим, что речь не разобрали, но не поверх уже полученного текста.
+        if (!hasDictationText()) setMicError(micErrorText('no-speech'));
+        return;
+      }
+      // VOICE_DUP_FIX: серверный текст вливаем в тот же транскрипт той же склейкой по перекрытию.
+      sessionFinalRef.current = mergeTranscript(sessionFinalRef.current, text);
+      commitSession();
+      applyTranscript();
+    } catch (error) {
+      const failure = error instanceof ServerSttError ? error.failure : 'failed';
+      console.error('[Voice] server STT failed:', failure, error);
+      // Текст уже есть — баннер не показываем: пользователь ничего не потерял (fake error fix).
+      if (!transcriptDiscardedRef.current && !hasDictationText()) {
+        setMicError(micErrorText(failure));
+      }
+    } finally {
+      serverFallbackRef.current = false;
+      setIsTranscribing(false);
+    }
+  }
+
+  /** SERVER_STT_FALLBACK: закрывает нативную сессию тихо — текст сохраняем, ошибку не показываем. */
+  function finishNativeSessionQuietly() {
+    const native = nativeRef.current;
+    nativeRef.current = null;
+    clearNativeListeners();
+    if (native) void native.cancel().catch(() => {});
+    listeningRef.current = false;
+    setIsRecording(false);
+    commitSession();
+    applyTranscript();
+  }
+
+  /**
+   * SERVER_STT_FALLBACK: нативный распознаватель отдал `server`/`network`. Если текст уже есть —
+   * просто остаёмся с ним (fake error fix); если нет — один раз пробуем записать аудио и распознать
+   * на сервере, и только если и это не вышло, показываем честную ошибку сервиса.
+   */
+  function handleNativeServiceFailure(code: string) {
+    if (hasDictationText()) return;
+    if (!nativeFallbackRef.current) {
+      nativeFallbackRef.current = true;
+      void startServerFallback(code === 'network' ? 'native-network' : 'native-server');
+      return;
+    }
+    setMicError(micErrorText(code === 'network' ? 'network' : 'service-unavailable'));
   }
 
   function micErrorText(kind: string): string {
@@ -674,7 +901,9 @@ export function InputBar({
       case 'network':
         return t('input.micNetwork');
       case 'no-speech':
-        return t('input.micNoSpeech');
+        return t('input.micNothingHeard');
+      case 'service-unavailable':
+        return t('input.micServiceUnavailable');
       default:
         return t('input.micFailed');
     }
@@ -684,6 +913,9 @@ export function InputBar({
   // the user can act on, and always logs the raw cause for diagnostics.
   function reportMicError(cause: unknown, fallbackKind = 'failed') {
     const name = String((cause as { name?: string })?.name ?? cause ?? '');
+    // Нативный плагин SpeechInput бросает ошибки с машинным `code` (`server`, `network`, …):
+    // иначе «сервер распознавания недоступен» превращалось в generic «не удалось запустить».
+    const code = (cause as { code?: string } | undefined)?.code;
     const kind =
       name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError'
         ? 'denied'
@@ -695,7 +927,11 @@ export function InputBar({
               ? 'network'
               : name === 'no-speech'
                 ? 'no-speech'
-                : fallbackKind;
+                : code === 'server'
+                  ? 'service-unavailable'
+                  : code === 'network'
+                    ? 'network'
+                    : fallbackKind;
     console.error('[Voice] cannot start voice input:', name, cause);
     setMicError(micErrorText(kind));
   }
@@ -703,6 +939,14 @@ export function InputBar({
   function stopRecognition(graceful = true) {
     listeningRef.current = false;
     setIsRecording(false);
+    // SERVER_STT_FALLBACK: ручная остановка сбрасывает счётчик тихих перезапусков.
+    browserFailuresRef.current = 0;
+    // Запись для серверного распознавания тоже гасим — это явный стоп, без отправки аудио.
+    if (serverRecordingRef.current) {
+      serverRecordingRef.current = false;
+      serverFallbackRef.current = false;
+      voiceRecording.cancel();
+    }
     if (restartTimerRef.current !== null) {
       window.clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
@@ -733,6 +977,9 @@ export function InputBar({
     if (recognition) {
       // Detach first: onend would otherwise try to restart the session we're closing.
       recognition.onend = null;
+      // SERVER_STT_FALLBACK: late `aborted`/`network` от собственного stop() не должен запускать
+      // перезапуск или серверный фолбэк после того, как пользователь сам выключил микрофон.
+      recognition.onerror = null;
       try {
         recognition.stop();
       } catch {
@@ -797,20 +1044,21 @@ export function InputBar({
           // Перезапуск сделает обработчик end.
           return;
         case 'permission':
-          stopRecognition(false);
-          reportMicError({ name: 'NotAllowedError' });
+          finishNativeSessionQuietly();
+          // SERVER_STT_FALLBACK: сессия уже дала текст — не показываем ошибку, текст сохранён.
+          if (!hasDictationText()) reportMicError({ name: 'NotAllowedError' });
           return;
         case 'busy':
-          stopRecognition(false);
-          reportMicError({ name: 'NotReadableError' });
+          finishNativeSessionQuietly();
+          if (!hasDictationText()) reportMicError({ name: 'NotReadableError' });
           return;
         case 'network':
-          stopRecognition(false);
-          reportMicError('network');
-          return;
+        case 'server':
         default:
-          stopRecognition(false);
-          reportMicError(code);
+          // SERVER_STT_FALLBACK: `server`/`network` (и неизвестные коды) больше не превращаются в
+          // generic «не удалось запустить»: без текста — запись и серверный STT.
+          finishNativeSessionQuietly();
+          handleNativeServiceFailure(code);
           return;
       }
     };
@@ -829,11 +1077,21 @@ export function InputBar({
       // Сессия, не давшая ни слова, значит распознаватель здесь не работает — не крутим цикл.
       if (!sessionHasResultRef.current) {
         emptySessionsRef.current += 1;
-        if (emptySessionsRef.current > 5) {
-          stopRecognition(false);
-          setMicError(micErrorText('failed'));
+        // SERVER_STT_FALLBACK: три пустые сессии подряд — тихо переходим на запись и серверный STT
+        // вместо прежнего «не удалось запустить голосовой ввод».
+        if (emptySessionsRef.current >= VOICE_TRANSIENT_ATTEMPTS) {
+          finishNativeSessionQuietly();
+          if (hasDictationText()) return;
+          if (!nativeFallbackRef.current) {
+            nativeFallbackRef.current = true;
+            void startServerFallback('native-empty');
+          } else {
+            setMicError(micErrorText('failed'));
+          }
           return;
         }
+      } else {
+        emptySessionsRef.current = 0;
       }
       sessionHasResultRef.current = false;
 
@@ -841,8 +1099,10 @@ export function InputBar({
         restartTimerRef.current = null;
         if (!listeningRef.current || nativeRef.current !== plugin) return;
         void plugin.start({ lang: 'ru-RU' }).catch((error) => {
-          stopRecognition(false);
-          reportMicError(error);
+          // SERVER_STT_FALLBACK: перезапуск нативной сессии тоже может упасть — не показываем
+          // «не удалось запустить», а пробуем записать аудио и распознать на сервере.
+          finishNativeSessionQuietly();
+          handleNativeServiceFailure((error as { code?: string } | undefined)?.code ?? 'server');
         });
       }, 250);
     };
@@ -862,8 +1122,14 @@ export function InputBar({
       await plugin.start({ lang: 'ru-RU' });
       setIsRecording(true);
     } catch (error) {
-      stopRecognition(false);
-      reportMicError(error);
+      finishNativeSessionQuietly();
+      const code = (error as { code?: string } | undefined)?.code;
+      if (code === 'server' || code === 'network') {
+        // SERVER_STT_FALLBACK: плагин не смог стартовать из-за сервиса — пробуем запись.
+        handleNativeServiceFailure(code);
+        return;
+      }
+      if (!hasDictationText()) reportMicError(error);
     }
   }
 
@@ -881,6 +1147,22 @@ export function InputBar({
       currentlyListening: listeningRef.current,
       userAgent: navigator.userAgent,
     });
+
+    // SERVER_STT_FALLBACK: идёт запись для серверного распознавания — клик завершает её и отправляет
+    // аудио (дальше кнопка показывает «Распознаю…» и повторные клики заблокированы).
+    if (serverRecordingRef.current || voiceRecording.isRecording) {
+      console.info('[Voice] stopping server STT recording on user request');
+      serverRecordingRef.current = false;
+      serverFallbackRef.current = false;
+      // Если микрофон ещё только поднимается (getUserMedia), запись отменяем целиком.
+      if (voiceRecording.isRecording) voiceRecording.stop();
+      else voiceRecording.cancel();
+      return;
+    }
+    if (isTranscribing) return;
+    // Серверный фолбэк уже идёт (запись/отправка аудио) — повторный клик не должен запускать новую
+    // сессию, пока не закончится распознавание.
+    if (serverFallbackRef.current) return;
 
     if (listeningRef.current) {
       console.info('[Voice] stopping on user request');
@@ -903,7 +1185,12 @@ export function InputBar({
     }
 
     if (!SpeechRecognition) {
-      reportMicError('no-speech-recognition-api', 'unsupported');
+      // SERVER_STT_FALLBACK: браузер без Web Speech API больше не упирается в «не поддерживается» —
+      // записываем аудио и распознаём на сервере (локальный Whisper).
+      transcriptDiscardedRef.current = false;
+      resetTranscript();
+      baseTextRef.current = value.trim();
+      void startServerFallback('unsupported');
       return;
     }
 
@@ -958,6 +1245,8 @@ export function InputBar({
       recognition.onresult = (event: any) => {
         sessionHasResultRef.current = true;
         emptySessionsRef.current = 0;
+        // SERVER_STT_FALLBACK: результат — серия временных сбоев прервана, счётчик обнуляем.
+        browserFailuresRef.current = 0;
         // VOICE_DUP_FIX: куски ВНУТРИ одной сессии тоже склеиваем по перекрытию. Chrome на Android
         // отдаёт «накопительные» результаты, где каждый следующий — надмножество предыдущего
         // («Привет», «Привет Как», «Привет Как дела»); простое сложение строк давало удвоение,
@@ -979,27 +1268,36 @@ export function InputBar({
         console.error('[Voice] recognition error:', event.error, event);
         switch (event.error) {
           case 'not-allowed':
-          case 'service-not-allowed':
-            stopRecognition();
+            // Разрешение — честная терминальная ошибка: серверный фолбэк её не обойдёт.
+            detachBrowserRecognition();
+            listeningRef.current = false;
+            setIsRecording(false);
             reportMicError({ name: 'NotAllowedError' });
             break;
+          case 'service-not-allowed':
+            // SERVER_STT_FALLBACK: сервис распознавания браузера недоступен (частый случай в Edge и
+            // корпоративных сетях) — это не «нет интернета» у пользователя. Молча записываем аудио и
+            // распознаём на сервере, баннер показываем только если и это не выйдет.
+            detachBrowserRecognition();
+            listeningRef.current = false;
+            setIsRecording(false);
+            browserFailuresRef.current = 0;
+            commitSession();
+            applyTranscript();
+            void startServerFallback('browser-service');
+            break;
           case 'audio-capture':
-            stopRecognition();
-            reportMicError({ name: 'NotFoundError' });
-            break;
           case 'network':
-            stopRecognition();
-            reportMicError({ name: 'network' });
-            break;
           case 'aborted':
-            // Fired by our own stop(); nothing to report.
+            // SERVER_STT_FALLBACK: временные сбои не фатальны — тихий перезапуск, затем запись.
+            handleBrowserTransientFailure(event.error, startSession);
             break;
           case 'no-speech':
             // Transient; the restart in onend keeps listening.
             break;
           default:
-            stopRecognition();
-            reportMicError(event.error);
+            // Неизвестный код движка тоже считаем временным: несколько попыток, потом серверный STT.
+            handleBrowserTransientFailure(String(event.error ?? 'unknown'), startSession);
             break;
         }
       };
@@ -1019,23 +1317,18 @@ export function InputBar({
         applyTranscript();
 
         // A session that produced nothing at all means the recognizer cannot actually work
-        // here (blocked service, dropped packets). Bail out instead of looping forever.
+        // here (blocked service, dropped packets). Первые две пустые сессии перезапускаем молча,
+        // третья подряд — тихо уходим в запись и серверный STT (SERVER_STT_FALLBACK).
         if (!sessionHasResultRef.current) {
           emptySessionsRef.current += 1;
-          if (emptySessionsRef.current > 5) {
-            stopRecognition();
-            setMicError(micErrorText('failed'));
-            return;
-          }
+          handleBrowserTransientFailure('empty-session', startSession);
+          return;
         }
         sessionHasResultRef.current = false;
+        browserFailuresRef.current = 0;
 
-        restartTimerRef.current = window.setTimeout(() => {
-          restartTimerRef.current = null;
-          if (!listeningRef.current) return;
-          // Новая сессия — новый объект распознавателя (см. VOICE_DUP_FIX выше).
-          startSession();
-        }, 250);
+        // Новая сессия — новый объект распознавателя (см. VOICE_DUP_FIX выше).
+        scheduleVoiceRestart(250, startSession);
       };
 
       recognitionRef.current = recognition;
@@ -1043,9 +1336,16 @@ export function InputBar({
         recognition.start();
       } catch (err) {
         recognitionRef.current = null;
-        listeningRef.current = false;
-        setIsRecording(false);
-        reportMicError(err);
+        const name = String((err as { name?: string } | undefined)?.name ?? '');
+        if (name === 'NotAllowedError' || name === 'SecurityError') {
+          listeningRef.current = false;
+          setIsRecording(false);
+          reportMicError({ name: 'NotAllowedError' });
+          return;
+        }
+        // SERVER_STT_FALLBACK: движок не смог стартовать — несколько тихих попыток, затем запись.
+        console.warn('[Voice] recognition.start failed:', err);
+        handleBrowserTransientFailure('start-failed', startSession);
       }
     }
 
@@ -1059,6 +1359,9 @@ export function InputBar({
   // LIVE_VOICE_DISABLED: закомментировано временно, см. 2026-09-17
   // Live-кнопка скрыта: кнопка отправки больше не переключается в live-режим.
   const hasInputText = value.trim().length > 0;
+  // SERVER_STT_FALLBACK: кнопка микрофона активна и в стриминговой сессии, и во время записи для
+  // серверного распознавания; пока сервер думает («Распознаю…»), повторные клики запрещены.
+  const micActive = isRecording || voiceRecording.isRecording;
   // const isFlashModel = model === 'ConexyV1-flash';
   // const showVoiceButton = isFlashModel && !hasInputText;
 
@@ -1115,6 +1418,14 @@ export function InputBar({
           >
             <CloseIcon size={12} />
           </button>
+        </div>
+      )}
+
+      {/* SERVER_STT_FALLBACK: запись уже остановлена, сервер распознаёт — видимый статус вместо
+          «ничего не происходит»; кнопка микрофона на это время заблокирована. */}
+      {isTranscribing && (
+        <div className="inputbar-edit" role="status" aria-live="polite">
+          <span className="inputbar-edit__label">{t('input.micTranscribing')}</span>
         </div>
       )}
 
@@ -1322,12 +1633,12 @@ export function InputBar({
         </button>
 
         <button
-          className={`mic-btn ${isRecording ? 'mic-btn--active' : ''}`}
+          className={`mic-btn ${micActive ? 'mic-btn--active' : ''}`}
           onClick={handleMicClick}
           type="button"
-          title={isRecording ? t('input.stopRecording') : t('input.voiceInput')}
-          aria-label={isRecording ? t('input.stopRecording') : t('input.voiceInput')}
-          disabled={disabled}
+          title={isTranscribing ? t('input.micTranscribing') : micActive ? t('input.stopRecording') : t('input.voiceInput')}
+          aria-label={isTranscribing ? t('input.micTranscribing') : micActive ? t('input.stopRecording') : t('input.voiceInput')}
+          disabled={disabled || isTranscribing}
         >
           <MicIcon size={19} />
         </button>

@@ -39,6 +39,10 @@
         <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="9.0.1" />
         <PackageReference Include="Octokit" Version="13.0.1" />
         <PackageReference Include="PdfPig" Version="0.1.9" />
+        <!-- LOCAL_STT: self-hosted STT без ключей (Whisper.net — биндинги whisper.cpp). Runtime —
+             CPU-сборка нативных библиотек для всех платформ, включая linux-x64 в контейнере. -->
+        <PackageReference Include="Whisper.net" Version="1.8.1" />
+        <PackageReference Include="Whisper.net.Runtime" Version="1.8.1" />
     </ItemGroup>
 
 </Project>

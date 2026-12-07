@@ -401,17 +401,24 @@ export async function resetLimits(): Promise<SubscriptionUsage> {
   return data;
 }
 
-/** Sends recorded audio (raw 16 kHz LPCM) to SpeechKit STT and returns the recognized text. */
-// LIVE_VOICE_DISABLED: закомментировано временно, см. 2026-09-17
-// export async function recognizeSpeech(audio: Blob): Promise<string> {
-//   if (!audio || audio.size === 0) {
-//     throw new Error('Empty audio recording');
-//   }
-//   const { data } = await http.post<{ text: string }>('/speech/recognize', audio, {
-//     headers: { 'Content-Type': 'audio/x-pcm' },
-//   });
-//   return data.text ?? '';
-// }
+// SERVER_STT_FALLBACK: добавлено 2026-12-07 — распознавание записанного аудио на сервере
+// (локальный Whisper, без внешних ключей). Тело — сырые байты 16 кГц mono PCM16 LE.
+/**
+ * Sends recorded audio (raw 16 kHz mono 16-bit little-endian LPCM) to the server STT endpoint and
+ * returns the recognized text. Errors carry the backend's stable codes in `error.response.data.error`.
+ */
+export async function recognizeSpeech(audio: ArrayBuffer): Promise<string> {
+  if (!audio || audio.byteLength === 0) {
+    throw new Error('Empty audio recording');
+  }
+  const { data } = await http.post<{ text: string }>('/speech/recognize', audio, {
+    headers: { 'Content-Type': 'audio/x-pcm' },
+    // Локальный Whisper на CPU может думать долго; сервер сам отдаёт 504, но запрос не должен
+    // висеть вечно — иначе кнопка «Распознаю…» останется навсегда.
+    timeout: 120_000,
+  });
+  return data.text ?? '';
+}
 
 /** Synthesizes Russian speech for the given text; returns a WAV blob. */
 // LIVE_VOICE_DISABLED: закомментировано временно, см. 2026-09-17 (озвучка убрана из UI)

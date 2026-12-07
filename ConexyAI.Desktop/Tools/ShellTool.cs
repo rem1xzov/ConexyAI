@@ -249,7 +249,7 @@ public static partial class CommandPolicy
     /// </summary>
     public static bool ReferencesOutside(string command, string root)
     {
-        if (Regex.IsMatch(command, @"\$env:|\$HOME\b|\$\{?HOME|%[A-Za-z_]+%|\[(System\.)?(IO\.|Environment)", RegexOptions.IgnoreCase))
+        if (EnvUsedAsPath(command))
             return true;
         foreach (var raw in Regex.Split(command, @"[\s;&|<>()`""'=,{}]+"))
         {
@@ -273,6 +273,41 @@ public static partial class CommandPolicy
             {
                 return true;
             }
+        }
+        return false;
+    }
+
+    // ENV_PATHS: добавлено 2026-12-07 — раньше любое `$env:`/`%VAR%` в команде делало её «командой с путями
+    // вне проекта», поэтому безобидная диагностика железа (`Get-CimInstance ... $env:COMPUTERNAME`) молча
+    // отклонялась демоном в safe-режиме. Теперь переменная считается путём только когда реально подставляется
+    // как путь; `$HOME`/`[IO.File]`/`[Environment]` по-прежнему сразу путь (через них строят произвольный путь).
+    private static readonly HashSet<string> PathEnvNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOMEDRIVE", "HOMEPATH",
+        "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "SYSTEMROOT", "WINDIR",
+        "HOME", "PWD", "CD", "ONEDRIVE", "PUBLIC", "ALLUSERSPROFILE",
+    };
+
+    private static bool EnvUsedAsPath(string command)
+    {
+        if (Regex.IsMatch(command, @"\[(System\.)?(IO\.|Environment)", RegexOptions.IgnoreCase))
+            return true;
+        // `$HOME`, `$PWD`, `$CD` в bash/PowerShell — сразу путь.
+        if (Regex.IsMatch(command, @"\$(?:\{)?(?:HOME|PWD|CD)(?:\})?\b", RegexOptions.IgnoreCase))
+            return true;
+        if (!Regex.IsMatch(command, @"\$(?:env:|\{env:)[A-Za-z_]\w*|%[A-Za-z_]\w*%", RegexOptions.IgnoreCase))
+            return false;
+        // `..` рядом с раскрытием переменной всё равно уходит из проекта (грубая, но безопасная эвристика).
+        if (command.Contains("..", StringComparison.Ordinal))
+            return true;
+        // `$env:VAR\...`, `${env:VAR}/...`, `%VAR%\...` — переменная работает как префикс пути.
+        if (Regex.IsMatch(command, @"\$(?:env:|\{env:)[A-Za-z_]\w*(?:\})?[\\/]|%[A-Za-z_]\w*%[\\/]", RegexOptions.IgnoreCase))
+            return true;
+        foreach (Match m in Regex.Matches(command, @"\$(?:env:|\{env:)([A-Za-z_]\w*)|%([A-Za-z_]\w*)%", RegexOptions.IgnoreCase))
+        {
+            var name = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+            if (PathEnvNames.Contains(name))
+                return true;
         }
         return false;
     }

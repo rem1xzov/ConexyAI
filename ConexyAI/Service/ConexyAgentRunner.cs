@@ -360,10 +360,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 source = new { type = "string", description = "Абсолютный путь на ПК" },
                 destination = new { type = "string", description = "Путь внутри проекта" }
             }, required = new[] { "source", "destination" } }),
-        Function("download_file", "Скачивает файл по URL в проект (или в папку Загрузки, если destination не задан). С подтверждением. Запускать скачанное — отдельной командой и только с согласия пользователя.",
+        Function("download_file", "Скачивает файл по URL на ПК. Докачивает при обрыве, таймаут длинный — годится для больших моделей и архивов. С подтверждением. Запускать скачанное — отдельной командой и только с согласия пользователя.",
             new { type = "object", properties = new {
                 url = new { type = "string" },
-                destination = new { type = "string", description = "Путь внутри проекта (необязательно)" }
+                destination = new { type = "string", description = "Абсолютный путь на ПК (например D:\\models\\file.gguf) или путь внутри проекта; по умолчанию — папка Загрузки. Большие файлы (модели, архивы) можно скачивать сюда — докачка при обрыве." }
             }, required = new[] { "url" } }),
         Function("install_software", "Устанавливает программу на ПК через winget (Windows): Python, Node.js, Docker Desktop, Git, PostgreSQL и т.п. Только с подтверждения пользователя. Перед этим проверь, что программы ещё нет.",
             new { type = "object", properties = new {

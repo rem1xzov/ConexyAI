@@ -140,6 +140,8 @@ builder.Services.Configure<AgentOptions>(builder.Configuration.GetSection(AgentO
 // MCP: добавлено 2026-10-04 — удалённые MCP-серверы (Streamable HTTP).
 builder.Services.Configure<McpOptions>(builder.Configuration.GetSection(McpOptions.SectionName));
 builder.Services.Configure<SpeechKitOptions>(builder.Configuration.GetSection(SpeechKitOptions.SectionName));
+// LOCAL_STT: добавлено 2026-12-07 — self-hosted STT (Whisper.net) на случай, когда SpeechKit-ключей нет.
+builder.Services.Configure<LocalSpeechOptions>(builder.Configuration.GetSection(LocalSpeechOptions.SectionName));
 // DANGEROUS_CMD_CONFIRM: добавлено 2026-09-17
 builder.Services.Configure<DangerousCommandOptions>(builder.Configuration.GetSection(DangerousCommandOptions.SectionName));
 // SUBSCRIPTION_TIERS: добавлено 2026-09-17
@@ -475,6 +477,15 @@ builder.Services.AddHttpClient<ISpeechKitService, SpeechKitService>((sp, client)
     var options = sp.GetRequiredService<IOptions<SpeechKitOptions>>().Value;
     client.Timeout = TimeSpan.FromSeconds(options.TimeoutSeconds > 0 ? options.TimeoutSeconds : 30);
 });
+// LOCAL_STT: добавлено 2026-12-07 — отдельный HttpClient для скачивания ggml-модели. Общий таймаут
+// здесь бесконечный: загрузку ограничивает LocalSpeech:DownloadTimeoutSeconds через свой CancellationToken,
+// а дефолтные 100 секунд HttpClient оборвали бы первую загрузку base-модели на медленном канале.
+// Сервис — singleton: он держит загруженную модель в памяти на весь процесс.
+builder.Services.AddHttpClient(LocalSpeechService.HttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan);
+builder.Services.AddSingleton<ILocalSpeechService>(sp => new LocalSpeechService(
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient(LocalSpeechService.HttpClientName),
+    sp.GetRequiredService<IOptions<LocalSpeechOptions>>(),
+    sp.GetRequiredService<ILogger<LocalSpeechService>>()));
 // YOOKASSA: таймаут обращения к API платёжного провайдера.
 builder.Services.AddHttpClient<IYooKassaClient, YooKassaClient>((sp, client) =>
 {

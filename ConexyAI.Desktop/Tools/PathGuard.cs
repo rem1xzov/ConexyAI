@@ -72,6 +72,40 @@ public sealed class PathGuard
         return full;
     }
 
+    // DOWNLOAD_TARGET: добавлено 2026-12-07 — агенту нельзя было скачать файл за пределы проекта: путь
+    // резался тем же ResolveForWrite, что и правки кода. Для скачивания (модели, архивы, установщики)
+    // абсолютный путь на ПК разрешён, кроме мест с ключами/учётными данными; подтверждение пользователя —
+    // единственный гейт снаружи, снимок /rewind для чужих файлов не делается (они не часть проекта).
+    /// <summary>
+    /// Путь для <c>download_file</c>. Пусто — папка «Загрузки» (как раньше); относительный — обычная запись
+    /// в проект (<see cref="ResolveForWrite"/>: внутри рабочей папки, .git защищён); абсолютный — в любом
+    /// месте ПК, кроме секретных путей, которые запрещает <see cref="CommandPolicy.SecretPathReason"/>.
+    /// Возвращает каталог для пустого пути и полный путь к файлу в остальных случаях.
+    /// </summary>
+    public string ResolveDownloadTarget(string? path)
+    {
+        var raw = path?.Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(raw))
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+
+        var expanded = Environment.ExpandEnvironmentVariables(raw);
+        if (expanded.StartsWith('~'))
+            expanded = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                expanded[1..].TrimStart('\\', '/'));
+
+        if (!Path.IsPathRooted(expanded))
+            return ResolveForWrite(expanded);
+
+        var full = Path.GetFullPath(expanded);
+        // Внутри проекта — это обычная запись: снимок /rewind и запрет .git остаются.
+        if (IsInside(full))
+            return ResolveForWrite(full);
+        // SECRET_PATHS: политика клиента запрещает класть что-либо в места с ключами и учётными данными.
+        if (CommandPolicy.SecretPathReason(full) is { } secret)
+            throw new ToolException(secret);
+        return full;
+    }
+
     public string Relative(string fullPath) =>
         Path.GetRelativePath(Root, fullPath).Replace('\\', '/');
 

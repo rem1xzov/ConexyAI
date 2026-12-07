@@ -171,6 +171,16 @@ services:
       WebSearch__JsonSeoEndpoint: ${JSONSEO_ENDPOINT:-https://jsonseo.ru/api/yandex}
       SpeechKit__ApiKey: ${SPEECHKIT_API_KEY:-}
       SpeechKit__FolderId: ${SPEECHKIT_FOLDER_ID:-}
+      # LOCAL_STT: self-hosted распознавание речи на Whisper.net (CPU, без ключей). Включается, когда
+      # SpeechKit__* пустые: без него в проде голосовой ввод остаётся сломанным. Модель ggml читается
+      # из тома /app/speech-models (см. volumes ниже); URL нужен только для первой загрузки, если
+      # модель на хосте не подготовлена.
+      LocalSpeech__Enabled: ${LOCAL_SPEECH_ENABLED:-true}
+      LocalSpeech__ModelPath: ${LOCAL_SPEECH_MODEL_PATH:-/app/speech-models/ggml-base-q5_1.bin}
+      LocalSpeech__ModelUrl: ${LOCAL_SPEECH_MODEL_URL:-https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin}
+      # Потоки whisper.cpp на запрос. На 4-ядерном VPS 3 потока заметно быстрее двух и оставляют
+      # ядро API-процессу; 0/пусто — значение по умолчанию из LocalSpeechOptions.
+      LocalSpeech__Threads: ${LOCAL_SPEECH_THREADS:-3}
       Workspace__RootPath: ${WORKSPACE_HOST_PATH:-/srv/conexyai/workspaces}
       Rag__DocumentsDirectory: ${RAG_DOCUMENTS_PATH:-/srv/conexyai/documents}
       Sandbox__Image: ${SANDBOX_IMAGE:-conexy-sandbox:latest}
@@ -199,6 +209,10 @@ services:
       # daemon, so this path must exist and be writable on the host.
       - ${SANDBOX_STATE_HOST_PATH:-/srv/conexyai/sandbox-state}:${SANDBOX_STATE_HOST_PATH:-/srv/conexyai/sandbox-state}
       - ${RAG_DOCUMENTS_PATH:-/srv/conexyai/documents}:${RAG_DOCUMENTS_PATH:-/srv/conexyai/documents}
+      # LOCAL_STT: модель Whisper с хоста. На проде её заранее скачивают в SPEECH_MODELS_DIR (см.
+      # .env.example); приложению достаточно чтения. Если модели нет и контейнер должен скачать её
+      # сам, каталог на хосте должен быть записываемым для пользователя контейнера (uid 1654, app).
+      - ${SPEECH_MODELS_DIR:-/srv/conexyai/speech-models}:/app/speech-models
     # SEC_PREVIEW_NETWORK: бэкенд остаётся в сети preview — preview-gateway проксирует запросы в контейнеры
     # start_service по имени, и другого пути к ним у него нет (internal-сеть не помогла бы: изоляция между
     # участниками одной сети в docker bridge не настраивается без ICC=false, а с ним ломается и сам прокси).

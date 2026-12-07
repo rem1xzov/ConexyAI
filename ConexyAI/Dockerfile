@@ -37,12 +37,15 @@ WORKDIR /app
 # ship a browser, so we install the system one and point Playwright at it
 # (PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH below). fonts-liberation keeps Cyrillic pages from rendering as
 # empty boxes. If the browser is missing or fails to launch, the tools are simply hidden — nothing breaks.
+# LOCAL_STT: libgomp1 is the OpenMP runtime the whisper.cpp CPU library (Whisper.net.Runtime) links
+# against. Without it the native library fails to load with "libgomp.so.1: cannot open shared object
+# file", and local speech-to-text would answer 503 instead of working.
 # BuildKit cache mounts keep the downloaded .deb archives between builds even if this layer is
 # invalidated (e.g. the package list changes); the lists are not deleted because that is the cache.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update \
-    && apt-get install -y --no-install-recommends curl git ca-certificates chromium fonts-liberation
+    && apt-get install -y --no-install-recommends curl git ca-certificates chromium fonts-liberation libgomp1
 
 ENV PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
 

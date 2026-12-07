@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
 using System.Text;
 
 namespace ConexyAI.Desktop.Tools;
@@ -633,6 +634,26 @@ public sealed class PcTools : IDisposable
 
     // ── Скачивание и установка ──────────────────────────────────────────────
 
+    // DOWNLOAD_RESUME: добавлено 2026-12-07 — скачивание больших файлов (модели, архивы) обрывалось:
+    // жёсткий таймаут 30 минут и запись только внутри проекта. Клиент — с редиректами (GitHub/CDN),
+    // таймаутом 6 часов на попытку и докачкой `Range` с места обрыва; до 3 повторов на сетевые сбои.
+    private const int DownloadRetries = 3;
+
+    /// <summary>
+    /// Клиент скачивания: редиректы включены (иначе ссылка на релиз не отдаёт файл), длинный таймаут —
+    /// не 30 минут, как у коротких HTTP-запросов; прокси берётся системный, как и у остальных запросов.
+    /// </summary>
+    private static HttpClient CreateDownloadClient()
+    {
+        var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = true }) { Timeout = TimeSpan.FromHours(6) };
+        // Часть CDN (в т.ч. GitHub) отдаёт 403 без User-Agent — представляемся обычным клиентом.
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; ConexyAI)");
+        return http;
+    }
+
+    private static bool IsTransientDownloadError(Exception ex) =>
+        ex is HttpRequestException or IOException;
+
     public async Task<ToolResult> DownloadAsync(ToolArgs args, CancellationToken ct)
     {
         var url = args.Required("url", "download_file");
@@ -641,33 +662,70 @@ public sealed class PcTools : IDisposable
 
         var name = Path.GetFileName(uri.LocalPath);
         if (string.IsNullOrWhiteSpace(name)) name = "download.bin";
+        var requested = args.Str("destination")?.Trim();
         string target;
-        if (args.Str("destination") is { Length: > 0 } dest)
+        try
         {
-            target = _guard.ResolveForWrite(dest);
-            if (Directory.Exists(target) || dest.EndsWith('/') || dest.EndsWith('\\'))
-            {
-                target = Path.Combine(target, name);
-                _guard.BeforeWrite?.Invoke(target);
-            }
+            target = _guard.ResolveDownloadTarget(requested);
         }
-        else
+        catch (Exception ex) when (ex is ToolException or ArgumentException or NotSupportedException or PathTooLongException)
         {
-            var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
-            target = Path.Combine(downloads, name);
+            return ToolResult.Fail(ex.Message);
         }
+        // Пустой destination — папка «Загрузки»; явный слэш на конце или существующая папка — кладём файл внутрь.
+        // DOWNLOAD_TARGET: абсолютный путь без расширения и без существующего файла — это папка («качай на D:\models»),
+        // иначе модель записывала бы файл с именем папки прямо в корень диска.
+        var looksLikeDirectory = string.IsNullOrWhiteSpace(requested)
+            || Directory.Exists(target)
+            || requested.EndsWith('/') || requested.EndsWith('\\')
+            || (Path.IsPathRooted(requested) && !File.Exists(target) && Path.GetExtension(target).Length == 0);
+        if (looksLikeDirectory)
+            target = Path.Combine(target, name);
 
+        // Пользователь видит реальный путь назначения — это и есть единственный гейт для путей вне проекта.
         await Require("Скачивание", $"{url}\n→ {target}", ct);
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
-        using var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
-        if (!response.IsSuccessStatusCode)
-            return ToolResult.Fail($"HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
-        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-        await using (var src = await response.Content.ReadAsStreamAsync(ct))
-        await using (var dst = File.Create(target))
-            await src.CopyToAsync(dst, ct);
-        return ToolResult.Ok($"Скачано: {target} ({new FileInfo(target).Length:N0} байт)");
+        Exception? lastError = null;
+        for (var attempt = 1; attempt <= DownloadRetries + 1; attempt++)
+        {
+            var resumed = File.Exists(target) ? new FileInfo(target).Length : 0;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                // Докачка: 206 — дописываем с места обрыва, 200 — сервер не поддержал Range, качаем заново.
+                if (resumed > 0)
+                    request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(resumed, null);
+                using var http = CreateDownloadClient();
+                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && resumed > 0)
+                    return ToolResult.Ok($"Скачано: {target} ({resumed:N0} байт)");
+                if (!response.IsSuccessStatusCode)
+                    return ToolResult.Fail($"HTTP {(int)response.StatusCode} {response.ReasonPhrase}: {url}");
+                var append = resumed > 0 && response.StatusCode == HttpStatusCode.PartialContent;
+                // Потоково на диск: большие файлы не буферизуются в памяти.
+                await using (var src = await response.Content.ReadAsStreamAsync(ct))
+                await using (var dst = new FileStream(target, append ? FileMode.Append : FileMode.Create,
+                                 FileAccess.Write, FileShare.None, 81920, useAsync: true))
+                    await src.CopyToAsync(dst, 81920, ct);
+                return ToolResult.Ok($"Скачано: {target} ({new FileInfo(target).Length:N0} байт)");
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw; // отмена хода/приложения — не глушим и не повторяем
+            }
+            catch (Exception ex) when ((IsTransientDownloadError(ex) || ex is OperationCanceledException) && attempt <= DownloadRetries)
+            {
+                // Транзиентная сетевая ошибка или таймаут попытки: докачиваем с того же места.
+                lastError = ex;
+                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            }
+            catch (Exception ex)
+            {
+                return ToolResult.Fail($"Скачивание не удалось ({ex.GetType().Name}): {ex.Message}");
+            }
+        }
+        return ToolResult.Fail($"Скачивание не удалось за {DownloadRetries + 1} попыток ({lastError?.GetType().Name}): {lastError?.Message}");
     }
 
     public async Task<ToolResult> InstallAsync(ToolArgs args, CancellationToken ct)
