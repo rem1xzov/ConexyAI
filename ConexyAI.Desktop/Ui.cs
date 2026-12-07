@@ -9,13 +9,14 @@ namespace ConexyAI.Desktop;
 /// <summary>Цвета, баннер, спиннер и оформление вызовов инструментов в консоли (ANSI).</summary>
 public static partial class Ui
 {
-    private const string Orange = "38;5;209";
-    private const string Dim = "38;5;245";
-    private const string Green = "38;5;42";
-    private const string Red = "38;5;203";
-    private const string Yellow = "38;5;221";
-    private const string Cyan = "38;5;80";
-    private const string PromptBg = "48;5;237";
+    // OPENCODE_TUI: палитра темы opencode (truecolor) вместо прежней 256-цветной гаммы.
+    private const string Orange = OcPrimary;
+    private const string Dim = OcMuted;
+    private const string Green = OcSuccess;
+    private const string Red = OcError;
+    private const string Yellow = OcWarning;
+    private const string Cyan = OcInfo;
+    private const string PromptBg = OcPanelBg;
 
     private static readonly object Gate = new();
     private static CancellationTokenSource? _spin;
@@ -166,23 +167,24 @@ public static partial class Ui
         "................",
     ];
 
-    private static int CrowColor(char c) => c == 'w' ? 255 : -1;
+    private static bool CrowPixel(char c) => c == 'w';
 
+    // OPENCODE_TUI: знак бренда красим primary-цветом темы, как логотип opencode в их TUI.
     private static string CrowRow(int row)
     {
         var sb = new StringBuilder();
         for (var x = 0; x < Crow[0].Length; x++)
         {
-            var top = CrowColor(Crow[row * 2][x]);
-            var bottom = CrowColor(Crow[row * 2 + 1][x]);
-            if (top < 0 && bottom < 0)
+            var top = CrowPixel(Crow[row * 2][x]);
+            var bottom = CrowPixel(Crow[row * 2 + 1][x]);
+            if (!top && !bottom)
                 sb.Append(' ');
-            else if (bottom < 0)
-                sb.Append($"\x1b[38;5;{top}m▀\x1b[0m");
-            else if (top < 0)
-                sb.Append($"\x1b[38;5;{bottom}m▄\x1b[0m");
+            else if (!bottom)
+                sb.Append($"\x1b[{OcPrimary}m▀\x1b[0m");
+            else if (!top)
+                sb.Append($"\x1b[{OcPrimary}m▄\x1b[0m");
             else
-                sb.Append($"\x1b[38;5;{top};48;5;{bottom}m▀\x1b[0m");
+                sb.Append($"\x1b[{OcPrimary}m█\x1b[0m");
         }
         return sb.ToString();
     }
@@ -290,7 +292,7 @@ public static partial class Ui
     {
         if (DesktopSessionScope.Current.Usage is not { } usage || _status.Length == 0)
             return;
-        OutLine("  " + C(Cyan, _status));
+        OutLine("  " + C(OcSecondary, _status));
         var cached = AgentMode == "cowork" ? usage.CoworkCachedTokens : usage.AgentCachedTokens;
         OutLine("  " + Muted("Учитывается по цене: повторно отправленный контекст берётся из кэша со скидкой"
             + (usage.CacheHitDiscountPercent > 0 ? $" {usage.CacheHitDiscountPercent}%" : string.Empty)
@@ -304,8 +306,8 @@ public static partial class Ui
     // карточке на каждого субагента (в две колонки). Она занимает место однострочного спиннера:
     // Idle() стирает её перед любым выводом, Busy() рисует снова — так она всегда остаётся последней.
 
-    private static readonly string[] AgentColors = ["38;5;80", "38;5;213", "38;5;114", "38;5;215", "38;5;147"];
-    private const string LeadColor = "38;5;209";
+    private static readonly string[] AgentColors = [OcInfo, OcAccent, OcSuccess, OcWarning, OcSecondary];
+    private const string LeadColor = OcPrimary;
     private const int MaxBoxLines = 6;
 
     internal sealed class AgentBox(string id, string role, string label, string color)
@@ -547,7 +549,7 @@ public static partial class Ui
 
         var done = box.Finished is not null;
         var elapsed = (box.Finished ?? DateTime.UtcNow) - box.Started;
-        var spinner = new[] { "◐", "◓", "◑", "◒" };
+        var spinner = SpinnerFrames;
         var icon = done ? "√" : final ? (lead ? "●" : "■") : spinner[frame % spinner.Length];
         var state = done ? "готово" : lead ? (final ? "собирает отчёты" : "координирует") : final ? "остановлен" : "работает";
         var actions = box.Actions > 0 ? $" · {box.Actions} действ." : string.Empty;
@@ -627,9 +629,10 @@ public static partial class Ui
         var max = role == "user" ? 160 : 260;
         if (flat.Length > max)
             flat = flat[..max] + "…";
+        // OPENCODE_TUI: реплика пользователя — левая линейка primary и панельный фон, как user-message в opencode.
         OutLine(role == "user"
-            ? "  " + C(Orange, "› ") + C(Dim, flat)
-            : "  " + C("1;37", "● ") + C(Dim, flat));
+            ? "  " + C(OcPrimary, "│") + C(OcUserLine, " " + flat + " ")
+            : Pad + Muted(flat));
     }
 
     public static string Highlight(string text) => C(Orange, text);
@@ -660,14 +663,13 @@ public static partial class Ui
             return Console.ReadLine();
         }
 
-        var modes = (AgentMode == "cowork" ? C("38;5;114", "cowork") : C(Orange, "coder")) + " "
+        var modes = (AgentMode == "cowork" ? C(Green, "cowork") : C(Orange, "coder")) + " "
                     + (autoMode ? C(Yellow, ">> авто") + " " : string.Empty)
-                    + (TeamMode && AgentMode == "coder" ? C("38;5;213", "* команда") + " " : string.Empty)
+                    + (TeamMode && AgentMode == "coder" ? C(OcAccent, "* команда") + " " : string.Empty)
                     + (PlanMode ? C(Cyan, "◆ план") + " " : string.Empty);
         // VISUAL_DESKTOP: /visual — такая же важная команда, как /help: переключение между консолью
         // и окном должно быть на виду, а не только в справке.
-        var footer = "  " + modes + (_status.Length > 0 ? C(Cyan, _status) + Muted(" · ") : string.Empty)
-                     + C(Cyan, "/visual") + Muted(" · /help");
+        var footer = PromptFooter(modes, _status);
 
         // Ввод возможен ТОЛЬКО в строке внутри рамки: набранное пока агент работал отбрасываем, а саму строку
         // редактируем сами (ReadKey), чтобы текст никогда не попадал на рамку или в подсказку.
@@ -683,9 +685,10 @@ public static partial class Ui
             var chips = Attachments.Describe();
             OutLine("  " + C(Cyan, chips.Length > Width() - 4 ? chips[..(Width() - 5)] + "…" : chips) + Muted("  /detach"));
         }
-        OutLine(Rule());
-        OutLine(C(Orange, "› "));
-        OutLine(Rule());
+        // OPENCODE_TUI: рамка ввода — скруглённый бокс с боковыми линейками, подсказки под ним.
+        OutLine(PromptTop());
+        OutLine(PromptLine(string.Empty, Math.Max(10, Width() - 3)));
+        OutLine(PromptBottom());
         Out(footer);
         var row = Console.CursorTop - 2; // строка ввода (абсолютный номер, не зависит от прокрутки)
 
@@ -698,15 +701,15 @@ public static partial class Ui
             // CONSOLE_OWNERSHIP: отрисовка рамки ввода — вывод самого владельца: гейт прямого Console.Write
             // (он молчит, пока рамка на экране) для этих строк обходим.
             using var direct = ConsoleOutput.BeginTerminalWrite();
-            var avail = Math.Max(10, Width() - 3);
+            var avail = Math.Max(10, Width() - 5);
             if (pos < start) start = pos;
             if (pos > start + avail) start = pos - avail;
             var shown = text.ToString(start, Math.Min(avail, text.Length - start));
             lock (Gate)
             {
                 Console.SetCursorPosition(0, row);
-                Console.Write(C(Orange, "› ") + shown + "\x1b[K");
-                Console.SetCursorPosition(2 + pos - start, row);
+                Console.Write(PromptLine(shown, Math.Max(10, Width() - 3)) + "\x1b[K");
+                Console.SetCursorPosition(4 + pos - start, row);
             }
         }
 
@@ -718,7 +721,7 @@ public static partial class Ui
             // См. Redraw: это отрисовка владельца, а не фоновый вывод.
             using var direct = ConsoleOutput.BeginTerminalWrite();
             var width = Width();
-            var avail = Math.Max(10, width - 3);
+            var avail = Math.Max(10, width - 5);
             lock (Gate)
             {
                 try
@@ -726,14 +729,14 @@ public static partial class Ui
                     var top = Math.Max(0, row - 1);
                     Console.SetCursorPosition(0, top);
                     Console.Write("\x1b[J");
-                    Console.Write(Rule() + Environment.NewLine);
+                    Console.Write(PromptTop() + Environment.NewLine);
                     if (pos < start) start = pos;
                     if (pos > start + avail) start = pos - avail;
                     var shown = text.ToString(start, Math.Min(avail, text.Length - start));
-                    Console.Write(C(Orange, "› ") + shown + "\x1b[K" + Environment.NewLine);
-                    Console.Write(Rule() + Environment.NewLine);
+                    Console.Write(PromptLine(shown, Math.Max(10, width - 3)) + "\x1b[K" + Environment.NewLine);
+                    Console.Write(PromptBottom() + Environment.NewLine);
                     Console.Write(footer);
-                    Console.SetCursorPosition(2 + pos - start, top + 1);
+                    Console.SetCursorPosition(4 + pos - start, top + 1);
                 }
                 catch (Exception ex) when (ex is IOException or ArgumentOutOfRangeException or InvalidOperationException)
                 {
@@ -1020,7 +1023,7 @@ public static partial class Ui
         var watch = Stopwatch.StartNew();
         _ = Task.Run(async () =>
         {
-            var frames = new[] { "·", "•", "●", "•" };
+            var frames = SpinnerFrames;
             var i = 0;
             while (!cts.IsCancellationRequested)
             {
@@ -1049,20 +1052,21 @@ public static partial class Ui
                     }
                     else if (ToolSince is { } toolSince)
                     {
-                        // Идёт инструмент: первые 10 с — только точка, дальше таймер рядом с командой.
+                        // Идёт инструмент: первые 10 с — только спиннер, дальше таймер рядом с командой.
                         var running = RunningFor(toolSince);
-                        Out($"\r\x1b[2K  {C(Orange, frames[i++ % frames.Length])} " + (running is null
-                            ? C(Dim, "выполняется…")
-                            : C(Dim, "выполняется ") + C(Yellow, $"⏱ {running}") + C(Dim, " · Ctrl+C — остановить")));
+                        Out($"\r\x1b[2K  {C(Dim, frames[i++ % frames.Length])} " + (running is null
+                            ? Shimmer("выполняется…", watch.Elapsed.TotalMilliseconds / 1200)
+                            : Shimmer("выполняется", watch.Elapsed.TotalMilliseconds / 1200) + C(Yellow, $" ⏱ {running}") + Muted(" · Ctrl+C — остановить")));
                         _spinnerDrawn = true;
                     }
                     else
                     {
-                        Out($"\r\x1b[2K{C(Orange, frames[i++ % frames.Length])} {C(Dim, $"{Label}… ({(int)watch.Elapsed.TotalSeconds} с · Ctrl+C — остановить)")}");
+                        // OPENCODE_TUI: бреиль-спиннер и световая волна по подписи статуса.
+                        Out($"\r\x1b[2K{C(Dim, frames[i++ % frames.Length])} " + Shimmer($"{Label}… ({(int)watch.Elapsed.TotalSeconds} с · Ctrl+C — остановить)", watch.Elapsed.TotalMilliseconds / 1200));
                         _spinnerDrawn = true;
                     }
                 }
-                await Task.Delay(teamMode ? 250 : 120);
+                await Task.Delay(teamMode ? 250 : 80);
             }
         });
     }
@@ -1128,7 +1132,8 @@ public static partial class Ui
     public static void AssistantStart()
     {
         Idle();
-        Out("\n" + C("1;37", "● "));
+        // OPENCODE_TUI: ответ без маркера-кружка — просто текст с отступом 3, как paddingLeft у opencode.
+        Out("\n");
         // Буфер оформления ведём всегда (даже когда вывод скрыт): LastAnswer должен оставаться полным.
         Md.Begin();
     }
@@ -1168,7 +1173,8 @@ public static partial class Ui
         var space = described.IndexOf(' ');
         var tool = space < 0 ? described : described[..space];
         var arg = space < 0 ? string.Empty : described[(space + 1)..];
-        OutLine("\n" + C(Green, "● ") + Bold(ToolName(tool)) + (arg.Length > 0 ? Muted("(" + arg + ")") : string.Empty));
+        // OPENCODE_TUI: строка инструмента — иконка в две клетки приглушённым, имя текстом, аргумент приглушённым.
+        OutLine("\n" + Pad + C(Dim, ToolIcon(tool)) + C(OcText, ToolName(tool)) + (arg.Length > 0 ? Muted(" " + arg) : string.Empty));
 
         // Пока инструмент выполняется — строка под ним с таймером (после 10 с), иначе долгая сборка выглядит как зависание.
         lock (Gate)
@@ -1261,13 +1267,13 @@ public static partial class Ui
         if (TryHumanizeTurnDiff(result.Output, out var diffSummary))
         {
             var diffColor = result.IsError ? Red : Dim;
-            OutLine(C(diffColor, "  └  " + diffSummary) + Muted(took));
+            OutLine(Pad + C(OcBorderSubtle, "│ ") + C(diffColor, diffSummary) + Muted(took));
             return;
         }
         // Служебный отчёт turn_diff в любой другой форме — тоже не сырой JSON: максимум «отчёт скрыт».
         if (tool == "turn_diff" && result.Output.TrimStart().StartsWith('{'))
         {
-            OutLine(C(Dim, "  └  изменения на ПК (служебный отчёт, подробности в веб-окне)") + Muted(took));
+            OutLine(Pad + C(OcBorderSubtle, "│ ") + Muted("изменения на ПК (служебный отчёт, подробности в веб-окне)") + Muted(took));
             return;
         }
 
@@ -1275,7 +1281,7 @@ public static partial class Ui
         var color = result.IsError ? Red : Dim;
         if (lines.Length == 0)
         {
-            OutLine(C(color, "  └  " + (result.IsError ? "ошибка" : "готово")) + Muted(took));
+            OutLine(Pad + C(OcBorderSubtle, "│ ") + C(color, result.IsError ? "ошибка" : "готово") + Muted(took));
             return;
         }
 
@@ -1283,10 +1289,10 @@ public static partial class Ui
         for (var i = 0; i < Math.Min(show, lines.Length); i++)
         {
             var text = lines[i].Length > 110 ? lines[i][..110] + "…" : lines[i];
-            OutLine(C(color, (i == 0 ? "  └  " : "     ") + text) + (i == 0 ? Muted(took) : string.Empty));
+            OutLine(Pad + C(OcBorderSubtle, "│ ") + C(color, text) + (i == 0 ? Muted(took) : string.Empty));
         }
         if (lines.Length > show)
-            OutLine(C(Dim, $"     … ещё {lines.Length - show} строк"));
+            OutLine(Pad + C(OcBorderSubtle, "│ ") + Muted($"… ещё {lines.Length - show} строк"));
     }
 
     /// <summary>

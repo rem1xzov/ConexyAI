@@ -286,6 +286,45 @@ try
             Ui.Idle();
             return 0;
 
+        case "tuidemo":
+            // OPENCODE_TUI: демо нового консольного дизайна без сервера (скриншоты и самопроверка).
+            if (args.Contains("--ansi"))
+                Ui.ForceAnsi();
+            // Перенаправленный вывод (скриншот-превью) иначе уходит в OEM-кодировку и ломает UTF-8.
+            if (Console.IsOutputRedirected)
+                Console.OutputEncoding = System.Text.Encoding.UTF8;
+            Ui.SetProject(Directory.GetCurrentDirectory());
+            Ui.Banner(Directory.GetCurrentDirectory(), "conexyai.ru");
+            Ui.HistoryLine("user", "переработай дизайн ленты под opencode и покажи, как выглядит");
+            Ui.Busy("Размышление");
+            // --freeze: кадр с живым спиннером и волной статуса (для превью анимации).
+            if (args.Contains("--freeze"))
+            {
+                await Task.Delay(650);
+                return 0;
+            }
+            await Task.Delay(1400);
+            Ui.Idle();
+            Ui.Thought("структура ленты и токены темы", TimeSpan.FromSeconds(6),
+                "лента уже хронологическая: motion-язык вешаем на существующие строки.\nстрока размышления: радар, мерцающий глагол, живой таймер.\nстроки действий: кроссфейд глагола и пружина ширины.");
+            Ui.ToolCall("bash npm run build");
+            await Task.Delay(1500);
+            Ui.Idle();
+            Ui.ShowToolResult(ToolResult.Ok("vite v5.4.21 building for production...\n✓ 2515 modules transformed.\n✓ built in 1m 2s"));
+            Ui.ToolCall("read frontend/src/components/motion/motion.css");
+            await Task.Delay(500);
+            Ui.Idle();
+            Ui.ShowToolResult(ToolResult.Ok("696 строк"));
+            Ui.ToolCall("edit frontend/src/components/ThinkingStep.tsx");
+            await Task.Delay(700);
+            Ui.Idle();
+            Ui.ShowToolResult(ToolResult.Ok("изменений: 1 · ThinkingStep.tsx (modified)"));
+            Ui.AssistantStart();
+            Ui.Md.Feed("Готово: консоль говорит на языке opencode.\n\n- размышление — блок с левой линейкой и warning-глаголом\n- инструменты — иконка в две клетки и приглушённый аргумент\n\n```bash\nconexy tuidemo --ansi\n```\n\n> волна статуса идёт за 1200 мс, спиннер — 80 мс на кадр.\n");
+            Ui.FlushText();
+            Ui.PromptPreview();
+            return 0;
+
         case "update":
             return await UpdateCommandAsync();
 

@@ -14,7 +14,7 @@ public sealed partial class MarkdownWriter
 
     private readonly StringBuilder _buf = new();
     private bool _inCode;
-    private bool _firstLine; // маркер «●» уже напечатан на этой строке
+    private bool _firstLine; // первая строка ответа уже начата (без маркера, как в opencode)
     private bool _lastBlank = true;
 
     public void Begin()
@@ -57,7 +57,7 @@ public sealed partial class MarkdownWriter
             _firstLine = false;
             return string.Empty;
         }
-        return "  ";
+        return Ui.Pad;
     }
 
     private void EnsureLineStart()
@@ -82,7 +82,7 @@ public sealed partial class MarkdownWriter
                 EnsureLineStart();
                 var lang = trimmed.TrimStart('`').Trim();
                 if (lang.Length > 0)
-                    Ui.OutLine("  " + Ui.Muted(lang));
+                    Ui.OutLine(Ui.Pad + Ui.Muted(lang));
             }
             _lastBlank = false;
             return;
@@ -107,7 +107,7 @@ public sealed partial class MarkdownWriter
         if (HorizontalRule().IsMatch(trimmed))
         {
             EnsureLineStart();
-            Ui.OutLine("  " + Ui.Muted(new string('─', Math.Max(10, Ui.Width() - 4))));
+            Ui.OutLine(Ui.Pad + Ui.Muted(new string('─', Math.Max(10, Ui.Width() - 6))));
             _lastBlank = false;
             return;
         }
@@ -118,9 +118,10 @@ public sealed partial class MarkdownWriter
             if (!_firstLine && !_lastBlank)
                 Ui.OutLine();
             var level = heading.Groups[1].Length;
-            var style = level <= 2 ? "1;38;5;209" : "1;38;5;255";
+            // OPENCODE_TUI: заголовки — accent темы (markdownHeading), остальные — жирный текст.
+            var style = level <= 2 ? "1;" + Ui.OcAccent : Ui.OcTextBold;
             var headLead = Lead();
-            WrapRuns(Parse(heading.Groups[2].Value), headLead, headLead.Length, "  ", 2, style);
+            WrapRuns(Parse(heading.Groups[2].Value), headLead, headLead.Length, Ui.Pad, 3, style);
             _lastBlank = false;
             return;
         }
@@ -131,7 +132,7 @@ public sealed partial class MarkdownWriter
             if (!TableSeparator().IsMatch(trimmed))
             {
                 var cells = trimmed.Trim('|').Split('|').Select(c => c.Trim());
-                Ui.OutLine("  " + string.Join(Ui.Muted("  │  "), cells.Select(c => Render(Parse(c), null))));
+                Ui.OutLine(Ui.Pad + string.Join(Ui.Muted("  │  "), cells.Select(c => Render(Parse(c), null))));
             }
             _lastBlank = false;
             return;
@@ -141,7 +142,7 @@ public sealed partial class MarkdownWriter
         if (quote.Success)
         {
             var quoteLead = Lead();
-            WrapRuns(Parse(quote.Groups[1].Value), quoteLead + Ui.Muted("│ "), quoteLead.Length + 2, "  " + Ui.Muted("│ "), 4, "38;5;250");
+            WrapRuns(Parse(quote.Groups[1].Value), quoteLead + Ui.Muted("│ "), quoteLead.Length + 2, Ui.Pad + Ui.Muted("│ "), 5, Ui.OcWarning);
             _lastBlank = false;
             return;
         }
@@ -157,27 +158,28 @@ public sealed partial class MarkdownWriter
             var lead = Lead();
             var firstPrefix = lead + pad + Ui.Accent(shown) + " ";
             var firstLen = lead.Length + depth + shown.Length + 1;
-            var hang = 2 + depth + shown.Length + 1;
+            var hang = 3 + depth + shown.Length + 1;
             WrapRuns(Parse(item.Groups[3].Value), firstPrefix, firstLen, new string(' ', hang), hang, null);
             _lastBlank = false;
             return;
         }
 
         var paraLead = Lead();
-        WrapRuns(Parse(line.TrimStart()), paraLead, paraLead.Length, "  ", 2, null);
+        WrapRuns(Parse(line.TrimStart()), paraLead, paraLead.Length, Ui.Pad, 3, null);
         _lastBlank = false;
     }
 
     private static void RenderCodeLine(string line)
     {
-        var width = Math.Max(20, Ui.Width() - 4);
+        var width = Math.Max(20, Ui.Width() - 8);
         line = line.Replace("\t", "    ");
         if (line.Length == 0)
             line = " ";
         for (var i = 0; i < line.Length; i += width)
         {
             var chunk = line.Substring(i, Math.Min(width, line.Length - i));
-            Ui.OutLine("  " + (Ui.Ansi ? $"\x1b[38;5;252;48;5;236m {chunk.PadRight(Math.Min(width, Math.Max(chunk.Length, 1)))} \x1b[0m" : "  " + chunk));
+            // OPENCODE_TUI: блок кода — текст темы на backgroundElement, отступ 3.
+            Ui.OutLine(Ui.Pad + (Ui.Ansi ? $"\x1b[{Ui.OcElementBg};{Ui.OcText}m {chunk.PadRight(Math.Min(width, Math.Max(chunk.Length, 1)))} \x1b[0m" : chunk));
         }
     }
 
@@ -247,8 +249,9 @@ public sealed partial class MarkdownWriter
         return kind switch
         {
             Bold => $"\x1b[1m{text}\x1b[0m",
-            Code => $"\x1b[38;5;215;48;5;238m {text} \x1b[0m",
-            Link => $"\x1b[4;38;5;80m{text}\x1b[0m",
+            // OPENCODE_TUI: инлайн-код — success на backgroundElement, ссылка — primary с подчёркиванием.
+            Code => $"\x1b[{Ui.OcSuccess};{Ui.OcElementBg}m {text} \x1b[0m",
+            Link => $"\x1b[4;{Ui.OcPrimary}m{text}\x1b[0m",
             _ => baseStyle is null ? text : $"\x1b[{baseStyle}m{text}\x1b[0m",
         };
     }

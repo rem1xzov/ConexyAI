@@ -18,7 +18,7 @@ internal static class CommandLine
         "daemon", "projects", "remote", "update", "mcp",
         // Служебные команды разработчика (в справке не перечислены, но должны так же находиться).
         "updatetest", "helptest", "cliptest", "mdtest", "mailtest", "capturetest", "mcptest",
-        "downloadtest", "timertest", "teamtest",
+        "downloadtest", "timertest", "teamtest", "tuidemo",
     };
 
     /// <summary>
