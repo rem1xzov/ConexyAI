@@ -218,7 +218,11 @@ function MessageBubbleBase({
     return block.type === 'thought' && streaming && block.durationMs === undefined;
   });
   const timelineShowsStatus = Boolean(statusPill) && !feedStepRunning && !hasThoughtBlock;
-  const activityLabel = streaming && statusPill && !timelineShowsStatus ? statusPill.label : null;
+  // DEVICE_FEED_UI: пока в ленте есть живой шаг (инструмент или размышление), его подпись уже
+  // видна в самой ленте — отдельная плашка «Выполняю: …» дублировала бы её. Оставляем плашку
+  // только для фаз, которых в ленте нет (аудитор, проверка после готового ответа).
+  const activityLabel =
+    streaming && statusPill && !timelineShowsStatus && !feedStepRunning ? statusPill.label : null;
   const showActions = message.status !== 'streaming';
   // FILE_CARDS: files the agent wrote during this turn, derived from its logs and editor events.
   const logs = message.logs;
