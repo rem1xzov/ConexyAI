@@ -169,7 +169,7 @@ public static partial class Ui
 
     private static bool CrowPixel(char c) => c == 'w';
 
-    // OPENCODE_TUI: знак бренда красим primary-цветом темы, как логотип opencode в их TUI.
+    // OPENCODE_TUI: знак бренда оставляем БЕЛЫМ (по просьбе владельца), остальная лента — в теме opencode.
     private static string CrowRow(int row)
     {
         var sb = new StringBuilder();
@@ -180,11 +180,11 @@ public static partial class Ui
             if (!top && !bottom)
                 sb.Append(' ');
             else if (!bottom)
-                sb.Append($"\x1b[{OcPrimary}m▀\x1b[0m");
+                sb.Append($"\x1b[{OcText}m▀\x1b[0m");
             else if (!top)
-                sb.Append($"\x1b[{OcPrimary}m▄\x1b[0m");
+                sb.Append($"\x1b[{OcText}m▄\x1b[0m");
             else
-                sb.Append($"\x1b[{OcPrimary}m█\x1b[0m");
+                sb.Append($"\x1b[{OcText}m█\x1b[0m");
         }
         return sb.ToString();
     }
