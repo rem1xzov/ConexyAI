@@ -6841,7 +6841,11 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     break;
                 case "str_replace_editor":
                     path = DeviceFeedArg(root, "path");
-                    command = DeviceFeedArg(root, "command");
+                    // Команду редактора намеренно не передаём: веб-лента строит из completed-событий
+                    // `str_replace_editor` карточки «созданных файлов» и качает их из workspace сервера.
+                    // Для правки на ПК такого файла в workspace нет — карточка была бы битой; строка
+                    // действия и так показывает путь.
+                    command = string.Empty;
                     break;
                 case "pc_read_file":
                 case "pc_list_dir":
