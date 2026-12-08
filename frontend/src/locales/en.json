@@ -432,12 +432,8 @@
     "startFailed": "Could not start the terminal: {{message}}"
   },
   "orchestra": {
-    "lead": "Lead agent",
     "scope": "Scope:",
-    "idle": "Working…",
-    "starting": "Spawning sub-agents: setting up roles and tasks…",
-    "running": "Orchestra: {{count}} agents working on the task…",
-    "cursorAt": "cursor {{x}}, {{y}}"
+    "delegating": "Delegating to {{role}}…"
   },
   "admin": {
     "title": "Admin panel",

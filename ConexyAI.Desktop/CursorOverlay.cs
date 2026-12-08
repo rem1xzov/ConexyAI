@@ -5,7 +5,10 @@ using System.Text;
 namespace ConexyAI.Desktop;
 
 // AGENT_CURSOR: добавлено 2026-11-19 — оверлей с разноцветными курсорами агентов поверх рабочего стола.
-// Отдельный powershell.exe рисует прозрачное click-through окно на весь виртуальный экран и читает
+// CURSOR_REMOVED: добавлено 2026-12-08 — оверлей ОТКЛЮЧЁН (см. Start): кастомные курсоры убраны,
+// системный курсор больше не подменяется. Скрипты/геометрия ниже сохранены как справочный материал
+// и для тестов формата; сам PowerShell-оверлей не запускается.
+// Отдельный powershell.exe рисовал прозрачное click-through окно на весь виртуальный экран и читал
 // %APPDATA%\ConexyAI\cursors.txt (его пишет CursorFeed). Своя мышь у пользователя одна, поэтому оверлей —
 // единственный способ видеть, что по экрану работают несколько агентов и кто именно где.
 // CURSOR_ARROW: добавлено 2026-11-30 — курсор рисуется стрелкой-указателем (остриё ровно в точке агента),
@@ -23,7 +26,6 @@ public static class CursorOverlay
 {
     private static Process? _process;
     private static readonly object Sync = new();
-    private static bool _exitHookInstalled;
 
     internal const string ScriptFileName = "cursor-overlay.ps1";
     internal const string WatchdogFileName = "cursor-overlay-watchdog.ps1";
@@ -31,7 +33,13 @@ public static class CursorOverlay
     internal static string ScriptPath => Path.Combine(ProjectStore.ConfigDir, ScriptFileName);
     internal static string WatchdogPath => Path.Combine(ProjectStore.ConfigDir, WatchdogFileName);
 
-    /// <summary>Запускает оверлей один раз; ошибки не мешают работе клиента.</summary>
+    /// <summary>
+    /// CURSOR_REMOVED: добавлено 2026-12-08 — кастомные курсоры агентов убраны по просьбе владельца:
+    /// стрелка была плохо нарисована, слишком крупная и не работала с субагентами как задумано.
+    /// Оверлей больше НЕ запускается; системный курсор никогда не подменяется. Метод оставлен как
+    /// точка входа для страховки: если прошлая версия клиента упала, оставив системный курсор
+    /// скрытым (маркер cursor-hidden.marker), возвращаем обычную курсорную схему.
+    /// </summary>
     public static void Start()
     {
         if (!OperatingSystem.IsWindows())
@@ -39,81 +47,15 @@ public static class CursorOverlay
 
         lock (Sync)
         {
-            if (_process is { HasExited: false })
-                return;
-
             try
             {
-                // CONEXY_HOME: оверлей живёт рядом с настройками клиента (портативная установка/тесты).
-                var directory = ProjectStore.ConfigDir;
-                Directory.CreateDirectory(directory);
-                // UTF-8 с BOM: Windows PowerShell 5.1 читает .ps1 без BOM как ANSI и калечит кириллицу.
-                // CRLF — Windows PowerShell 5.1 надёжнее разбирает here-string'и в скриптах с CRLF.
-                File.WriteAllText(ScriptPath, Script.ReplaceLineEndings("\r\n"), new UTF8Encoding(true));
-                File.WriteAllText(WatchdogPath, WatchdogScript.ReplaceLineEndings("\r\n"), new UTF8Encoding(true));
-
-                // STALE_HIDE: прошлый оверлей мог упасть, оставив системный курсор скрытым, — вернём его
-                // до запуска нового. Чужой живой оверлей (демон) маркером защищён: его не трогаем.
+                // STALE_HIDE: прошлый оверлей мог упасть, оставив системный курсор скрытым, — вернём его.
+                // Чужой живой оверлей (старый демон) маркером защищён: его не трогаем.
                 CursorOverlayNative.RestoreIfHidden(expectedPid: null);
-
-                var startInfo = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = $"-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{ScriptPath}\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                };
-                // Скрипт читает файл курсоров по этому пути, а не по жёстко прописанному %APPDATA%.
-                startInfo.Environment["CONEXY_CURSORS"] = Tools.CursorFeed.FilePath;
-                // CURSOR_TTL: то же окно жизни, что и в CursorFeed, чтобы C# и оверлей не расходились.
-                startInfo.Environment["CONEXY_CURSOR_TTL_MS"] =
-                    Tools.CursorFeed.DefaultTtlMs.ToString(CultureInfo.InvariantCulture);
-                // CURSOR_REAL: маркер «курсор скрыт», heartbeat для watchdog и путь к самому watchdog.
-                startInfo.Environment["CONEXY_CURSOR_MARKER"] = CursorOverlayNative.HiddenMarkerPath;
-                startInfo.Environment["CONEXY_CURSOR_HEARTBEAT"] = CursorOverlayNative.HeartbeatPath;
-                startInfo.Environment["CONEXY_CURSOR_WATCHDOG"] = WatchdogPath;
-                // PARENT_GUARD: если клиент убьют, его ProcessExit не сработает — оверлей сам заметит,
-                // что родитель исчез, вернёт курсоры и выйдет.
-                startInfo.Environment["CONEXY_CURSOR_PARENT_PID"] = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
-
-                var process = Process.Start(startInfo);
-                _process = process;
-                if (process is not null)
-                {
-                    try
-                    {
-                        // CURSOR_RESTORE: если оверлей умер, пока курсоры были скрыты, возвращаем их сразу.
-                        var overlayPid = process.Id;
-                        process.EnableRaisingEvents = true;
-                        process.Exited += (_, _) =>
-                        {
-                            try
-                            {
-                                CursorOverlayNative.RestoreIfHidden(overlayPid);
-                            }
-                            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
-                            {
-                            }
-                        };
-                    }
-                    catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
-                    {
-                        // Оверлей уже завершился / процесс отсоединён — восстановим маркером позже.
-                    }
-                }
-
-                if (!_exitHookInstalled)
-                {
-                    _exitHookInstalled = true;
-                    AppDomain.CurrentDomain.ProcessExit += (_, _) => Stop();
-                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                        or System.ComponentModel.Win32Exception or InvalidOperationException)
             {
-                _process = null;
             }
         }
     }

@@ -628,7 +628,8 @@ static async Task<int> ChatAsync(string[] args)
     try { Console.Title = Bubble.WindowTitle; } catch (IOException) { }
     Bubble.MarkInteractive();
     // FLOAT_BUBBLE: круг включён по умолчанию, /bubble off сохраняется между запусками.     if (ClientConfig.LoadBubbleEnabled())         Bubble.Show();     else         Bubble.Hide();
-    // AGENT_CURSOR: разноцветные курсоры агентов поверх экрана (один экземпляр на ПК).
+    // CURSOR_REMOVED: кастомные курсоры агентов отключены; Start лишь возвращает системный курсор,
+    // если прошлая версия клиента оставила его скрытым.
     CursorOverlay.Start();
     Attention.Watch();
     // TRAY_QUIT: «Закрыть Conexy» в трее завершает клиент вместе с кругом.

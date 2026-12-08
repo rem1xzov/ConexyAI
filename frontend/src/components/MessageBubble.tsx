@@ -475,7 +475,6 @@ function MessageBubbleBase({
         answerStarted={streaming && content.trim().length > 0}
         onOpenPath={onOpenFile}
         agents={message.agents}
-        cursors={message.agentCursors}
       />
 
       {/* 4. Answer text, for messages the feed does not carry: the plain chat and students paths. */}

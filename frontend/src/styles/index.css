@@ -5392,106 +5392,77 @@ html[data-plain-code='true'] .markdown strong.chat-term {
   min-width: 0;
 }
 
-/* ORCHESTRA: в командном режиме лента превращается в набор карточек — по одной на агента. */
-.agent-timeline--team {
-  gap: 8px;
-}
-
-/* ORCHESTRA: плашка «вызываю/настраиваю субагентов» — чтобы ожидание не выглядело зависанием. */
-.orchestra-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border: 1px solid var(--accent-soft);
-  border-radius: 8px;
-  background: var(--accent-soft);
-  font-size: 12px;
-  color: var(--text);
-}
-
-.orchestra-banner__spinner {
-  flex-shrink: 0;
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--accent-soft);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: orchestraSpin 0.8s linear infinite;
-}
-
-@keyframes orchestraSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .orchestra-banner__spinner {
-    animation: none;
-  }
-}
-
-.agent-card {
+/* OPENCODE_SUBAGENT: вызов субагента — компактная строка в общей ленте, как task-tool в opencode:
+   иконка + имя агента + задание, спиннер пока идёт, счётчик шагов после. Тело скрыто за раскрытием,
+   поэтому работа помощников не раздувает ленту и не тянет прокрутку вниз. */
+.subagent-call {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-soft);
   min-width: 0;
 }
 
-.agent-card--lead {
-  border-color: var(--accent-soft);
-  background: var(--accent-soft);
-}
-
-.agent-card__head {
+.subagent-call__head {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 4px 8px;
-}
-
-/* AGENT_CURSOR: цвет агента и его последняя точка на экране — одинаково в карточках, TUI и оверлее. */
-.agent-card__cursor {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-.agent-card__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  display: inline-block;
-  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.15);
-}
-
-.agent-card__role {
-  font-size: 12px;
-  font-weight: 600;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-soft);
   color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 0.15s ease;
+}
+
+.subagent-call__head:hover {
+  border-color: var(--accent-soft);
+}
+
+.subagent-call__icon {
+  flex-shrink: 0;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.subagent-call__title {
+  flex-shrink: 0;
+  font-weight: 600;
   text-transform: capitalize;
 }
 
-.agent-card__status {
-  font-size: 11px;
+.subagent-call__brief {
+  flex: 1;
+  min-width: 0;
   color: var(--muted);
+  font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 100%;
 }
 
-.agent-card__scope {
+.subagent-call__count {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.subagent-call__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin: 4px 0 0 10px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+
+.subagent-call__scope {
   font-size: 11px;
   color: var(--muted);
   font-family: 'Consolas', 'Cascadia Mono', Menlo, monospace;
@@ -5500,42 +5471,34 @@ html[data-plain-code='true'] .markdown strong.chat-term {
   white-space: nowrap;
 }
 
-.agent-card__scope-label {
+.subagent-call__scope-label {
   color: var(--accent);
   margin-right: 4px;
 }
 
-.agent-card__brief {
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.35;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.agent-card__feed {
+/* Delegating: плашка «Вызываю субагента…», пока у агента ещё нет ни одного шага. */
+.subagent-delegating {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.agent-card__idle {
-  font-size: 11px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-soft);
+  font-size: 12px;
   color: var(--muted);
-  font-style: italic;
 }
 
-/* ORCHESTRA: на узких экранах карточки ещё плотнее, чтобы влезали без горизонтального скролла. */
-@media (max-width: 640px) {
-  .agent-card {
-    padding: 5px 7px;
-  }
+.subagent-delegating__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
-  .agent-card__brief {
-    -webkit-line-clamp: 1;
+@media (max-width: 640px) {
+  .subagent-call__head {
+    padding: 5px 7px;
   }
 }
 

@@ -126,7 +126,8 @@ public static class Daemon
         // FLOAT_BUBBLE: чёрный круг с логотипом поверх всех окон — открыть Conexy и бросить файлы.
         if (ClientConfig.LoadBubbleEnabled())
             Bubble.Show();
-        // AGENT_CURSOR: демон тоже показывает курсоры агентов — иначе оверлей пропадает без окна клиента.
+        // CURSOR_REMOVED: кастомные курсоры агентов отключены; Start лишь возвращает системный курсор,
+        // если прошлая версия клиента оставила его скрытым.
         CursorOverlay.Start();
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Bubble.Hide();
         // BUBBLE_KEEPALIVE: круг закрывается вместе с окном клиента — у демона он должен вернуться сам,

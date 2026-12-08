@@ -2,11 +2,12 @@ namespace ConexyAI.Desktop;
 
 /// <summary>
 /// OPENCODE_TUI: добавлено 2026-12-07 — дизайн консольного клиента под TUI opencode
-/// (packages/tui: тема assets/opencode.json, spinner-frames.ts, shimmer-text.tsx,
+/// (packages/tui: тема assets/opencode.json, spinner-frames.ts,
 /// routes/session/message-parts.tsx; MIT). Язык: приглушённые строки с отступом 3,
-/// бреиль-спиннер 80 мс, световая волна по статусу, размышление — блок с левой линейкой
+/// бреиль-спиннер, размышление — блок с левой линейкой
 /// в warning-цвете, инструменты — иконка 2 клетки + приглушённый аргумент, ввод — рамка
 /// со скруглёнными углами и строка подсказок под ней.
+/// NO_FLICKER: подписи статуса статичны — световая волна по символам убрана из-за мерцания.
 /// </summary>
 public static partial class Ui
 {
@@ -30,31 +31,13 @@ public static partial class Ui
     /// <summary>Отступ ленты ответов и инструментов — как paddingLeft=3 в opencode.</summary>
     public const string Pad = "   ";
 
-    /// <summary>Кадры спиннера opencode (spinner-frames.ts), 80 мс на кадр.</summary>
+    /// <summary>Кадры спиннера opencode (spinner-frames.ts).</summary>
     public static readonly string[] SpinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-    /// <summary>
-    /// Световая волна по строке (shimmer-text.tsx): окно яркости едет слева направо за 1200 мс,
-    /// символы вне окна — приглушённые, под окном —.interpolate к полному тексту.
-    /// </summary>
-    public static string Shimmer(string text, double phase)
-    {
-        if (!Ansi || text.Length == 0)
-            return Muted(text);
-        var t = phase % 1;
-        var coast = t * t * (3 - 2 * t);
-        var front = -4 + coast * (text.Length + 22);
-        var sb = new System.Text.StringBuilder();
-        for (var i = 0; i < text.Length; i++)
-        {
-            var d = Math.Abs(i - front);
-            var k = d <= 4 ? 1 : Math.Max(0, 1 - (d - 4) / 14);
-            var v = (int)(128 + (238 - 128) * k);
-            sb.Append($"\x1b[38;2;{v};{v};{v}m{text[i]}");
-        }
-        sb.Append("\x1b[0m");
-        return sb.ToString();
-    }
+    // NO_FLICKER: световая волна по символам (Shimmer/ShimmerWarning) удалена — в классической
+    // консоли Windows перекраска каждого символа каждые 80 мс выглядела как сильное мерцание
+    // всей строки вместе со спиннером. Подписи статуса теперь статичны, кадр спиннера меняется
+    // раз в секунду (см. Busy в Ui.cs).
 
     /// <summary>Иконка инструмента в две клетки — как INLINE_TOOL_ICON_WIDTH в opencode.</summary>
     public static string ToolIcon(string tool) => tool switch
@@ -92,34 +75,12 @@ public static partial class Ui
         }
     }
 
-    /// <summary>Живое размышление: бреиль-спиннер и мерцающий глагол в warning-цвете.</summary>
-    public static void ThoughtLive(string label, int frame, double phase)
+    /// <summary>Живое размышление: бреиль-спиннер и статичная подпись в warning-цвете (без мерцания).</summary>
+    public static void ThoughtLive(string label, int frame)
     {
         if (!CanRender)
             return;
-        Out($"\r\x1b[2K" + Pad + C(OcWarning, SpinnerFrames[frame % SpinnerFrames.Length] + " ") + ShimmerWarning(label, phase));
-    }
-
-    /// <summary>Волна от приглушённого warning к яркому — для строки размышления.</summary>
-    private static string ShimmerWarning(string text, double phase)
-    {
-        if (!Ansi || text.Length == 0)
-            return C(OcWarning, text);
-        var t = phase % 1;
-        var coast = t * t * (3 - 2 * t);
-        var front = -4 + coast * (text.Length + 22);
-        var sb = new System.Text.StringBuilder();
-        for (var i = 0; i < text.Length; i++)
-        {
-            var d = Math.Abs(i - front);
-            var k = d <= 4 ? 1 : Math.Max(0, 1 - (d - 4) / 14);
-            var r = (int)(128 + (245 - 128) * k);
-            var g = (int)(90 + (167 - 90) * k);
-            var b = (int)(50 + (66 - 50) * k);
-            sb.Append($"\x1b[38;2;{r};{g};{b}m{text[i]}");
-        }
-        sb.Append("\x1b[0m");
-        return sb.ToString();
+        Out($"\r\x1b[2K" + Pad + C(OcWarning, SpinnerFrames[frame % SpinnerFrames.Length] + " ") + C(OcWarning, label));
     }
 
     // ── Рамка ввода: скруглённый бокс и строка подсказок под ним ────────────────

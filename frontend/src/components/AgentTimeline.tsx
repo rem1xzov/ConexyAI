@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TeamAgent, TurnBlock, TurnThoughtBlock, TurnToolBlock } from '../types/chat';
-import type { CommandDecisionHandler, AgentCursorPayload, ToolActionEvent } from '../types/signalr';
+import type { CommandDecisionHandler, ToolActionEvent } from '../types/signalr';
 import { WebVerifyCard } from './ChatExtras';
 import { ActionStepLine, type ActionKind, type ActionState } from './ActionStepLine';
-import { ChevronDownIcon, GlobeIcon, TerminalIcon } from './Icons';
+import { ChevronDownIcon, CpuIcon, GlobeIcon, TerminalIcon } from './Icons';
 import { CommandConfirmCard } from './CommandConfirmCard';
 import { ThinkingStep } from './ThinkingStep';
 import { Spinner } from './motion/Spinner';
@@ -46,10 +46,8 @@ interface AgentTimelineProps {
   answerStarted?: boolean;
   /** Opens a path from an action row in the workspace editor. */
   onOpenPath?: (path: string) => void;
-  // ORCHESTRA: состав команды — когда задан, лента рисуется карточками по агентам.
+  // ORCHESTRA: состав команды — когда задан, вызовы субагентов рисуются строками в общей ленте.
   agents?: TeamAgent[];
-  // AGENT_CURSOR: где каждый агент действует на экране ПК (цвет и последняя точка).
-  cursors?: Record<string, AgentCursorPayload>;
 }
 
 function stateFrom(event: ToolActionEvent): ActionState {
@@ -268,8 +266,14 @@ function describeAction(event: ToolActionEvent, t: Translate): ActionDescriptor 
 // каждый запрос и каждую страницу по отдельности.
 const WebTools = new Set(['web_search', 'fetch_web_page']);
 
+// OPENCODE_SUBAGENT: блок принадлежит субагенту (не ведущему). Такие блоки не попадают в общие
+// группы ленты — они рисуются внутри вызова своего агента.
+function isSubagentBlock(block: TurnBlock): boolean {
+  return block.type === 'tool' && !!block.agentId && block.agentId !== 'lead';
+}
+
 function isWebBlock(block: TurnBlock): block is TurnToolBlock {
-  return block.type === 'tool' && !block.actionId && WebTools.has(block.name);
+  return block.type === 'tool' && !block.actionId && !isSubagentBlock(block) && WebTools.has(block.name);
 }
 
 interface WebResearchGroupProps {
@@ -383,6 +387,7 @@ function isToolRunBlock(block: TurnBlock): block is TurnToolBlock {
   return (
     block.type === 'tool' &&
     !block.actionId &&
+    !isSubagentBlock(block) &&
     !RunGroupExcluded.has(block.name) &&
     !WebTools.has(block.name)
   );
@@ -449,6 +454,77 @@ function ToolRunGroup({ blocks, renderRow, live }: ToolRunGroupProps) {
   );
 }
 
+// OPENCODE_SUBAGENT: добавлено 2026-12-08 — вызов субагента рисуется КАК В OPENCODE: компактная
+// строка инструмента прямо в общей ленте, на месте первого шага агента (иконка + имя агента +
+// задание, спиннер пока идёт, счётчик шагов после). Тело агента скрыто за раскрытием, поэтому
+// работа помощников не раздувает ленту и не тянет прокрутку вниз, пока ведущий пишет наверху.
+// Пока у агента ещё нет шагов — плашка «Вызываю субагента…» (delegating в opencode).
+interface SubagentCallProps {
+  agent: TeamAgent;
+  blocks: TurnToolBlock[];
+  renderBlocks: (list: TurnBlock[]) => ReactNode[];
+}
+
+function SubagentCall({ agent, blocks, renderBlocks }: SubagentCallProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+
+  // Команда субагента ждёт решения пользователя — карточку подтверждения нельзя прятать
+  // за свёрнутой строкой: вызов раскрывается сам, пока решение не принято.
+  const needsDecision = blocks.some((block) => block.status === 'pending_approval');
+  useEffect(() => {
+    if (needsDecision) setOpen(true);
+  }, [needsDecision]);
+
+  const running = blocks.some((block) => !isTerminalToolStatus(block.status));
+  const failed = !running && blocks.some((block) => block.status === 'error' || block.status === 'rejected');
+  const last = blocks[blocks.length - 1];
+  // Пока агент работает — его текущее действие видно прямо в строке (как живой статус в opencode).
+  const liveLabel = running && last ? describeAction(toolEventFromBlock(last), t).label : '';
+  const subtitle = agent.brief || liveLabel || agent.scope.join(', ');
+
+  if (blocks.length === 0) return null;
+
+  return (
+    <div className="subagent-call">
+      <button
+        type="button"
+        className="subagent-call__head"
+        onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
+      >
+        <span className="subagent-call__icon" aria-hidden="true">
+          <CpuIcon size={13} />
+        </span>
+        <span className="subagent-call__title">{agent.role}</span>
+        {subtitle && <span className="subagent-call__brief">{subtitle}</span>}
+        {running ? (
+          <Spinner width={14} />
+        ) : failed ? (
+          <span className="oc-row__tag">{t('toolAction.failed')}</span>
+        ) : (
+          <span className="subagent-call__count">{t('timeline.actionsSteps', { count: blocks.length })}</span>
+        )}
+        <ChevronDownIcon
+          size={12}
+          className={`action-line__chevron ${open ? 'action-line__chevron--open' : ''}`}
+        />
+      </button>
+      {open && (
+        <div className="subagent-call__body">
+          {agent.scope.length > 0 && (
+            <div className="subagent-call__scope">
+              <span className="subagent-call__scope-label">{t('orchestra.scope')}</span>
+              {agent.scope.join(', ')}
+            </div>
+          )}
+          {renderBlocks(blocks)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // THINKING_ONCE: Claude-style — one "thinking" plate per answer. Agent runs produce a reasoning
 // block per phase; left as-is they stack into a column of identical rows. All reasoning is merged
 // into the first plate (keeping its place in the chronology), the rest are dropped.
@@ -497,24 +573,33 @@ export function AgentTimeline({
   answerStarted = false,
   onOpenPath,
   agents,
-  cursors,
 }: AgentTimelineProps) {
   const { t } = useTranslation();
 
-  // AGENT_CURSOR: одна и та же точка/цвет для ведущего и помощников — так видно, кто где на экране.
-  const renderCursor = (cursor?: AgentCursorPayload) => {
-    if (!cursor) return null;
-    const hasPoint = cursor.x != null && cursor.y != null;
-    return (
-      <span className="agent-card__cursor" title={cursor.tool}>
-        <span className="agent-card__dot" style={{ backgroundColor: cursor.color }} aria-hidden="true" />
-        {hasPoint ? t('orchestra.cursorAt', { x: cursor.x, y: cursor.y }) : cursor.tool}
-      </span>
-    );
-  };
-
   const feed = collapseThoughts(blocks);
-  if (feed.length === 0 && !statusPill) return null;
+
+  // ORCHESTRA: состав берём из события AgentTeam, но НЕ зависим от него: если оно не дошло
+  // (мобильное переподключение, поздний JoinTask, обрыв сокета), помощников выводим из их же
+  // шагов — у каждого tool-блока есть agentId/agentRole. Иначе действия субагентов пропадали бы.
+  // ВАЖНО: это НЕ хук — компонент имеет ранний return, и хуки после него ломали бы React (#310).
+  const team: TeamAgent[] = (() => {
+    const byId = new Map<string, TeamAgent>();
+    for (const agent of agents ?? []) byId.set(agent.id, agent);
+    for (const block of feed) {
+      if (block.type !== 'tool' || !block.agentId || block.agentId === 'lead') continue;
+      if (!byId.has(block.agentId)) {
+        byId.set(block.agentId, {
+          id: block.agentId,
+          role: block.agentRole || block.agentId,
+          brief: '',
+          scope: [],
+        });
+      }
+    }
+    return [...byId.values()];
+  })();
+
+  if (feed.length === 0 && !statusPill && team.length === 0) return null;
 
   const lastIndex = feed.length - 1;
   // One "working" indicator at a time: the live status row waits until nothing else is running.
@@ -617,8 +702,39 @@ export function AgentTimeline({
 
   const renderBlocks = (list: TurnBlock[]) => {
     const nodes: ReactNode[] = [];
+    // OPENCODE_SUBAGENT: вызов агента рисуется один раз — на месте его первого шага; остальные
+    // шаги того же агента живут внутри раскрытия этого вызова.
+    const placedAgents = new Set<string>();
     for (let index = 0; index < list.length; index++) {
       const block = list[index];
+      if (block.type === 'tool' && isSubagentBlock(block)) {
+        const agentId = block.agentId!;
+        if (!placedAgents.has(agentId)) {
+          placedAgents.add(agentId);
+          const agent = team.find((a) => a.id === agentId) ?? {
+            id: agentId,
+            role: block.agentRole || agentId,
+            brief: '',
+            scope: [],
+          };
+          const agentBlocks = list.filter(
+            (b): b is TurnToolBlock => b.type === 'tool' && isSubagentBlock(b) && b.agentId === agentId,
+          );
+          nodes.push(
+            <SubagentCall
+              key={`subagent-${agentId}`}
+              agent={agent}
+              blocks={agentBlocks}
+              // Внутри вызова шаги рисуются обычными строками/группами: agentId снят, чтобы
+              // вложенный проход не строил вызовы заново.
+              renderBlocks={(rows) =>
+                renderBlocks(rows.map((row) => (row.type === 'tool' ? { ...row, agentId: undefined } : row)))
+              }
+            />,
+          );
+        }
+        continue;
+      }
       if (isWebBlock(block)) {
         let end = index;
         while (end < list.length && isWebBlock(list[end])) end++;
@@ -665,90 +781,26 @@ export function AgentTimeline({
     return nodes;
   };
 
-  // ORCHESTRA: состав берём из события AgentTeam, но НЕ зависим от него: если оно не дошло
-  // (мобильное переподключение, поздний JoinTask, обрыв сокета), помощников выводим из их же
-  // шагов — у каждого tool-блока есть agentId/agentRole. Иначе действия субагентов пропадали бы.
-  // ВАЖНО: это НЕ хук — компонент имеет ранний return, и хуки после него ломали бы React (#310).
-  const team: TeamAgent[] = (() => {
-    const byId = new Map<string, TeamAgent>();
-    for (const agent of agents ?? []) byId.set(agent.id, agent);
-    for (const block of feed) {
-      if (block.type !== 'tool' || !block.agentId || block.agentId === 'lead') continue;
-      if (!byId.has(block.agentId)) {
-        byId.set(block.agentId, {
-          id: block.agentId,
-          role: block.agentRole || block.agentId,
-          brief: '',
-          scope: [],
-        });
-      }
-    }
-    return [...byId.values()];
-  })();
-
   // OPENCODE_MOTION: полоса статуса держит высоту и мерцает световым окном, а не крутит кружок.
   const statusRow = showStatusRow && statusPill ? <StatusLane label={statusPill.label} /> : null;
 
-  // ORCHESTRA: с командой лента перестаёт быть одним потоком — на каждого агента своя карточка
-  // со своими шагами (и своими подтверждениями команд). Без команды — прежняя единая лента.
-  if (team.length > 0) {
-    const isLeadBlock = (block: TurnBlock) => block.type !== 'tool' || !block.agentId || block.agentId === 'lead';
-    const leadBlocks = feed.filter(isLeadBlock);
-    const anyStarted = team.some((a) => a.status);
-    return (
-      <div className="agent-timeline agent-timeline--team">
-        {/* ORCHESTRA: явная плашка, пока команда реально работает — иначе первый десяток секунд
-            (модель ещё не вернула ни одного шага) выглядит как зависание. */}
-        {streaming && (
-          <div className="orchestra-banner" role="status">
-            <Spinner width={14} />
-            <span>{anyStarted ? t('orchestra.running', { count: team.length }) : t('orchestra.starting')}</span>
-          </div>
-        )}
-        <section className="agent-card agent-card--lead">
-          <header className="agent-card__head">
-            <span className="agent-card__role">{t('orchestra.lead')}</span>
-            {renderCursor(cursors?.lead)}
-            {statusPill && <span className="agent-card__status">{statusPill.label}</span>}
-          </header>
-          <div className="agent-card__feed">{renderBlocks(leadBlocks)}</div>
-        </section>
-
-        {team.map((agent) => {
-          const agentBlocks = feed.filter((block) => block.type === 'tool' && block.agentId === agent.id);
-          return (
-            <section key={agent.id} className="agent-card">
-              <header className="agent-card__head">
-                <span className="agent-card__role">{agent.role}</span>
-                {renderCursor(cursors?.[agent.id])}
-                {agent.status && <span className="agent-card__status">{agent.status}</span>}
-              </header>
-              {agent.scope.length > 0 && (
-                <div className="agent-card__scope">
-                  <span className="agent-card__scope-label">{t('orchestra.scope')}</span>
-                  {agent.scope.join(', ')}
-                </div>
-              )}
-              {agent.brief && <div className="agent-card__brief">{agent.brief}</div>}
-              <div className="agent-card__feed">
-                {agentBlocks.length === 0 ? (
-                  <div className="agent-card__idle">{t('orchestra.idle')}</div>
-                ) : (
-                  renderBlocks(agentBlocks)
-                )}
-              </div>
-            </section>
-          );
-        })}
-
-        {statusRow}
-      </div>
-    );
-  }
+  // OPENCODE_SUBAGENT: агенты из состава, ещё не давшие ни одного шага, — плашка «Вызываю
+  // субагента…» в конце ленты (delegating в opencode). Как только шаг пришёл, плашку заменяет
+  // строка вызова на своём месте в хронологии.
+  const startedIds = new Set(
+    feed.flatMap((block) => (block.type === 'tool' && isSubagentBlock(block) ? [block.agentId!] : [])),
+  );
+  const delegating = streaming ? team.filter((agent) => !startedIds.has(agent.id)) : [];
 
   return (
     <div className="agent-timeline">
       {renderBlocks(feed)}
+      {delegating.map((agent) => (
+        <div key={`delegating-${agent.id}`} className="subagent-delegating" role="status">
+          <Spinner width={14} />
+          <span className="subagent-delegating__text">{t('orchestra.delegating', { role: agent.role })}</span>
+        </div>
+      ))}
       {statusRow}
     </div>
   );

@@ -610,9 +610,17 @@ public static partial class Ui
             sb.Append("\x1b[2K").Append(lines[i]);
         }
         sb.Append("\x1b[J");
-        Out(sb.ToString());
+        // NO_FLICKER: панель перерисовывается только при реальном изменении содержимого (раз в
+        // секунду — таймеры/кадр спиннера), а не каждые 250 мс поверх самой себя.
+        var render = sb.ToString();
+        if (_drawn == lines.Count && render == _lastTeamRender)
+            return;
+        Out(render);
+        _lastTeamRender = render;
         _drawn = lines.Count;
     }
+
+    private static string _lastTeamRender = string.Empty;
 
     private static void EraseTeam()
     {
@@ -620,6 +628,7 @@ public static partial class Ui
             return;
         Out("\r" + (_drawn > 1 ? $"\x1b[{_drawn - 1}A" : string.Empty) + "\x1b[J");
         _drawn = 0;
+        _lastTeamRender = string.Empty;
     }
 
     public static void HistoryLine(string role, string content)
@@ -1024,7 +1033,11 @@ public static partial class Ui
         _ = Task.Run(async () =>
         {
             var frames = SpinnerFrames;
-            var i = 0;
+            // NO_FLICKER: строка статуса перерисовывается ТОЛЬКО когда её содержимое изменилось.
+            // Раньше световая волна (Shimmer) меняла цвет каждого символа каждые 80 мс, и вся
+            // строка вместе со спиннером непрерывно мерцала. Теперь подпись статична, а кадр
+            // спиннера и счётчик секунд меняются раз в секунду — спокойный тик вместо мерцания.
+            var lastLine = string.Empty;
             while (!cts.IsCancellationRequested)
             {
                 // Пользователь прокрутил окно вверх — не перерисовываем: классическая консоль на любой
@@ -1044,29 +1057,41 @@ public static partial class Ui
                     // снова вызовет Busy, если он ещё идёт.
                     if (!CanRender)
                         break;
+                    var seconds = (int)watch.Elapsed.TotalSeconds;
+                    var frame = frames[seconds % frames.Length];
                     // Пока работает команда — вместо строки спиннера живая панель агентов.
                     if (Team is { Workers.Count: > 0 })
                     {
                         teamMode = true;
-                        DrawTeam(i++);
+                        DrawTeam(seconds);
                     }
                     else if (ToolSince is { } toolSince)
                     {
                         // Идёт инструмент: первые 10 с — только спиннер, дальше таймер рядом с командой.
                         var running = RunningFor(toolSince);
-                        Out($"\r\x1b[2K  {C(Dim, frames[i++ % frames.Length])} " + (running is null
-                            ? Shimmer("выполняется…", watch.Elapsed.TotalMilliseconds / 1200)
-                            : Shimmer("выполняется", watch.Elapsed.TotalMilliseconds / 1200) + C(Yellow, $" ⏱ {running}") + Muted(" · Ctrl+C — остановить")));
+                        var line = $"\r\x1b[2K  {C(Dim, frame)} " + (running is null
+                            ? Muted("выполняется…")
+                            : Muted("выполняется") + C(Yellow, $" ⏱ {running}") + Muted(" · Ctrl+C — остановить"));
+                        if (line != lastLine)
+                        {
+                            Out(line);
+                            lastLine = line;
+                        }
                         _spinnerDrawn = true;
                     }
                     else
                     {
-                        // OPENCODE_TUI: бреиль-спиннер и световая волна по подписи статуса.
-                        Out($"\r\x1b[2K{C(Dim, frames[i++ % frames.Length])} " + Shimmer($"{Label}… ({(int)watch.Elapsed.TotalSeconds} с · Ctrl+C — остановить)", watch.Elapsed.TotalMilliseconds / 1200));
+                        // OPENCODE_TUI: бреиль-спиннер и подпись статуса; NO_FLICKER — без световой волны.
+                        var line = $"\r\x1b[2K{C(Dim, frame)} " + Muted($"{Label}… ({seconds} с · Ctrl+C — остановить)");
+                        if (line != lastLine)
+                        {
+                            Out(line);
+                            lastLine = line;
+                        }
                         _spinnerDrawn = true;
                     }
                 }
-                await Task.Delay(teamMode ? 250 : 80);
+                await Task.Delay(teamMode ? 250 : 120);
             }
         });
     }
