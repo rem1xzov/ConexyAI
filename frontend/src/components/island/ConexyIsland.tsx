@@ -573,6 +573,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
       const payload = {
         t: 'geometry',
         dpr: window.devicePixelRatio || 1,
+        // Размер области страницы внутри окна: Chromium рисует свою полосу заголовка в клиентской
+        // области, и клиент по этим числам вычисляет, где именно на окне начинается страница.
+        iw: window.innerWidth,
+        ih: window.innerHeight,
         x: q(rect.left), y: q(rect.top), w: q(rect.width), h: q(rect.height), r: q(radius),
         drop,
       };

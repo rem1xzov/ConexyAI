@@ -447,8 +447,9 @@ internal static class IslandWindow
 
     /// <summary>
     /// Обрезает окно по форме островка (в физических пикселях окна). Страница присылает координаты
-    /// в CSS-пикселях и свой DPR; клиентская область может быть смещена внутри окна на несколько
-    /// пикселей (невидимые рамки Chromium), поэтому координаты сдвигаем на это смещение.
+    /// в CSS-пикселях, свой DPR и размер области страницы: Chromium рисует свою полосу заголовка
+    /// ВНУТРИ клиентской области, поэтому страница начинается не в её начале, а с отступом.
+    /// Без учёта этого отступа окно обрезалось на 30 px выше островка и от контента оставалась полоска.
     /// </summary>
     private static void ApplyGeometry(JsonElement payload)
     {
@@ -460,9 +461,17 @@ internal static class IslandWindow
             var dpr = payload.TryGetProperty("dpr", out var d) ? d.GetDouble() : 1;
             if (dpr <= 0)
                 dpr = 1;
-            var offset = ClientOrigin();
-            var x = offset.X + (int)Math.Round(GetDouble(payload, "x") * dpr);
-            var y = offset.Y + (int)Math.Round(GetDouble(payload, "y") * dpr);
+            var (originX, originY, clientWidth, clientHeight) = ClientMetrics();
+
+            // Где внутри окна начинается область страницы: по горизонтали Chromium центрирует её в
+            // клиентской области, по вертикали — своя полоса интерфейса сверху, страница занимает остаток.
+            var pageWidth = (int)Math.Round(GetDouble(payload, "iw") * dpr);
+            var pageHeight = (int)Math.Round(GetDouble(payload, "ih") * dpr);
+            var chromeLeft = pageWidth > 0 ? Math.Max(0, (clientWidth - pageWidth) / 2) : 0;
+            var chromeTop = pageHeight > 0 ? Math.Max(0, clientHeight - pageHeight) : 0;
+
+            var x = originX + chromeLeft + (int)Math.Round(GetDouble(payload, "x") * dpr);
+            var y = originY + chromeTop + (int)Math.Round(GetDouble(payload, "y") * dpr);
             var w = (int)Math.Round(GetDouble(payload, "w") * dpr);
             var h = (int)Math.Round(GetDouble(payload, "h") * dpr);
             var radius = (int)Math.Round(GetDouble(payload, "r") * dpr);
@@ -477,8 +486,8 @@ internal static class IslandWindow
             // Жидкая капля под пилюлей — тоже часть формы окна.
             if (payload.TryGetProperty("drop", out var drop) && drop.ValueKind == JsonValueKind.Object)
             {
-                var dx = offset.X + (int)Math.Round(GetDouble(drop, "x") * dpr);
-                var dy = offset.Y + (int)Math.Round(GetDouble(drop, "y") * dpr);
+                var dx = originX + chromeLeft + (int)Math.Round(GetDouble(drop, "x") * dpr);
+                var dy = originY + chromeTop + (int)Math.Round(GetDouble(drop, "y") * dpr);
                 var dw = (int)Math.Round(GetDouble(drop, "w") * dpr);
                 var dh = (int)Math.Round(GetDouble(drop, "h") * dpr);
                 var dr = (int)Math.Round(GetDouble(drop, "r") * dpr);
@@ -507,15 +516,19 @@ internal static class IslandWindow
     private static double GetDouble(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetDouble(out var number) ? number : 0;
 
-    /// <summary>Смещение клиентской области окна внутри самого окна (физические пиксели).</summary>
-    private static (int X, int Y) ClientOrigin()
+    /// <summary>
+    /// Где в окне начинается клиентская область и какого она размера (физические пиксели).
+    /// Вызывается на каждый кадр формы, поэтому без лишних запросов: только GetWindowRect +
+    /// GetClientRect + ClientToScreen.
+    /// </summary>
+    private static (int X, int Y, int Width, int Height) ClientMetrics()
     {
-        if (!GetWindowRect(_hwnd, out var windowRect) || !GetClientRect(_hwnd, out _))
-            return (0, 0);
+        if (!GetWindowRect(_hwnd, out var windowRect) || !GetClientRect(_hwnd, out var clientRect))
+            return (0, 0, 0, 0);
         var origin = new Point { X = 0, Y = 0 };
         if (!ClientToScreen(_hwnd, ref origin))
-            return (0, 0);
-        return (origin.X - windowRect.Left, origin.Y - windowRect.Top);
+            return (0, 0, clientRect.Right, clientRect.Bottom);
+        return (origin.X - windowRect.Left, origin.Y - windowRect.Top, clientRect.Right, clientRect.Bottom);
     }
 
     /// <summary>Перетаскивание за свёрнутую пилюлю: двигать окно начинает сама Windows.</summary>
