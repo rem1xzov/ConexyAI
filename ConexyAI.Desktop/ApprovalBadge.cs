@@ -1,19 +1,19 @@
 namespace ConexyAI.Desktop;
 
 /// <summary>
-/// APPROVAL_BADGE: пока агент ждёт подтверждения, на круге-компаньоне горит значок уведомления. Кружок
-/// живёт в отдельном процессе, поэтому счётчик передаётся файлом: клиент пишет, сколько подтверждений
-/// ждёт ответа, и удаляет файл, когда ответили все.
+/// APPROVAL_BADGE: пока агент ждёт подтверждения, на островке-компаньоне горит значок уведомления.
+/// Счётчик передаётся файлом: клиент пишет, сколько подтверждений ждёт ответа, и удаляет файл,
+/// когда ответили все.
 /// </summary>
 public static class ApprovalBadge
 {
     private static int _count;
     private static readonly object Sync = new();
 
-    public static string FilePath => Bubble.ApprovalFile;
+    public static string FilePath => Path.Combine(ProjectStore.ConfigDir, "approvals.pending");
 
     /// <summary>Подтверждение началось. Освободить результат — когда ответ получен или отменён.</summary>
-    /// <summary>FLOAT_BUBBLE: жёсткий сброс счётчика и файла — вызывается при включении/выключении кружка
+    /// <summary>ISLAND: жёсткий сброс счётчика и файла — вызывается при включении/выключении островка
     /// и при старте клиента, чтобы старые подтверждения из прошлой сессии не держали восклицательный знак.
     public static void Reset()
     {

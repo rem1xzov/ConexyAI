@@ -1106,10 +1106,10 @@ public static class VisualDesktop
 
     private static bool IsConsoleWindowTitle(string title) =>
         title.Length > 0
-        && (title.Equals(Bubble.WindowTitle, StringComparison.OrdinalIgnoreCase)
-            || title.StartsWith(Bubble.WindowTitle + " ", StringComparison.OrdinalIgnoreCase)
-            || title.StartsWith(Bubble.WindowTitle + " —", StringComparison.OrdinalIgnoreCase)
-            || title.Contains(" — " + Bubble.WindowTitle, StringComparison.OrdinalIgnoreCase));
+        && (title.Equals(ClientWindow.WindowTitle, StringComparison.OrdinalIgnoreCase)
+            || title.StartsWith(ClientWindow.WindowTitle + " ", StringComparison.OrdinalIgnoreCase)
+            || title.StartsWith(ClientWindow.WindowTitle + " —", StringComparison.OrdinalIgnoreCase)
+            || title.Contains(" — " + ClientWindow.WindowTitle, StringComparison.OrdinalIgnoreCase));
 
     private static IntPtr ConsoleWindow()
     {

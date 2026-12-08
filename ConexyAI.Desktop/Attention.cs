@@ -1,9 +1,9 @@
 namespace ConexyAI.Desktop;
 
 /// <summary>
-/// ATTENTION_BADGE: «агент закончил» для круга-компаньона. Клиент ставит флаг только когда его окно не активно
+/// ATTENTION_BADGE: «агент закончил» для островка-компаньона. Клиент ставит флаг только когда его окно не активно
 /// (человек в другом приложении или окно свёрнуто) и убирает, когда человек вернулся в Conexy или открыл его
-/// с круга. Пока окно на переднем плане, значок не показывается вообще.
+/// с островка. Пока окно на переднем плане, значок не показывается вообще.
 /// </summary>
 public static class Attention
 {
@@ -35,7 +35,7 @@ public static class Attention
     /// <summary>Ставит флаг, если окно клиента не на переднем плане (иначе человек и так всё видит).</summary>
     public static void SetIfUnfocused(string reason)
     {
-        if (!Bubble.IsClientWindowForeground())
+        if (!ClientWindow.IsClientWindowForeground())
             Set(reason);
     }
 
@@ -52,7 +52,7 @@ public static class Attention
                 {
                     try
                     {
-                        if (Bubble.IsClientWindowForeground())
+                        if (ClientWindow.IsClientWindowForeground())
                             Clear();
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

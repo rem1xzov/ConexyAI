@@ -46,7 +46,7 @@ public static class CursorFeed
     private static Dictionary<string, AgentCursorEntry> Entries => DesktopSessionScope.Current.CursorEntries;
     private static object Sync => DesktopSessionScope.Current.CursorSync;
 
-    /// <summary>File the overlay sidecar polls (same folder as the bubble IPC files).</summary>
+    /// <summary>File the overlay sidecar polls (same folder as the client IPC files).</summary>
     public static string FilePath => Path.Combine(ProjectStore.ConfigDir, "cursors.txt");
 
     public static TimeSpan DefaultTtl => TimeSpan.FromMilliseconds(DefaultTtlMs);

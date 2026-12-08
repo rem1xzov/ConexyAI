@@ -36,8 +36,8 @@ public sealed class ClientConfig
     /// </summary>
     public bool VisualDefault { get; set; }
 
-    /// <summary>FLOAT_BUBBLE: показывать ли круг-компаньон на рабочем столе (по умолчанию включён).</summary>
-    public bool BubbleEnabled { get; set; } = true;
+    /// <summary>ISLAND: показывать ли островок-компаньон (окно визуального десктопа) при старте демона.</summary>
+    public bool IslandEnabled { get; set; } = true;
 
     /// <summary>EFFORT: low | high — сколько «думает» модель на каждом шаге агента (medium = high).</summary>
     public string? ReasoningEffort { get; set; }
@@ -283,16 +283,15 @@ public sealed class ClientConfig
         config.Save();
     }
 
-    /// <summary>VISUAL_DESKTOP: открывать визуальный десктоп по умолчанию при обычном запуске.</summary>
-    /// <summary>FLOAT_BUBBLE: круг включён по умолчанию; явный off сохраняется между запусками.</summary>
-    public static bool LoadBubbleEnabled()
+    /// <summary>ISLAND: островок включён по умолчанию; явный off сохраняется между запусками.</summary>
+    public static bool LoadIslandEnabled()
     {
         try
         {
             if (!File.Exists(FilePath))
                 return true;
             // Старый config без поля: десериализатор оставляет true из инициализатора свойства.
-            return JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(FilePath))?.BubbleEnabled ?? true;
+            return JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(FilePath))?.IslandEnabled ?? true;
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -300,7 +299,7 @@ public sealed class ClientConfig
         }
     }
 
-    public static void SaveBubbleEnabled(bool enabled)
+    public static void SaveIslandEnabled(bool enabled)
     {
         ClientConfig config;
         try
@@ -313,7 +312,7 @@ public sealed class ClientConfig
         {
             config = new ClientConfig();
         }
-        config.BubbleEnabled = enabled;
+        config.IslandEnabled = enabled;
         config.Save();
     }
 

@@ -123,31 +123,13 @@ public static class Daemon
         device.Local = local;
         Log($"Локальные инструменты: {local.WantedToolCount} (Google: {(local.Google.Connected ? "подключён" : "нет")}, почта: {(local.Mail.Connected ? "подключена" : "нет")})");
         Log($"Демон запущен (v{Ui.Version}), сервер {server.BaseUrl}, проектов: {device.Projects.Projects.Count}. Журнал: {LogPath}");
-        // FLOAT_BUBBLE: чёрный круг с логотипом поверх всех окон — открыть Conexy и бросить файлы.
-        if (ClientConfig.LoadBubbleEnabled())
-            Bubble.Show();
+        // ISLAND: вместо круглого пузырька — островок в окне визуального десктопа: демон открывает
+        // его при старте (если не выключен /island off), и компаньон живёт там, поверх чатов.
+        if (ClientConfig.LoadIslandEnabled() && VisualDesktop.IsSupported)
+            _ = VisualDesktop.OpenAsync(server, cts.Token);
         // CURSOR_REMOVED: кастомные курсоры агентов отключены; Start лишь возвращает системный курсор,
         // если прошлая версия клиента оставила его скрытым.
         CursorOverlay.Start();
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => Bubble.Hide();
-        // BUBBLE_KEEPALIVE: круг закрывается вместе с окном клиента — у демона он должен вернуться сам,
-        // а не через минуту при следующей регистрации.
-        _ = Task.Run(async () =>
-        {
-            while (!cts.IsCancellationRequested)
-            {
-                if (ClientConfig.LoadBubbleEnabled())
-                    Bubble.Show();
-                try { await Task.Delay(TimeSpan.FromSeconds(10), cts.Token); }
-                catch (OperationCanceledException) { break; }
-            }
-        });
-        // TRAY_QUIT: «Закрыть Conexy» в трее останавливает и демон, иначе он снова вернёт круг.
-        Bubble.ListenForQuit(() =>
-        {
-            try { cts.Cancel(); }
-            catch (ObjectDisposedException) { }
-        });
         // UPDATE_TAKES_EFFECT: демон держит старый exe в памяти — после обновления новый клиент просит его перезапустить.
         WriteVersionMarker();
         if (device.Projects.Projects.Count == 0)
