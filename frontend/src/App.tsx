@@ -85,7 +85,9 @@ import { UsageIndicator } from './components/UsageIndicator';
 import { UpgradeModal } from './components/UpgradeModal';
 // LIMIT_LOCK: экран и плашка «лимит закончился» для всех пулов (Flash, Pro, Coder, Cowork).
 import { LimitLockHero, LimitNotice } from './components/LimitLock';
-import { isLimitPoolExhausted, limitPoolForModel, type LimitPoolKey } from './utils/limitPools';
+import { isInfiniteLimit, isLimitPoolExhausted, limitPoolForModel, type LimitPoolKey } from './utils/limitPools';
+import { assistantPhase } from './utils/assistantPhase';
+import { ConexyIsland, type IslandPhase } from './components/island/ConexyIsland';
 // ADMIN_PANEL: добавлено 2026-09-19
 import { AdminPanel } from './components/AdminPanel';
 // ADMIN_ERROR_BOUNDARY: добавлено 2026-09-23
@@ -3473,6 +3475,90 @@ export default function App() {
     else if (outcome.reason === 'loading') live.showToast(live.t('sync.loadingChat'));
   }, []);
 
+  // ISLAND: добавлено 2026-12-08 — динамический островок поверх приложения. Его чаты — ОБЫЧНЫЕ
+  // сессии основного приложения: сохраняются в сайдбаре и открываются там же; история видна и
+  // в самом островке. AI-операции острова идут только через Coder/Cowork и списывают квоту
+  // аккаунта из того же пула, что и обычный вайб-кодинг.
+  const [islandOn, setIslandOn] = useState<boolean>(() => {
+    try { return localStorage.getItem('conexy-island-on') !== '0'; } catch { return true; }
+  });
+  const [islandChatId, setIslandChatId] = useState<string | null>(null);
+  const [islandKind, setIslandKind] = useState<'coder' | 'cowork'>(() => {
+    try { return localStorage.getItem('conexy-island-model') === 'cowork' ? 'cowork' : 'coder'; } catch { return 'coder'; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('conexy-island-on', islandOn ? '1' : '0'); } catch { /* ignore */ }
+  }, [islandOn]);
+  useEffect(() => {
+    try { localStorage.setItem('conexy-island-model', islandKind); } catch { /* ignore */ }
+  }, [islandKind]);
+  const islandModelId: ConexyModel = islandKind === 'cowork' ? 'conexy-cowork' : 'conexy-coder';
+  const islandSession = sessions.find((s) => s.id === islandChatId) ?? null;
+  const islandLast = islandSession?.messages[islandSession.messages.length - 1] ?? null;
+  const islandPhase: IslandPhase =
+    !islandLast || islandLast.role !== 'assistant' || islandLast.status !== 'streaming'
+      ? 'idle'
+      : assistantPhase(islandLast) === 'thinking'
+        ? 'thinking'
+        : assistantPhase(islandLast) === 'tool_calling'
+          ? 'working'
+          : 'answering';
+  const islandPool = limitPoolForModel(usage, islandModelId);
+  const islandQuota = islandPool && islandPool.limit > 0 && !isInfiniteLimit(islandPool.limit)
+    ? { used: islandPool.used, limit: islandPool.limit }
+    : undefined;
+  const islandMessages = useMemo(
+    () => (islandSession?.messages ?? []).map((m) => ({
+      id: m.id,
+      role: m.role === 'user' ? ('user' as const) : ('agent' as const),
+      text: m.content ?? '',
+      thinking: m.thinking,
+      streaming: m.status === 'streaming',
+      createdAt: m.createdAt,
+    })),
+    [islandSession],
+  );
+  const islandChats = useMemo(
+    () => sessions
+      .filter((s) => s.messages.length > 0)
+      .slice(0, 30)
+      .map((s) => {
+        const last = s.messages[s.messages.length - 1];
+        return {
+          id: s.id,
+          title: s.title,
+          at: last?.createdAt ?? s.createdAt,
+          preview: (last?.content ?? '').slice(0, 40),
+          active: s.id === islandChatId,
+        };
+      }),
+    [sessions, islandChatId],
+  );
+
+  function islandSend(text: string) {
+    if (!token || !text.trim()) return;
+    const existing = islandChatId ? sessionsRef.current.find((s) => s.id === islandChatId) : null;
+    if (existing && (registry.bySession(existing.id) || isSessionStreaming(existing))) {
+      showToast(t('sync.turnInFlight'));
+      return;
+    }
+    const targetId = existing?.id ?? uid();
+    if (!existing) {
+      const session: ChatSession = {
+        id: targetId,
+        title: text.slice(0, 48) || 'Чат островка',
+        status: 'Idle',
+        model: islandModelId,
+        kind: 'projects',
+        messages: [],
+        createdAt: Date.now(),
+      };
+      setSessions((prev) => [session, ...prev]);
+      setIslandChatId(targetId);
+    }
+    void startCompletion(targetId, text, [], true).then(notifyOutcome);
+  }
+
   async function handleSend(prompt: string, attachments: TaskAttachment[]): Promise<SendOutcome> {
     // ATTACHMENT_ONLY_SEND: пустой текст допустим, если есть вложение — отправить можно только фото.
     if ((!prompt.trim() && attachments.length === 0) || !token) return { ok: false };
@@ -4725,6 +4811,34 @@ export default function App() {
           }
           onConfirm={() => resolveDeviceOffline('queue')}
           onCancel={() => resolveDeviceOffline(null)}
+        />
+      )}
+
+      {/* ISLAND: островок висит поверх всего приложения; его чаты живут в общем списке сессий. */}
+      {token && (
+        <ConexyIsland
+          daemon={islandOn}
+          phase={islandPhase}
+          label={islandLast?.currentAction?.label}
+          actionLabel={islandLast?.currentAction?.label ?? null}
+          model={islandModelId}
+          turnStartedAt={islandPhase !== 'idle' ? islandLast?.createdAt : undefined}
+          messages={islandMessages}
+          chats={islandChats}
+          onOpenChatInIsland={(id) => setIslandChatId(id)}
+          onOpenChatInApp={openSession}
+          onSend={(text) => islandSend(text)}
+          onNewChat={() => setIslandChatId(null)}
+          onStop={() => {
+            const ctx = islandChatId ? registry.bySession(islandChatId) : undefined;
+            if (ctx?.taskId) void signalrService.stopGeneration(ctx.taskId);
+          }}
+          onQuit={() => setIslandOn(false)}
+          onDaemonChange={setIslandOn}
+          islandModel={islandKind}
+          onIslandModelChange={setIslandKind}
+          quota={islandQuota}
+          onQuotaUse={() => void refreshUsage()}
         />
       )}
       </div>
