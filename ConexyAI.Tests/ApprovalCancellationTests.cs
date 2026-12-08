@@ -31,8 +31,8 @@ internal static class ApprovalCancellationTests
             "approvals: delete-chat and stop-generation call the cancellation API",
             WiringGuardAsync);
         TestRegistry.Add(
-            "approvals: bubble click acknowledges both badge files and a new approval rewrites the counter",
-            BubbleClickAcknowledgesBadgesAsync);
+            "approvals: badge counter is cleared by acknowledgement and rewritten by the next approval",
+            BadgeCounterClearsOnAcknowledgementAsync);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -148,33 +148,14 @@ internal static class ApprovalCancellationTests
     }
 
     /// <summary>
-    /// Клик по кругу — это подтверждение «увидел». Скрипт круга в отдельном процессе, поэтому проверяем
-    /// маркеры скрипта (оба файла снимаются именно в Open-Conexy, а не при перетаскивании/закрытии) и
-    /// поведение счётчика: после ручного удаления файла новое подтверждение снова его создаёт.
+    /// APPROVAL_BADGE: файл-счётчик подтверждений для значка на компаньоне. Круглый пузырёк заменён
+    /// окном островка (Bubble.cs удалён), поэтому скриптовой части проверки больше нет — остаётся
+    /// поведение самого счётчика: после «увидел» (файл удалён) новое подтверждение снова его создаёт.
     /// </summary>
-    private static Task BubbleClickAcknowledgesBadgesAsync()
+    private static Task BadgeCounterClearsOnAcknowledgementAsync()
     {
-        var bubble = File.ReadAllText(Path.Combine(RepoRoot(), "ConexyAI.Desktop", "Bubble.cs"));
-        var clearBadges = Slice(bubble, "function Clear-Badges", "function Open-Conexy");
-        Assert(clearBadges.Contains("Remove-Item -LiteralPath $ApprovalFile", StringComparison.Ordinal),
-            "the click acknowledgement removes the approval counter file");
-        Assert(clearBadges.Contains("Remove-Item -LiteralPath $AttentionFile", StringComparison.Ordinal),
-            "the click acknowledgement also removes the attention file");
-        var open = Slice(bubble, "function Open-Conexy", "function Close-Conexy");
-        Assert(Count(open, "Clear-Badges") >= 3,
-            "the acknowledgement runs when the client window is found, signalled or started");
-        var close = Slice(bubble, "function Close-Conexy", "$form.Add_MouseDown");
-        Assert(!close.Contains("$ApprovalFile", StringComparison.Ordinal)
-               && !close.Contains("$AttentionFile", StringComparison.Ordinal),
-            "closing the client must not clear the badges (only opening/focusing does)");
-        var mouseUp = Slice(bubble, "$form.Add_MouseUp", "# Файлы, брошенные на круг");
-        Assert(mouseUp.Contains("Open-Conexy", StringComparison.Ordinal), "the click goes through the open/focus action");
-        Assert(!mouseUp.Contains("Clear-Badges", StringComparison.Ordinal)
-               && !mouseUp.Contains("Remove-Item", StringComparison.Ordinal),
-            "dragging the bubble must not clear the badges");
-
-        // Счётчик, который читает круг: ручное удаление файла (то же, что делает скрипт) скрывает значок,
-        // а следующее подтверждение снова пишет файл — то есть «до нового подтверждения», как и ожидается.
+        // Счётчик, который читает компаньон: ручное удаление файла (то же, что делает клиент, когда
+        // человек вернулся к интерфейсу) скрывает значок, а следующее подтверждение снова пишет файл.
         var previousHome = Environment.GetEnvironmentVariable("CONEXY_HOME");
         var home = Path.Combine(Path.GetTempPath(), "conexy-approval-badge-" + Guid.NewGuid().ToString("N"));
         IDisposable? first = null;

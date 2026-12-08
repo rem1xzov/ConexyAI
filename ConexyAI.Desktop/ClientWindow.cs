@@ -44,6 +44,9 @@ public static class ClientWindow
             if (title.Equals(WindowTitle, StringComparison.OrdinalIgnoreCase)
                 || title.StartsWith(WindowTitle + " ", StringComparison.OrdinalIgnoreCase)
                 || title.StartsWith(WindowTitle + " —", StringComparison.OrdinalIgnoreCase)
+                // ISLAND_WINDOW: окно островка — тоже интерфейс клиента: когда оно на переднем плане,
+                // «агент закончил» считается увиденным и значок внимания гаснет.
+                || title.Equals(IslandWindow.WindowTitle, StringComparison.OrdinalIgnoreCase)
                 || title.Contains(" — " + WindowTitle))
             {
                 found = hwnd;
