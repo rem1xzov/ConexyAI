@@ -720,7 +720,33 @@ static async Task<int> ChatAsync(string[] args)
     // ISLAND_WINDOW: островок-компаньон — отдельное окно поверх всех приложений по центру сверху
     // (как раньше круглый пузырёк). Живёт, пока открыт клиент; /island off его выключает.
     IslandWindow.Start(server, CancellationToken.None);
-    AppDomain.CurrentDomain.ProcessExit += (_, _) => IslandWindow.Stop();
+    // TRAY_ICON: значок в трее — открыть Conexy, включить/выключить островок, «Закрыть Conexy».
+    TrayIcon.Start(
+        open: () =>
+        {
+            var own = ClientWindow.FindOwnWindow();
+            if (own != IntPtr.Zero)
+                ClientWindow.Raise(own);
+            else
+                _ = VisualDesktop.OpenAsync(server);
+        },
+        toggleIsland: () =>
+        {
+            var enabled = !ClientConfig.LoadIslandEnabled();
+            ClientConfig.SaveIslandEnabled(enabled);
+            if (enabled)
+                IslandWindow.Start(server, CancellationToken.None);
+            else
+                IslandWindow.Stop();
+            TrayIcon.Refresh();
+        },
+        islandEnabled: ClientConfig.LoadIslandEnabled,
+        quit: () => Environment.Exit(0));
+    AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+    {
+        TrayIcon.Stop();
+        IslandWindow.Stop();
+    };
     var openVisual = args.Contains("--visual")
                      || (!args.Contains("--console") && ClientConfig.LoadVisualDefault());
     if (openVisual)
@@ -1417,6 +1443,7 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                         ApprovalBadge.Reset();
                         Attention.Clear();
                         IslandWindow.Start(server, CancellationToken.None);
+                        TrayIcon.Refresh();
                         Ui.Info("Островок включён: он висит поверх всех приложений по центру сверху и при следующих запусках демона тоже.");
                     }
                     else if (mode is "off" or "выкл" or "выключить" or "hide" or "убрать")
@@ -1425,6 +1452,7 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                         ApprovalBadge.Reset();
                         Attention.Clear();
                         IslandWindow.Stop();
+                        TrayIcon.Refresh();
                         Ui.Info("Островок выключен и закрыт. Вернуть: /island on.");
                     }
                     else if (mode is "status" or "статус" or "")

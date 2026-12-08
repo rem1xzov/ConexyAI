@@ -36,7 +36,6 @@ internal static class IslandWindow
 
     private const string MutexName = @"Local\ConexyAI-Island";
     private const string ProfileFolderName = "island-window";
-    private const string BrowserStateFile = "island-window.browser";
 
     private const int GwlStyle = -16;
     private const int GwlExStyle = -20;
@@ -176,6 +175,7 @@ internal static class IslandWindow
             _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var token = _cts.Token;
             _task = Task.Run(() => RunAsync(server, token), CancellationToken.None);
+            Log("островок: цикл окна запущен");
         }
     }
 
@@ -196,6 +196,19 @@ internal static class IslandWindow
         catch (ObjectDisposedException) { }
 
         KillBrowser();
+        // ADOPT: если окно принадлежит уже запущенному браузеру (мы к нему только подключились),
+        // KillBrowser его не закроет — закрываем окно и, если процесс не ушёл, гасим его дерево.
+        var hwnd = _hwnd;
+        if (hwnd != IntPtr.Zero && IsWindow(hwnd))
+        {
+            GetWindowThreadProcessId(hwnd, out var pid);
+            PostMessage(hwnd, WmClose, IntPtr.Zero, IntPtr.Zero);
+            for (var attempt = 0; attempt < 20 && IsWindow(hwnd); attempt++)
+                Thread.Sleep(100);
+            if (IsWindow(hwnd) && pid != 0)
+                KillProcessTree((int)pid);
+        }
+
         ClearWindow();
         try { cts?.Dispose(); } catch (ObjectDisposedException) { }
         ReleaseMutex();
@@ -205,13 +218,19 @@ internal static class IslandWindow
 
     private static async Task RunAsync(ServerClient? server, CancellationToken ct)
     {
+        Log("островок: старт цикла");
+        // ISLAND_NO_STORM: неудачный запуск (браузер не дал окно/страницу) не должен превращаться в
+        // шторм из окон и вкладок /island: повторяем всё реже (3 → 10 → 30 → 60 с), а после
+        // успешного окна снова возвращаемся к 3 с — так закрытое пользователем окно вернётся быстро.
+        var retryDelay = TimeSpan.FromSeconds(3);
         try
         {
             while (!ct.IsCancellationRequested)
             {
+                var connected = false;
                 try
                 {
-                    await RunOnceAsync(server, ct);
+                    connected = await RunOnceAsync(server, ct);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -227,10 +246,12 @@ internal static class IslandWindow
                 if (!ClientConfig.LoadIslandEnabled())
                     break;
 
-                // Окно закрыли крестиком/Alt+F4 или упал браузер — возвращаем его, как пузырёк.
+                retryDelay = connected
+                    ? TimeSpan.FromSeconds(3)
+                    : TimeSpan.FromSeconds(Math.Min(60, retryDelay.TotalSeconds * 2));
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(3), ct);
+                    await Task.Delay(retryDelay, ct);
                 }
                 catch (OperationCanceledException)
                 {
@@ -246,27 +267,34 @@ internal static class IslandWindow
         }
     }
 
-    /// <summary>Один цикл: запуск браузера, подъём окна, подключение к странице и чтение команд.</summary>
-    private static async Task RunOnceAsync(ServerClient? server, CancellationToken ct)
+    /// <summary>
+    /// Один цикл: либо подключаемся к уже открытому окну островка (после перезапуска демона или
+    /// предыдущей неудачной попытки), либо запускаем браузер ровно один раз. Возвращает true,
+    /// если окно реально жило и страница была подключена (тогда следующая попытка — быстрая).
+    /// </summary>
+    private static async Task<bool> RunOnceAsync(ServerClient? server, CancellationToken ct)
     {
+        // ADOPT: Chromium с нашим профилем уже запущен (например, демон перезапустили, а окно
+        // осталось). Подключаемся к нему, а не плодим новые окна/вкладки /island.
+        if (await TryAdoptAsync(ct))
+            return true;
+
         var browser = VisualDesktop.FindBrowser();
         if (browser is null)
         {
             Log("Microsoft Edge / Google Chrome не найдены — окно островка не открыть");
-            await Task.Delay(TimeSpan.FromMinutes(1), ct);
-            return;
+            return false;
         }
 
         // ORPHAN: окно, оставшееся от прошлого запуска демона, закрываем — новый демон поднимет своё.
         CloseOrphanWindow();
+        // Не удаляем DevToolsActivePort у живого экземпляра: по нему и происходит ADOPT. Удаляем
+        // только явно протухший файл (порт не отвечает) — иначе новый запуск уходил «в руку»
+        // старому браузеру, а мы теряли порт и бесконечно перезапускались.
+        DropStaleDevToolsPort();
 
         var profile = ProfileDir;
         Directory.CreateDirectory(profile);
-        foreach (var stale in new[] { "DevToolsActivePort", BrowserStateFile })
-        {
-            try { File.Delete(Path.Combine(profile, stale)); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* занят — не мешает */ }
-        }
 
         var handoff = server is null ? null : await server.CreateVisualHandoffAsync(ct);
         var url = BuildUrl(server?.BaseUrl, handoff);
@@ -308,7 +336,7 @@ internal static class IslandWindow
             if (launched is null)
             {
                 Log("браузер не запустился");
-                return;
+                return false;
             }
             process = launched;
             lock (Sync)
@@ -320,85 +348,214 @@ internal static class IslandWindow
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             Log("не удалось запустить браузер: " + ex.GetType().Name);
-            return;
+            return false;
         }
 
-        // Пока страница не пришлёт форму, окно не должно мигать прямоугольником.
-        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var runToken = runCts.Token;
         try
         {
-            var port = await WaitForDevToolsPortAsync(process, runToken);
-            if (port <= 0)
+            // Chromium мог передать запуск уже работающему экземпляру нашего профиля — тогда наш
+            // процесс сразу завершается, а окно принадлежит другому pid. Не плодим второй запуск:
+            // даём окну появиться и подключаемся к нему.
+            if (process.HasExited)
             {
-                Log("страница не подняла devtools-порт");
-                return;
+                await Task.Delay(TimeSpan.FromSeconds(2), ct);
+                if (await TryAdoptAsync(ct))
+                    return true;
+                Log("браузер передал запуск другому экземпляру, окно островка не найдено");
+                return false;
             }
 
-            var wsUrl = await FindPageAsync(port, process, runToken);
+            var port = await WaitForDevToolsPortAsync(process, ct);
+            if (port <= 0)
+            {
+                Log(process.HasExited ? "браузер завершился, не подняв devtools-порт" : "страница не подняла devtools-порт");
+                return false;
+            }
+
+            var wsUrl = await FindPageAsync(port, process, ct);
             if (wsUrl is null)
             {
                 Log("не нашёл страницу островка");
-                return;
+                return false;
             }
 
-            var hwnd = await WaitForWindowAsync(process.Id, runToken);
+            var hwnd = await WaitForWindowAsync(process.Id, ct);
             if (hwnd == IntPtr.Zero)
             {
                 Log("окно браузера не появилось");
-                return;
+                return false;
             }
 
-            _hwnd = hwnd;
-            ConfigureWindow(hwnd, screenWidth, windowHeight);
-            RestoreForeground(previousForeground);
-            Log("окно готово hwnd=" + hwnd);
-
-            await using var cdp = await CdpClient.ConnectAsync(wsUrl, runToken);
-            if (cdp is null)
-            {
-                Log("не удалось подключиться к странице островка");
-                return;
-            }
-
-            await cdp.SendAsync("{\"id\":1,\"method\":\"Runtime.enable\"}", runToken);
-            Log("страница островка подключена");
-
-            using var watchCts = CancellationTokenSource.CreateLinkedTokenSource(runToken);
-            var watcher = WatchWindowAsync(watchCts.Token);
-            try
-            {
-                while (!runToken.IsCancellationRequested)
-                {
-                    var message = await cdp.ReceiveAsync(runToken);
-                    if (message is null)
-                    {
-                        Log("страница островка закрылась");
-                        break;
-                    }
-
-                    HandleMessage(message, runCts);
-                }
-            }
-            finally
-            {
-                watchCts.Cancel();
-                try { await watcher; }
-                catch (OperationCanceledException) { }
-            }
+            return await ControlWindowAsync(hwnd, wsUrl, screenWidth, windowHeight, previousForeground, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Демон выключают — штатный выход.
-        }
-        catch (OperationCanceledException)
-        {
-            // Окно выключили из самого островка (или CDP отвалился) — выходим.
+            return false;
         }
         finally
         {
             KillBrowser();
             ClearWindow();
+        }
+    }
+
+    /// <summary>
+    /// ADOPT: если Chromium с нашим профилем уже открыт, подключаемся к его странице по
+    /// DevTools-порту и берём окно под управление. Так перезапуск демона/неудачная попытка не
+    /// открывают новое окно (и не сыплют вкладками /island).
+    /// </summary>
+    private static async Task<bool> TryAdoptAsync(CancellationToken ct)
+    {
+        var portFile = Path.Combine(ProfileDir, "DevToolsActivePort");
+        if (!File.Exists(portFile))
+            return false;
+
+        var port = await ReadDevToolsPortAsync(portFile, ct);
+        if (port <= 0)
+        {
+            DropStaleDevToolsPort();
+            return false;
+        }
+
+        // Порт из файла мог остаться от убитого браузера: если его никто не слушает — сразу мимо,
+        // иначе HttpClient с системным прокси может висеть на 127.0.0.1 (см. CreateLocalHttpClient).
+        if (!IsPortAlive(port))
+        {
+            DropStaleDevToolsPort();
+            return false;
+        }
+
+        var wsUrl = await FindPageAsync(port, process: null, ct, attempts: 5);
+        if (wsUrl is null)
+        {
+            Log("живой devtools-порт есть, но страница островка не найдена — считаю порт протухшим");
+            DropStaleDevToolsPort();
+            return false;
+        }
+
+        var hwnd = FindWindowByTitle(WindowTitle);
+        if (hwnd == IntPtr.Zero)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            hwnd = FindWindowByTitle(WindowTitle);
+        }
+        if (hwnd == IntPtr.Zero)
+        {
+            Log("devtools-порт живой, но окно островка не найдено");
+            return false;
+        }
+
+        Log("подключаюсь к уже открытому окну островка hwnd=" + hwnd);
+        return await ControlWindowAsync(hwnd, wsUrl, GetSystemMetrics(0), Math.Min(GetSystemMetrics(1), 900),
+            GetForegroundWindow(), ct, alreadyLaunched: true);
+    }
+
+    /// <summary>
+    /// Поднимает окно и читает команды страницы. true — страница была подключена и жесты работали
+    /// (окно закрыли/выключили штатно), false — CDP не поднялся.
+    /// </summary>
+    private static async Task<bool> ControlWindowAsync(IntPtr hwnd, string wsUrl, int screenWidth, int windowHeight,
+        IntPtr previousForeground, CancellationToken ct, bool alreadyLaunched = false)
+    {
+        _hwnd = hwnd;
+        ConfigureWindow(hwnd, screenWidth, windowHeight);
+        if (!alreadyLaunched)
+            RestoreForeground(previousForeground);
+        Log("окно готово hwnd=" + hwnd);
+
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var runToken = runCts.Token;
+
+        await using var cdp = await CdpClient.ConnectAsync(wsUrl, runToken);
+        if (cdp is null)
+        {
+            Log("не удалось подключиться к странице островка");
+            return false;
+        }
+
+        await cdp.SendAsync("{\"id\":1,\"method\":\"Runtime.enable\"}", runToken);
+        Log("страница островка подключена");
+
+        using var watchCts = CancellationTokenSource.CreateLinkedTokenSource(runToken);
+        var watcher = WatchWindowAsync(watchCts.Token);
+        try
+        {
+            while (!runToken.IsCancellationRequested)
+            {
+                var message = await cdp.ReceiveAsync(runToken);
+                if (message is null)
+                {
+                    Log("страница островка закрылась");
+                    break;
+                }
+
+                HandleMessage(message, runCts);
+            }
+        }
+        finally
+        {
+            watchCts.Cancel();
+            try { await watcher; }
+            catch (OperationCanceledException) { }
+        }
+
+        return true;
+    }
+
+    /// <summary>Читает порт из DevToolsActivePort (Chromium пишет его, когда поднял devtools-сервер).</summary>
+    private static async Task<int> ReadDevToolsPortAsync(string portFile, CancellationToken ct)
+    {
+        try
+        {
+            var lines = await File.ReadAllLinesAsync(portFile, ct);
+            return lines.Length > 0
+                   && int.TryParse(lines[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var port)
+                   && port > 0
+                ? port
+                : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+        {
+            return 0;
+        }
+    }
+
+    /// <summary>Удаляет DevToolsActivePort, только если записанный в нём порт уже никто не слушает.</summary>
+    private static void DropStaleDevToolsPort()
+    {
+        var portFile = Path.Combine(ProfileDir, "DevToolsActivePort");
+        if (!File.Exists(portFile))
+            return;
+        try
+        {
+            var lines = File.ReadAllLines(portFile);
+            if (lines.Length > 0
+                && int.TryParse(lines[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var port)
+                && port > 0
+                && IsPortAlive(port))
+                return; // экземпляр жив — файл нужен для ADOPT
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+        {
+            // не смогли прочитать — считаем протухшим
+        }
+
+        try { File.Delete(portFile); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* занят — не мешает */ }
+    }
+
+    private static bool IsPortAlive(int port)
+    {
+        try
+        {
+            using var client = new System.Net.Sockets.TcpClient();
+            var task = client.ConnectAsync("127.0.0.1", port);
+            return task.Wait(TimeSpan.FromMilliseconds(400)) && client.Connected;
+        }
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or AggregateException or ObjectDisposedException)
+        {
+            return false;
         }
     }
 
@@ -663,13 +820,23 @@ internal static class IslandWindow
         return 0;
     }
 
-    private static async Task<string?> FindPageAsync(int port, Process process, CancellationToken ct)
+    /// <summary>
+    /// CDP-запросы идут только на 127.0.0.1 и не должны использовать системный/корпоративный прокси:
+    /// иначе HttpClient пытается отправить localhost через прокси и висит до таймаута.
+    /// </summary>
+    private static HttpClient CreateLocalHttpClient() =>
+        new(new System.Net.Http.SocketsHttpHandler { UseProxy = false })
+        {
+            Timeout = TimeSpan.FromSeconds(3),
+        };
+
+    private static async Task<string?> FindPageAsync(int port, Process? process, CancellationToken ct, int attempts = 100)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-        for (var attempt = 0; attempt < 100; attempt++)
+        using var http = CreateLocalHttpClient();
+        for (var attempt = 0; attempt < attempts; attempt++)
         {
             ct.ThrowIfCancellationRequested();
-            if (process.HasExited)
+            if (process is { HasExited: true })
                 return null;
             try
             {

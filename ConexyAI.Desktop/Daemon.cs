@@ -113,6 +113,7 @@ public static class Daemon
             try { cts.Cancel(); }
             catch (ObjectDisposedException) { }
             // ISLAND_WINDOW: окно-компаньон не должно остаться сиротой после выхода демона.
+            TrayIcon.Stop();
             IslandWindow.Stop();
         };
 
@@ -134,6 +135,18 @@ public static class Daemon
             try { cts.Cancel(); }
             catch (ObjectDisposedException) { }
         });
+        // TRAY_ICON: значок в трее (как у круглого пузырька): открыть Conexy, включить/выключить
+        // островок, «Закрыть Conexy» — останавливает демон вместе с островком.
+        TrayIcon.Start(
+            open: () => OpenClientWindow(server),
+            toggleIsland: () => ToggleIsland(server, cts),
+            islandEnabled: ClientConfig.LoadIslandEnabled,
+            quit: () =>
+            {
+                try { cts.Cancel(); }
+                catch (ObjectDisposedException) { }
+            },
+            log: Log);
         // CURSOR_REMOVED: кастомные курсоры агентов отключены; Start лишь возвращает системный курсор,
         // если прошлая версия клиента оставила его скрытым.
         CursorOverlay.Start();
@@ -183,6 +196,7 @@ public static class Daemon
         }
 
         stopWait?.Unregister(null);
+        TrayIcon.Stop();
         IslandWindow.Stop();
         Log("Демон остановлен.");
         return 0;
@@ -190,6 +204,40 @@ public static class Daemon
 
     /// <summary>UPDATE_TAKES_EFFECT: версия запущенного демона — по ней клиент понимает, что демон устарел.</summary>
     public static string VersionMarkerPath => Path.Combine(ProjectStore.ConfigDir, "daemon.version");
+
+    /// <summary>TRAY_ICON: «Открыть Conexy» — поднять консоль клиента, если она есть, иначе визуальный десктоп.</summary>
+    private static void OpenClientWindow(ServerClient server)
+    {
+        var console = ClientWindow.FindOwnWindow();
+        if (console != IntPtr.Zero)
+        {
+            ClientWindow.Raise(console);
+            return;
+        }
+
+        _ = VisualDesktop.OpenAsync(server);
+    }
+
+    /// <summary>TRAY_ICON: включить/выключить островок из меню значка, не останавливая демон.</summary>
+    private static void ToggleIsland(ServerClient server, CancellationTokenSource cts)
+    {
+        var enabled = !ClientConfig.LoadIslandEnabled();
+        ClientConfig.SaveIslandEnabled(enabled);
+        if (enabled)
+        {
+            IslandWindow.Start(server, cts.Token, quit: () =>
+            {
+                try { cts.Cancel(); }
+                catch (ObjectDisposedException) { }
+            });
+        }
+        else
+        {
+            IslandWindow.Stop();
+        }
+
+        TrayIcon.Refresh();
+    }
 
     private static void WriteVersionMarker()
     {
