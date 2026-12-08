@@ -172,7 +172,9 @@ const GUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 const MIN_TOKEN_CHARS_PER_FRAME = 2;
 const MAX_TOKEN_CHARS_PER_FRAME = 4;
 const TOKEN_BACKLOG_ACCELERATE = 40;
-const FAST_TOKEN_CHARS_PER_FRAME = 16;
+// STREAM_FLICKER_FIX: потолок ускорения поднят — Flash/Pro выдают тысячи символов в секунду, и
+// прежние 16 символов/кадр (~960/с) копили отставание, которое в конце выливалось скачком.
+const FAST_TOKEN_CHARS_PER_FRAME = 48;
 
 // CHAT_LIST_COMPLETE: добавлено 2026-09-24 (H8, C-3) — сколько последних чатов просить у сервера.
 // Полный набор id приходит отдельно (allChatIds), поэтому лимит больше не определяет, что удалять.
@@ -1247,34 +1249,71 @@ export default function App() {
     const key = `${ctx.sessionId}:${ctx.messageId}`;
     const entry = tokenQueueRef.current.get(key);
     if (entry) entry.text += delta;
-    else tokenQueueRef.current.set(key, { ctx, text: delta });
+    else tokenQueueRef.current.set(key, { ctx, text: delta, thinking: '' });
+    scheduleTokenFrame();
+  }
+
+  // STREAM_FLICKER_FIX: reasoning-токены тоже идут через покадровую очередь. Раньше каждый чанк
+  // сразу писался в state — текст размышления рос сетевыми рывками, а на мобильном каждая пачка
+  // токенов вызывала отдельный ре-рендер ленты.
+  function enqueueThinkingToken(ctx: TurnContext, delta: string) {
+    const key = `${ctx.sessionId}:${ctx.messageId}`;
+    const entry = tokenQueueRef.current.get(key);
+    if (entry) entry.thinking += delta;
+    else tokenQueueRef.current.set(key, { ctx, text: '', thinking: delta });
+    scheduleTokenFrame();
+  }
+
+  function scheduleTokenFrame() {
     if (tokenFrameRef.current === null) {
       tokenFrameRef.current = window.requestAnimationFrame(releaseContentTokens);
     }
   }
 
+  /** How many buffered characters one frame releases: calm pace, faster when a backlog builds up. */
+  function tokenSliceSize(backlog: number): number {
+    return backlog > TOKEN_BACKLOG_ACCELERATE
+      ? Math.min(FAST_TOKEN_CHARS_PER_FRAME, Math.ceil(backlog / 4))
+      : Math.min(MAX_TOKEN_CHARS_PER_FRAME, Math.max(MIN_TOKEN_CHARS_PER_FRAME, Math.ceil(backlog / 8)));
+  }
+
   /**
    * SMOOTH_STREAM: one frame's worth of text, for every turn still buffering. A small backlog is
    * released a couple of characters at a time (smooth); a large one is flushed faster so the answer
-   * never lags behind the network by more than a few frames. Everything non-content (thinking,
-   * steps, statuses) still goes straight through — only the answer text is smoothed.
+   * never lags behind the network by more than a few frames. Answer AND reasoning are released in
+   * the same frame — one state update per turn per frame; steps and statuses still go straight
+   * through.
    */
   function releaseContentTokens() {
     tokenFrameRef.current = null;
     for (const [key, entry] of tokenQueueRef.current) {
-      if (entry.text.length === 0) {
+      if (entry.text.length === 0 && entry.thinking.length === 0) {
         tokenQueueRef.current.delete(key);
         continue;
       }
-      const backlog = entry.text.length;
-      const take = backlog > TOKEN_BACKLOG_ACCELERATE
-        ? Math.min(FAST_TOKEN_CHARS_PER_FRAME, Math.ceil(backlog / 4))
-        : Math.min(MAX_TOKEN_CHARS_PER_FRAME, Math.max(MIN_TOKEN_CHARS_PER_FRAME, Math.ceil(backlog / 8)));
+      const take = tokenSliceSize(entry.text.length);
+      const takeThinking = tokenSliceSize(entry.thinking.length);
       const slice = entry.text.slice(0, take);
+      const thinkingSlice = entry.thinking.slice(0, takeThinking);
       entry.text = entry.text.slice(take);
-      // Hide the live action badge as soon as the final answer starts streaming.
-      patchTurn(entry.ctx, (m) => appendTurnText(m, entry.ctx.sessionId, slice));
-      if (entry.text.length === 0) tokenQueueRef.current.delete(key);
+      entry.thinking = entry.thinking.slice(takeThinking);
+      patchTurn(entry.ctx, (m) => {
+        // Hide the live action badge as soon as the final answer starts streaming.
+        let next = slice ? appendTurnText(m, entry.ctx.sessionId, slice) : m;
+        if (thinkingSlice) {
+          next = {
+            ...next,
+            thinking: (next.thinking ?? '') + thinkingSlice,
+            // ATTACHMENT_PILL: модель начала рассуждать — «обрабатываю вложение» больше не актуально.
+            currentAction: next.currentAction?.stage === 'processing' ? null : next.currentAction,
+            blocks: isAgentSession(entry.ctx.sessionId)
+              ? appendThoughtBlock(next.blocks ?? [], thinkingSlice)
+              : next.blocks,
+          };
+        }
+        return next;
+      });
+      if (entry.text.length === 0 && entry.thinking.length === 0) tokenQueueRef.current.delete(key);
     }
     if (tokenQueueRef.current.size > 0) {
       tokenFrameRef.current = window.requestAnimationFrame(releaseContentTokens);
@@ -1282,12 +1321,12 @@ export default function App() {
   }
 
   /** Text still waiting in the frame queue for one turn, removed from it. */
-  function drainContentTokens(sessionId: string, messageId: string): string {
+  function drainContentTokens(sessionId: string, messageId: string): { text: string; thinking: string } {
     const key = `${sessionId}:${messageId}`;
     const entry = tokenQueueRef.current.get(key);
-    if (!entry) return '';
+    if (!entry) return { text: '', thinking: '' };
     tokenQueueRef.current.delete(key);
-    return entry.text;
+    return { text: entry.text, thinking: entry.thinking };
   }
 
   /** Finds the assistant message of a task that is no longer (or never was) tracked here. */
@@ -1317,14 +1356,19 @@ export default function App() {
     // SMOOTH_STREAM: whatever the frame queue still holds belongs to this answer. Drained here —
     // outside the state updater, which must stay pure — so a stopped turn keeps every character
     // that the server already sent, instead of losing the last few frames of it.
-    const buffered = drainContentTokens(target.sessionId, target.messageId);
+    const drained = drainContentTokens(target.sessionId, target.messageId);
+    const buffered = drained.text;
+    const bufferedThinking = drained.thinking;
     // INTERLEAVED_STREAM: the feed is closed in the same step as the flat fields — the buffered text
     // first, then (for a finished turn) the server's answer over the streamed one. Read from the same
-    // snapshot the updater below works on, so both stay in agreement.
+    // snapshot the updater below works on, so both stay in agreement. Buffered reasoning lands in
+    // its thought block before the feed closes, so no thinking token is lost on stop/finish.
+    const snapshotBlocks =
+      sessionsRef.current.find((s) => s.id === target.sessionId)?.messages.find((m) => m.id === target.messageId)
+        ?.blocks ?? [];
     const closedBlocks = isAgentSession(target.sessionId)
       ? closeFeedBlocks(
-          sessionsRef.current.find((s) => s.id === target.sessionId)?.messages.find((m) => m.id === target.messageId)
-            ?.blocks ?? [],
+          bufferedThinking ? appendThoughtBlock(snapshotBlocks, bufferedThinking) : snapshotBlocks,
           buffered,
           outcome === 'complete' ? opts.result : undefined,
         )
@@ -1350,6 +1394,7 @@ export default function App() {
         const base: ChatMessage = {
           ...m,
           content: buffered ? m.content + buffered : m.content,
+          thinking: bufferedThinking ? (m.thinking ?? '') + bufferedThinking : m.thinking,
           blocks: closedBlocks ?? m.blocks,
           steps: closeSteps(m.steps),
           awaitingTaskId: undefined,
@@ -1585,7 +1630,7 @@ export default function App() {
   // SMOOTH_STREAM: tokens are buffered here per turn and released on animation frames (see
   // releaseContentTokens). The queue lives in a ref because it is written from the SignalR handler
   // and read by the frame callback — neither of which should re-render on its own.
-  const tokenQueueRef = useRef(new Map<string, { ctx: TurnContext; text: string }>());
+  const tokenQueueRef = useRef(new Map<string, { ctx: TurnContext; text: string; thinking: string }>());
   const tokenFrameRef = useRef<number | null>(null);
 
   // MOBILE_DRAWER: the drawer transform is written directly to these nodes during a swipe.
@@ -1606,13 +1651,7 @@ export default function App() {
     onThinkingToken: (delta, scopeId) => {
       const ctx = resolveTurn(scopeId);
       if (!ctx) return dropEvent(HubEvents.OnThinkingToken, scopeId);
-      patchTurn(ctx, (m) => ({
-        ...m,
-        thinking: (m.thinking ?? '') + delta,
-        // ATTACHMENT_PILL: модель начала рассуждать — «обрабатываю вложение» больше не актуально.
-        currentAction: m.currentAction?.stage === 'processing' ? null : m.currentAction,
-        blocks: isAgentSession(ctx.sessionId) ? appendThoughtBlock(m.blocks ?? [], delta) : m.blocks,
-      }));
+      enqueueThinkingToken(ctx, delta);
     },
     onLog: (message, scopeId) => {
       const ctx = resolveTurn(scopeId);

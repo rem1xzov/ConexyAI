@@ -70,12 +70,11 @@ export function useSmoothStream(target: string, streaming: boolean): string {
       setDisplay(nextTarget);
     } else if (current.length < nextTarget.length) {
       const remaining = nextTarget.length - current.length;
-      // Базовый поток — 2–4 символа за кадр. При большом отставании ускоряемся,
-      // чтобы не отставать от бэкенда (но всё равно плавно).
-      const step =
-        remaining > 80
-          ? Math.min(16, Math.max(4, Math.ceil(remaining / 12)))
-          : Math.min(4, Math.max(2, Math.ceil(remaining / 20)));
+      // STREAM_FLICKER_FIX: пропорциональное догоняние вместо жёсткого потолка в 16 символов.
+      // Шаг растёт вместе с отставанием (~1/8 хвоста за кадр), поэтому быстрые модели (Flash)
+      // не копят секундное отставание, которое потом выливалось скачком, а малый хвост
+      // дописывается спокойно — 2 символа за кадр. Отставание держится в пределах ~8 кадров.
+      const step = Math.min(64, Math.max(2, Math.ceil(remaining / 8)));
       const next = nextTarget.slice(0, current.length + step);
       displayRef.current = next;
       setDisplay(next);

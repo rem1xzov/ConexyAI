@@ -140,7 +140,6 @@ export const AssistantContent = memo(function AssistantContent({
             <Markdown
               key={`md-${i}`}
               text={streaming ? closeStreamingInline(segment.text) : segment.text}
-              streaming={streaming}
             />
           ) : (
             <ArtifactCard
@@ -156,14 +155,14 @@ export const AssistantContent = memo(function AssistantContent({
   }
 
   if (segments.length === 1 && segments[0].kind === 'markdown' && !tail) {
-    return <Markdown text={segments[0].text} streaming={streaming} />;
+    return <Markdown text={segments[0].text} />;
   }
 
   return (
     <>
       {segments.map((segment, i) =>
         segment.kind === 'markdown' ? (
-          <Markdown key={`md-${i}`} text={segment.text} streaming={streaming} />
+          <Markdown key={`md-${i}`} text={segment.text} />
         ) : (
           <ArtifactCard
             key={`artifact-${segment.index}`}

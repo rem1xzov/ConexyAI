@@ -14677,14 +14677,9 @@ html:not([data-theme="light"]) .inputbar:focus-within .send-btn:not(:disabled) {
   margin-top: 12px;
 }
 
-/* Хвост стриминга: последнее слово проявляется мягко, уже показанные — стабильны. */
-@keyframes tokenFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-.stream-word {
-  animation: tokenFadeIn 210ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
-}
+/* STREAM_FLICKER_FIX: единственная оставшаяся анимация стрима — мягкое проявление ПОСЛЕДНЕГО
+   слова plain-хвоста (StreamingTail). Уже показанный текст не анимируется никогда, поэтому
+   перестройка Markdown-разметки больше не вызывает мерцание всего абзаца. */
 .stream-tail {
   white-space: pre-wrap;
   overflow-wrap: break-word;

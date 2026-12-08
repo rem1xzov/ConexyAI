@@ -29,20 +29,12 @@ function isTermBadge(text: string): boolean {
  */
 const BARE_URL = /(https?:\/\/[^\s<>"']+)/g;
 
-function renderTextWithLinks(value: string, streaming = false): ReactNode {
-  // TOKEN_FADE: только во время активного стрима разбиваем текст на слова.
-  // display:inline (не inline-block) — иначе слова рвутся на переносе («Ap / ple»).
-  if (streaming) {
-    return value.split(/(\s+)/).map((part, index) => {
-      if (!part) return null;
-      if (/^\s+$/.test(part)) return part;
-      return (
-        <span key={index} className="stream-word">
-          {part}
-        </span>
-      );
-    });
-  }
+function renderTextWithLinks(value: string): ReactNode {
+  // STREAM_FLICKER_FIX: слова больше НЕ оборачиваются в анимированные span'ы во время стрима.
+  // Любая перестройка разметки (новая строка «оседает» в Markdown, закрывается **, появляется
+  // абзац) перемонтировала поддерево — и каждое слово заново проигрывало fade из opacity 0,
+  // из-за чего текст на мобильном сильно мерцал. Плавность теперь даёт посимвольная подача
+  // (useSmoothStream), а уже показанный текст остаётся стабильным — как в opencode.
   if (!value.includes('http')) return value;
   const parts = value.split(BARE_URL);
   return parts.map((part, index) => {
@@ -60,11 +52,11 @@ function renderTextWithLinks(value: string, streaming = false): ReactNode {
   });
 }
 
-function renderInlineNodes(nodes: Inline[], streaming = false): ReactNode[] {
+function renderInlineNodes(nodes: Inline[]): ReactNode[] {
   return nodes.map((node, i) => {
     switch (node.type) {
       case 'text':
-        return <Fragment key={i}>{renderTextWithLinks(node.value, streaming)}</Fragment>;
+        return <Fragment key={i}>{renderTextWithLinks(node.value)}</Fragment>;
       case 'code':
         return (
           <code key={i} className="chat-code">
@@ -78,31 +70,31 @@ function renderInlineNodes(nodes: Inline[], streaming = false): ReactNode[] {
       case 'link':
         return (
           <a key={i} href={node.href} target="_blank" rel="noreferrer noopener">
-            {renderInlineNodes(node.children, streaming)}
+            {renderInlineNodes(node.children)}
           </a>
         );
       case 'strong':
         return (
           <strong key={i} className={isTermBadge(inlineText(node.children)) ? 'font-semibold chat-term' : 'font-semibold'}>
-            {renderInlineNodes(node.children, streaming)}
+            {renderInlineNodes(node.children)}
           </strong>
         );
       case 'em':
-        return <em key={i}>{renderInlineNodes(node.children, streaming)}</em>;
+        return <em key={i}>{renderInlineNodes(node.children)}</em>;
       case 'del':
-        return <del key={i}>{renderInlineNodes(node.children, streaming)}</del>;
+        return <del key={i}>{renderInlineNodes(node.children)}</del>;
       default:
         return null;
     }
   });
 }
 
-function InlineText({ text, streaming = false }: { text: string; streaming?: boolean }) {
+function InlineText({ text }: { text: string }) {
   const nodes = useMemo(() => parseInline(text), [text]);
-  return <>{renderInlineNodes(nodes, streaming)}</>;
+  return <>{renderInlineNodes(nodes)}</>;
 }
 
-function TableBlock({ header, aligns, rows, streaming = false }: { header: string[]; aligns: TableAlign[]; rows: string[][]; streaming?: boolean }) {
+function TableBlock({ header, aligns, rows }: { header: string[]; aligns: TableAlign[]; rows: string[][] }) {
   return (
     // The wrapper is what scrolls horizontally: a wide table must never stretch the chat column.
     // DRAWER_TABLE: data-no-drawer-swipe — свайп по таблице никогда не открывает боковое меню.
@@ -112,7 +104,7 @@ function TableBlock({ header, aligns, rows, streaming = false }: { header: strin
           <tr>
             {header.map((cell, idx) => (
               <th key={idx} style={{ textAlign: aligns[idx] ?? 'left' }}>
-                <InlineText text={cell} streaming={streaming} />
+                <InlineText text={cell} />
               </th>
             ))}
           </tr>
@@ -123,7 +115,7 @@ function TableBlock({ header, aligns, rows, streaming = false }: { header: strin
               {header.map((_, colIdx) => (
                 <td key={colIdx} style={{ textAlign: aligns[colIdx] ?? 'left' }}>
                   {/* A short row is padded rather than skipped, so columns stay aligned. */}
-                  <InlineText text={row[colIdx] ?? ''} streaming={streaming} />
+                  <InlineText text={row[colIdx] ?? ''} />
                 </td>
               ))}
             </tr>
@@ -137,8 +129,6 @@ function TableBlock({ header, aligns, rows, streaming = false }: { header: strin
 interface RenderContext {
   /** Tight list items render their paragraphs inline (no paragraph margins). */
   tight: boolean;
-  /** STREAMING_WORDS: включать плавное появление слов по границам. */
-  streaming: boolean;
   taskLabels: { done: string; todo: string };
 }
 
@@ -148,18 +138,18 @@ function renderBlocks(blocks: Block[], ctx: RenderContext): ReactNode[] {
       case 'paragraph':
         return ctx.tight ? (
           <div key={key} className="markdown__tight">
-            <InlineText text={block.text} streaming={ctx.streaming} />
+            <InlineText text={block.text} />
           </div>
         ) : (
           <p key={key} className="my-1">
-            <InlineText text={block.text} streaming={ctx.streaming} />
+            <InlineText text={block.text} />
           </p>
         );
       case 'heading': {
         const Tag = block.level === 1 ? 'h2' : block.level === 2 ? 'h3' : 'h4';
         return (
           <Tag key={key} className="font-semibold chat-text mt-3 mb-1 first:mt-0">
-            <InlineText text={block.text} streaming={ctx.streaming} />
+            <InlineText text={block.text} />
           </Tag>
         );
       }
@@ -179,7 +169,7 @@ function renderBlocks(blocks: Block[], ctx: RenderContext): ReactNode[] {
           </blockquote>
         );
       case 'table':
-        return <TableBlock key={key} header={block.header} aligns={block.aligns} rows={block.rows} streaming={ctx.streaming} />;
+        return <TableBlock key={key} header={block.header} aligns={block.aligns} rows={block.rows} />;
       case 'list': {
         const items = block.items.map((item, idx) => (
           <li key={idx} className={item.checked !== undefined ? 'markdown__task' : undefined}>
@@ -222,16 +212,13 @@ function renderBlocks(blocks: Block[], ctx: RenderContext): ReactNode[] {
 
 interface MarkdownProps {
   text: string;
-  /** Активный стрим: слова появляются через tokenFadeIn; история — без анимации. */
-  streaming?: boolean;
 }
 
-export const Markdown = memo(function Markdown({ text, streaming = false }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ text }: MarkdownProps) {
   const { t } = useTranslation();
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   const ctx: RenderContext = {
     tight: false,
-    streaming,
     taskLabels: { done: t('render.taskDone'), todo: t('render.taskTodo') },
   };
   return <div className="markdown">{renderBlocks(blocks, ctx)}</div>;

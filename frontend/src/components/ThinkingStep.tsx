@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
+import { useSmoothStream } from '../hooks/useSmoothStream';
 import { ChevronDownIcon, LightbulbIcon, SearchIcon } from './Icons';
 import { Spinner } from './motion/Spinner';
 import { TextShimmer } from './motion/TextShimmer';
@@ -48,6 +49,9 @@ export const ThinkingStep = memo(function ThinkingStep({
   search,
 }: ThinkingStepProps) {
   const { t } = useTranslation();
+  // STREAM_FLICKER_FIX: reasoning-чанки приходят сетевыми пачками. Сглаживаем их в равномерный
+  // посимвольный поток, как и текст ответа, — иначе «Размышление» растёт рывками и дёргает ленту.
+  const smoothText = useSmoothStream(text, running);
   // null — автоматический режим: во время генерации открыто, после — свёрнуто.
   const [manual, setManual] = useState<boolean | null>(null);
   const [elapsed, setElapsed] = useState(() =>
@@ -81,7 +85,7 @@ export const ThinkingStep = memo(function ThinkingStep({
     const el = streamRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [text, running, manual]);
+  }, [smoothText, running, manual]);
 
   const bodyVisible = manual ?? running;
   const finalMs = durationMs ?? finalRef.current ?? elapsed;
@@ -116,12 +120,12 @@ export const ThinkingStep = memo(function ThinkingStep({
         />
       </button>
 
-      {bodyVisible && text.trim() && (
+      {bodyVisible && smoothText.trim() && (
         <div
           ref={streamRef}
           className={`oc-thought__body${running && manual !== true ? ' oc-thought__body--stream' : ''}`}
         >
-          {text}
+          {smoothText}
         </div>
       )}
       {bodyVisible && search && search.count > 0 && (
