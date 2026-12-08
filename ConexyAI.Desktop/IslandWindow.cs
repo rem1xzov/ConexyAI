@@ -1,0 +1,993 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http;
+using System.Net.WebSockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+
+namespace ConexyAI.Desktop;
+
+// ISLAND_WINDOW: окно-компаньон демона. Ровно как раньше круглый пузырёк (FLOAT_BUBBLE), только
+// вместо круга — динамический островок:
+//
+//   • ЖИВЁТ, ПОКА ЖИВ ДЕМОН. Демон сам запускает для островка отдельное окно Chromium в режиме
+//     приложения (`--app=/island`, собственный профиль) — не визуальный десктоп. Закрыли окно/упал
+//     браузер — клиент поднимает его заново (как пузырёк возвращался через минуту-таймер).
+//   • ПОВЕРХ ВСЕХ ПРИЛОЖЕНИЙ И ПО ЦЕНТРУ СВЕРХУ. Окно ставится TOPMOST, без рамки и без задачи
+//     в панели задач, на всю ширину экрана; островок внутри страницы сам висит по центру сверху.
+//   • ПРОЗРАЧНО ВОКРУГ И КЛИКИ МИМО. Окно обрезается по РЕАЛЬНОЙ форме островка (прямоугольник +
+//     радиус, который присылает сама страница). Всё, что вне формы, не рисуется и не принимает
+//     мышь — пользователь видит и трогает приложения под окном.
+//   • СТИЛЬ НЕ МЕНЯЕТСЯ. Страница /island рисует только существующий ConexyIsland; никакого
+//     редизайна, никакой новой вёрстки. Связь страница → клиент идёт через remote-debugging порт
+//     Chromium (`console.log('@@island ...')`): форма островка, перетаскивание за пилюлю,
+//     выключение и «Закрыть Conexy».
+//
+// Почему Chromium, а не WebView2: WebView2 на этом ПК не поднимает контроллер (0x800700AA), а
+// Chromium-окно с remote-debugging работает всегда и не тянет в поставку лишних нативных библиотек.
+internal static class IslandWindow
+{
+    /// <summary>Заголовок документа страницы /island — по нему клиент находит окно нашего профиля.</summary>
+    public const string WindowTitle = "ConexyAI Island";
+
+    /// <summary>Маршрут веб-приложения, который открывается в окне-компаньоне.</summary>
+    public const string Route = "/island";
+
+    private const string MutexName = @"Local\ConexyAI-Island";
+    private const string ProfileFolderName = "island-window";
+    private const string BrowserStateFile = "island-window.browser";
+
+    private const int GwlStyle = -16;
+    private const int GwlExStyle = -20;
+    private const long WsCaption = 0x00C00000L;
+    private const long WsThickFrame = 0x00040000L;
+    private const long WsSysMenu = 0x00080000L;
+    private const long WsMinimizeBox = 0x00020000L;
+    private const long WsMaximizeBox = 0x00010000L;
+    private const long WsExToolWindow = 0x00000080L;
+    private const int WmClose = 0x0010;
+    private const int WmNcLButtonDown = 0x00A1;
+    private const int HtCaption = 2;
+    private const uint SwpNoActivate = 0x0010;
+    private const uint SwpNoMove = 0x0002;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpFrameChanged = 0x0020;
+    private const uint SwpShowWindow = 0x0040;
+    private const int SwShowNoActivate = 4;
+    private const int RgnOr = 2;
+    private const int WmApp = 0x8000;
+    private static readonly IntPtr HwndTopmost = new(-1);
+
+    private static readonly object Sync = new();
+    private static readonly object LogSync = new();
+    private static Mutex? _mutex;
+    private static CancellationTokenSource? _cts;
+    private static Task? _task;
+    private static Process? _browser;
+    private static IntPtr _hwnd;
+    private static Action? _quit;
+    private static int _regionApplied;
+
+    /// <summary>Журнал окна-компаньона рядом с настройками клиента.</summary>
+    public static string LogPath => Path.Combine(ProjectStore.ConfigDir, "island-window.log");
+
+    /// <summary>Профиль окна: вход, тема и настройки самого островка сохраняются между запусками.</summary>
+    public static string ProfileDir => Path.Combine(ProjectStore.ConfigDir, ProfileFolderName);
+
+    /// <summary>Окно есть только на Windows: на других ОС островок не нужен — там нет и пузырька.</summary>
+    public static bool IsSupported => OperatingSystem.IsWindows() && VisualDesktop.FindBrowser() is not null;
+
+    /// <summary>Окно-компаньон сейчас работает (поток демона владеет им).</summary>
+    public static bool IsRunning
+    {
+        get
+        {
+            lock (Sync)
+                return _task is { IsCompleted: false };
+        }
+    }
+
+    /// <summary>Человеческое состояние для команды `/island status`.</summary>
+    public static string Describe()
+    {
+        var enabled = ClientConfig.LoadIslandEnabled();
+        var browser = OperatingSystem.IsWindows() ? VisualDesktop.FindBrowser() : null;
+        var lines = new List<string>
+        {
+            enabled
+                ? "Островок: включён (запускается вместе с демоном и висит поверх всех приложений по центру сверху)."
+                : "Островок: выключен. Включить: /island on.",
+            IsRunning
+                ? "Окно островка: открыто."
+                : "Окно островка: закрыто — /island on откроет его сейчас, демон откроет при следующем запуске.",
+            browser is null
+                ? "Microsoft Edge / Google Chrome не найдены — окно островка недоступно, нужен Edge."
+                : "Браузер окна: " + browser,
+            "Профиль окна (вход и настройки островка): " + ProfileDir,
+            "Журнал: " + LogPath,
+            "Чаты островка сохраняются в общем списке сессий, как и раньше.",
+        };
+        return string.Join("\n  ", lines);
+    }
+
+    /// <summary>
+    /// Поднимает окно-компаньон (если островок не выключен). Безопасно вызывать несколько раз: окно
+    /// живёт в фоне и само перезапускается, если его закрыли. Повторный вызов ничего не дублирует.
+    /// </summary>
+    /// <param name="quit">Что сделать по команде «Закрыть Conexy» из настроек островка.</param>
+    public static void Start(ServerClient? server, CancellationToken ct, Action? quit = null)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        if (!ClientConfig.LoadIslandEnabled())
+        {
+            Log("островок выключен (/island on включает)");
+            return;
+        }
+
+        lock (Sync)
+        {
+            if (_task is { IsCompleted: false })
+                return;
+
+            try
+            {
+                EnsureDpiAware();
+                _mutex = new Mutex(initiallyOwned: false, MutexName);
+                var owned = false;
+                try
+                {
+                    owned = _mutex.WaitOne(0);
+                }
+                catch (AbandonedMutexException)
+                {
+                    // Прошлый демон завершился, не отпустив мьютекс: окно его профиля уже мертво,
+                    // новый демон имеет право занять место.
+                    owned = true;
+                }
+
+                if (!owned)
+                {
+                    _mutex.Dispose();
+                    _mutex = null;
+                    Log("окно уже обслуживает другой процесс клиента");
+                    return;
+                }
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or NotSupportedException)
+            {
+                Log("мьютекс недоступен: " + ex.GetType().Name);
+            }
+
+            _quit = quit;
+            _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var token = _cts.Token;
+            _task = Task.Run(() => RunAsync(server, token), CancellationToken.None);
+        }
+    }
+
+    /// <summary>Закрывает окно и браузерный процесс; следующий Start поднимет всё заново.</summary>
+    public static void Stop()
+    {
+        CancellationTokenSource? cts;
+        Task? task;
+        lock (Sync)
+        {
+            cts = _cts;
+            task = _task;
+            _cts = null;
+            _task = null;
+        }
+
+        try { cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
+
+        KillBrowser();
+        ClearWindow();
+        try { cts?.Dispose(); } catch (ObjectDisposedException) { }
+        ReleaseMutex();
+        if (task is { IsCompleted: false })
+            Log("окно остановлено");
+    }
+
+    private static async Task RunAsync(ServerClient? server, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    await RunOnceAsync(server, ct);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    Log("окно: " + ex.GetType().Name + ": " + ex.Message);
+                }
+
+                if (ct.IsCancellationRequested)
+                    break;
+                if (!ClientConfig.LoadIslandEnabled())
+                    break;
+
+                // Окно закрыли крестиком/Alt+F4 или упал браузер — возвращаем его, как пузырёк.
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3), ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            KillBrowser();
+            ClearWindow();
+            ReleaseMutex();
+        }
+    }
+
+    /// <summary>Один цикл: запуск браузера, подъём окна, подключение к странице и чтение команд.</summary>
+    private static async Task RunOnceAsync(ServerClient? server, CancellationToken ct)
+    {
+        var browser = VisualDesktop.FindBrowser();
+        if (browser is null)
+        {
+            Log("Microsoft Edge / Google Chrome не найдены — окно островка не открыть");
+            await Task.Delay(TimeSpan.FromMinutes(1), ct);
+            return;
+        }
+
+        // ORPHAN: окно, оставшееся от прошлого запуска демона, закрываем — новый демон поднимет своё.
+        CloseOrphanWindow();
+
+        var profile = ProfileDir;
+        Directory.CreateDirectory(profile);
+        foreach (var stale in new[] { "DevToolsActivePort", BrowserStateFile })
+        {
+            try { File.Delete(Path.Combine(profile, stale)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* занят — не мешает */ }
+        }
+
+        var handoff = server is null ? null : await server.CreateVisualHandoffAsync(ct);
+        var url = BuildUrl(server?.BaseUrl, handoff);
+        var screenWidth = GetSystemMetrics(0);
+        var screenHeight = GetSystemMetrics(1);
+        var windowHeight = Math.Min(screenHeight, 900);
+        var previousForeground = GetForegroundWindow();
+
+        var start = new ProcessStartInfo
+        {
+            FileName = browser,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            // Не наследуем консольные потоки клиента (см. VisualDesktop.Launch): забираем их сами,
+            // чтобы браузер не держал stdout демона открытым.
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+        };
+        start.ArgumentList.Add("--app=" + url);
+        start.ArgumentList.Add("--user-data-dir=" + profile);
+        start.ArgumentList.Add("--window-size=" + screenWidth.ToString(CultureInfo.InvariantCulture) + "," +
+                               windowHeight.ToString(CultureInfo.InvariantCulture));
+        start.ArgumentList.Add("--window-position=0,0");
+        start.ArgumentList.Add("--no-first-run");
+        start.ArgumentList.Add("--no-default-browser-check");
+        start.ArgumentList.Add("--disable-sync");
+        // Раннеры первого запуска рисуют свои окна поверх островка — в окне-компаньоне они не нужны.
+        start.ArgumentList.Add("--disable-features=msEdgeFirstRunExperience,msEdgeSyncPromo,msEdgeSidebarV2");
+        start.ArgumentList.Add("--disable-session-crashed-bubble");
+        // CDP: через этот порт клиент слушает форму островка и команды страницы. Порт случайный,
+        // слушает только 127.0.0.1, профиль — собственный, поэтому окно пользовательского Edge не задето.
+        start.ArgumentList.Add("--remote-debugging-port=0");
+
+        Process process;
+        try
+        {
+            var launched = Process.Start(start);
+            if (launched is null)
+            {
+                Log("браузер не запустился");
+                return;
+            }
+            process = launched;
+            lock (Sync)
+                _browser = launched;
+            DrainAsync(process.StandardOutput);
+            DrainAsync(process.StandardError);
+            Log("окно запущено pid=" + process.Id + " (" + url + ")");
+        }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Log("не удалось запустить браузер: " + ex.GetType().Name);
+            return;
+        }
+
+        // Пока страница не пришлёт форму, окно не должно мигать прямоугольником.
+        using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var runToken = runCts.Token;
+        try
+        {
+            var port = await WaitForDevToolsPortAsync(process, runToken);
+            if (port <= 0)
+            {
+                Log("страница не подняла devtools-порт");
+                return;
+            }
+
+            var wsUrl = await FindPageAsync(port, process, runToken);
+            if (wsUrl is null)
+            {
+                Log("не нашёл страницу островка");
+                return;
+            }
+
+            var hwnd = await WaitForWindowAsync(process.Id, runToken);
+            if (hwnd == IntPtr.Zero)
+            {
+                Log("окно браузера не появилось");
+                return;
+            }
+
+            _hwnd = hwnd;
+            ConfigureWindow(hwnd, screenWidth, windowHeight);
+            RestoreForeground(previousForeground);
+            Log("окно готово hwnd=" + hwnd);
+
+            await using var cdp = await CdpClient.ConnectAsync(wsUrl, runToken);
+            if (cdp is null)
+            {
+                Log("не удалось подключиться к странице островка");
+                return;
+            }
+
+            await cdp.SendAsync("{\"id\":1,\"method\":\"Runtime.enable\"}", runToken);
+            Log("страница островка подключена");
+
+            using var watchCts = CancellationTokenSource.CreateLinkedTokenSource(runToken);
+            var watcher = WatchWindowAsync(watchCts.Token);
+            try
+            {
+                while (!runToken.IsCancellationRequested)
+                {
+                    var message = await cdp.ReceiveAsync(runToken);
+                    if (message is null)
+                    {
+                        Log("страница островка закрылась");
+                        break;
+                    }
+
+                    HandleMessage(message, runCts);
+                }
+            }
+            finally
+            {
+                watchCts.Cancel();
+                try { await watcher; }
+                catch (OperationCanceledException) { }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Демон выключают — штатный выход.
+        }
+        catch (OperationCanceledException)
+        {
+            // Окно выключили из самого островка (или CDP отвалился) — выходим.
+        }
+        finally
+        {
+            KillBrowser();
+            ClearWindow();
+        }
+    }
+
+    /// <summary>Разбирает сообщение от страницы: форма островка, перетаскивание, выключение, выход.</summary>
+    private static void HandleMessage(string message, CancellationTokenSource runCts)
+    {
+        if (!message.Contains("@@island", StringComparison.Ordinal))
+            return;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(message);
+            if (!doc.RootElement.TryGetProperty("method", out var method)
+                || method.GetString() != "Runtime.consoleAPICalled")
+                return;
+            if (!doc.RootElement.TryGetProperty("params", out var parameters)
+                || !parameters.TryGetProperty("args", out var args)
+                || args.ValueKind != JsonValueKind.Array
+                || args.GetArrayLength() == 0)
+                return;
+            var first = args[0];
+            if (!first.TryGetProperty("value", out var value) || value.GetString() is not { } text)
+                return;
+            const string prefix = "@@island ";
+            var index = text.IndexOf(prefix, StringComparison.Ordinal);
+            if (index < 0)
+                return;
+            using var payloadDoc = JsonDocument.Parse(text[(index + prefix.Length)..]);
+            var payload = payloadDoc.RootElement;
+            var kind = payload.TryGetProperty("t", out var t) ? t.GetString() : null;
+            switch (kind)
+            {
+                case "geometry":
+                    ApplyGeometry(payload);
+                    break;
+                case "drag":
+                    StartWindowDrag();
+                    break;
+                case "off":
+                    Log("островок выключен из настроек");
+                    ClientConfig.SaveIslandEnabled(false);
+                    runCts.Cancel();
+                    break;
+                case "quit":
+                    Log("«Закрыть Conexy» из настроек островка");
+                    ClientConfig.SaveIslandEnabled(false);
+                    try { _quit?.Invoke(); }
+                    catch (ObjectDisposedException) { }
+                    runCts.Cancel();
+                    break;
+            }
+        }
+        catch (JsonException)
+        {
+            // Не наше сообщение или страница ушла в момент разбора — не мешает работе окна.
+        }
+    }
+
+    /// <summary>
+    /// Обрезает окно по форме островка (в физических пикселях окна). Страница присылает координаты
+    /// в CSS-пикселях и свой DPR; клиентская область может быть смещена внутри окна на несколько
+    /// пикселей (невидимые рамки Chromium), поэтому координаты сдвигаем на это смещение.
+    /// </summary>
+    private static void ApplyGeometry(JsonElement payload)
+    {
+        if (_hwnd == IntPtr.Zero)
+            return;
+
+        try
+        {
+            var dpr = payload.TryGetProperty("dpr", out var d) ? d.GetDouble() : 1;
+            if (dpr <= 0)
+                dpr = 1;
+            var offset = ClientOrigin();
+            var x = offset.X + (int)Math.Round(GetDouble(payload, "x") * dpr);
+            var y = offset.Y + (int)Math.Round(GetDouble(payload, "y") * dpr);
+            var w = (int)Math.Round(GetDouble(payload, "w") * dpr);
+            var h = (int)Math.Round(GetDouble(payload, "h") * dpr);
+            var radius = (int)Math.Round(GetDouble(payload, "r") * dpr);
+            if (w <= 0 || h <= 0)
+                return;
+
+            var region = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1,
+                Math.Max(1, radius * 2), Math.Max(1, radius * 2));
+            if (region == IntPtr.Zero)
+                return;
+
+            // Жидкая капля под пилюлей — тоже часть формы окна.
+            if (payload.TryGetProperty("drop", out var drop) && drop.ValueKind == JsonValueKind.Object)
+            {
+                var dx = offset.X + (int)Math.Round(GetDouble(drop, "x") * dpr);
+                var dy = offset.Y + (int)Math.Round(GetDouble(drop, "y") * dpr);
+                var dw = (int)Math.Round(GetDouble(drop, "w") * dpr);
+                var dh = (int)Math.Round(GetDouble(drop, "h") * dpr);
+                var dr = (int)Math.Round(GetDouble(drop, "r") * dpr);
+                if (dw > 0 && dh > 0)
+                {
+                    var dropRegion = CreateRoundRectRgn(dx, dy, dx + dw + 1, dy + dh + 1,
+                        Math.Max(1, dr * 2), Math.Max(1, dr * 2));
+                    if (dropRegion != IntPtr.Zero)
+                    {
+                        CombineRgn(region, region, dropRegion, RgnOr);
+                        DeleteObject(dropRegion);
+                    }
+                }
+            }
+
+            SetWindowRgn(_hwnd, region, true);
+            if (Interlocked.Exchange(ref _regionApplied, 1) == 0)
+                Log("форма островка применена");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException)
+        {
+            // Битый кадр формы — просто пропускаем.
+        }
+    }
+
+    private static double GetDouble(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.TryGetDouble(out var number) ? number : 0;
+
+    /// <summary>Смещение клиентской области окна внутри самого окна (физические пиксели).</summary>
+    private static (int X, int Y) ClientOrigin()
+    {
+        if (!GetWindowRect(_hwnd, out var windowRect) || !GetClientRect(_hwnd, out _))
+            return (0, 0);
+        var origin = new Point { X = 0, Y = 0 };
+        if (!ClientToScreen(_hwnd, ref origin))
+            return (0, 0);
+        return (origin.X - windowRect.Left, origin.Y - windowRect.Top);
+    }
+
+    /// <summary>Перетаскивание за свёрнутую пилюлю: двигать окно начинает сама Windows.</summary>
+    private static void StartWindowDrag()
+    {
+        var hwnd = _hwnd;
+        if (hwnd == IntPtr.Zero)
+            return;
+        ReleaseCapture();
+        SendMessage(hwnd, WmNcLButtonDown, (IntPtr)HtCaption, IntPtr.Zero);
+    }
+
+    /// <summary>
+    /// Убирает у окна рамку и кнопки, ставит его поверх всех приложений на всю ширину экрана и
+    /// сначала полностью обрезает (пустой регион), пока страница не пришлёт форму островка.
+    /// </summary>
+    private static void ConfigureWindow(IntPtr hwnd, int width, int height)
+    {
+        var style = GetWindowLongPtr(hwnd, GwlStyle).ToInt64();
+        style &= ~(WsCaption | WsThickFrame | WsSysMenu | WsMinimizeBox | WsMaximizeBox);
+        SetWindowLongPtr(hwnd, GwlStyle, new IntPtr(style));
+        var exStyle = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64() | WsExToolWindow;
+        SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(exStyle));
+        SetWindowPos(hwnd, HwndTopmost, 0, 0, width, height,
+            SwpNoActivate | SwpFrameChanged | SwpShowWindow);
+
+        var empty = CreateRectRgn(0, 0, 0, 0);
+        if (empty != IntPtr.Zero)
+            SetWindowRgn(hwnd, empty, true);
+    }
+
+    /// <summary>
+    /// Окно должно висеть поверх всех приложений и не пропадать: Win+D/«Свернуть все окна» прячет и
+    /// topmost-окна, поэтому раз в полсекунды возвращаем его на место.
+    /// </summary>
+    private static async Task WatchWindowAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(500, ct);
+                var hwnd = _hwnd;
+                if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+                    return;
+                if (!IsWindowVisible(hwnd) || IsIconic(hwnd))
+                    ShowWindow(hwnd, SwShowNoActivate);
+                SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0,
+                    SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Штатный выход.
+        }
+    }
+
+    /// <summary>Закрывает окно островка, оставшееся от прошлого демона (иначе их будет два).</summary>
+    private static void CloseOrphanWindow()
+    {
+        var orphan = FindWindowByTitle(WindowTitle);
+        if (orphan == IntPtr.Zero)
+            return;
+        GetWindowThreadProcessId(orphan, out var pid);
+        Log("закрываю окно прошлого запуска pid=" + pid);
+        PostMessage(orphan, WmClose, IntPtr.Zero, IntPtr.Zero);
+        for (var attempt = 0; attempt < 20 && IsWindow(orphan); attempt++)
+            Thread.Sleep(100);
+        if (IsWindow(orphan) && pid != 0)
+            KillProcessTree((int)pid);
+    }
+
+    private static async Task<int> WaitForDevToolsPortAsync(Process process, CancellationToken ct)
+    {
+        var path = Path.Combine(ProfileDir, "DevToolsActivePort");
+        for (var attempt = 0; attempt < 150; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (process.HasExited)
+                return 0;
+            try
+            {
+                if (File.Exists(path))
+                {
+                    var lines = await File.ReadAllLinesAsync(path, ct);
+                    if (lines.Length > 0
+                        && int.TryParse(lines[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var port)
+                        && port > 0)
+                        return port;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+            {
+                // Файл ещё пишется — повторим.
+            }
+
+            await Task.Delay(200, ct);
+        }
+
+        return 0;
+    }
+
+    private static async Task<string?> FindPageAsync(int port, Process process, CancellationToken ct)
+    {
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        for (var attempt = 0; attempt < 100; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (process.HasExited)
+                return null;
+            try
+            {
+                using var response = await http.GetAsync("http://127.0.0.1:" + port + "/json/list", ct);
+                if (response.IsSuccessStatusCode)
+                {
+                    using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                    {
+                        string? fallback = null;
+                        foreach (var target in doc.RootElement.EnumerateArray())
+                        {
+                            if (!target.TryGetProperty("type", out var type) || type.GetString() != "page")
+                                continue;
+                            if (!target.TryGetProperty("webSocketDebuggerUrl", out var socket)
+                                || socket.GetString() is not { Length: > 0 } socketUrl)
+                                continue;
+                            var targetUrl = target.TryGetProperty("url", out var url) ? url.GetString() ?? "" : "";
+                            if (targetUrl.Contains(Route, StringComparison.OrdinalIgnoreCase))
+                                return socketUrl;
+                            fallback ??= socketUrl;
+                        }
+
+                        if (fallback is not null)
+                            return fallback;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            {
+                // DevTools-сервер ещё не готов — повторим.
+            }
+
+            await Task.Delay(200, ct);
+        }
+
+        return null;
+    }
+
+    private static async Task<IntPtr> WaitForWindowAsync(int pid, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 150; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var hwnd = FindWindowOfProcess(pid);
+            if (hwnd != IntPtr.Zero)
+                return hwnd;
+            await Task.Delay(200, ct);
+        }
+
+        return IntPtr.Zero;
+    }
+
+    /// <summary>
+    /// Видимое окно нашего браузерного процесса: сначала с заголовком островка (его выставляет сама
+    /// страница), иначе — самое крупное окно процесса (Chromium создаёт окно раньше заголовка).
+    /// </summary>
+    private static IntPtr FindWindowOfProcess(int pid)
+    {
+        var titled = IntPtr.Zero;
+        var largest = IntPtr.Zero;
+        var largestArea = 0;
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd))
+                return true;
+            GetWindowThreadProcessId(hwnd, out var windowPid);
+            if (windowPid != (uint)pid)
+                return true;
+            var title = WindowText(hwnd);
+            if (title.StartsWith(WindowTitle, StringComparison.OrdinalIgnoreCase))
+            {
+                titled = hwnd;
+                return true;
+            }
+
+            if (GetWindowRect(hwnd, out var rect))
+            {
+                var area = Math.Max(0, rect.Right - rect.Left) * Math.Max(0, rect.Bottom - rect.Top);
+                if (area > largestArea)
+                {
+                    largestArea = area;
+                    largest = hwnd;
+                }
+            }
+
+            return true;
+        }, IntPtr.Zero);
+        return titled != IntPtr.Zero ? titled : largest;
+    }
+
+    private static IntPtr FindWindowByTitle(string title)
+    {
+        var found = IntPtr.Zero;
+        EnumWindows((hwnd, _) =>
+        {
+            if (!IsWindowVisible(hwnd))
+                return true;
+            if (WindowText(hwnd).StartsWith(title, StringComparison.OrdinalIgnoreCase))
+            {
+                found = hwnd;
+                return true;
+            }
+
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    private static string WindowText(IntPtr hwnd)
+    {
+        var buffer = new StringBuilder(512);
+        var length = GetWindowText(hwnd, buffer, buffer.Capacity);
+        return length <= 0 ? string.Empty : buffer.ToString();
+    }
+
+    /// <summary>Возвращает фокус окну, которое пользователь держал до запуска островка.</summary>
+    private static void RestoreForeground(IntPtr previous)
+    {
+        if (previous == IntPtr.Zero || GetForegroundWindow() != _hwnd)
+            return;
+        // Windows не даёт фоновому процессу забрать фокус — нажатие Alt снимает этот запрет.
+        keybd_event(0x12, 0, 0, UIntPtr.Zero);
+        keybd_event(0x12, 0, 0x0002, UIntPtr.Zero);
+        SetForegroundWindow(previous);
+    }
+
+    private static void KillBrowser()
+    {
+        Process? browser;
+        lock (Sync)
+        {
+            browser = _browser;
+            _browser = null;
+        }
+
+        if (browser is null)
+            return;
+        try
+        {
+            if (!browser.HasExited)
+                browser.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Процесс уже завершился — нормальный исход.
+        }
+        finally
+        {
+            browser.Dispose();
+        }
+    }
+
+    private static void ClearWindow()
+    {
+        _hwnd = IntPtr.Zero;
+        Interlocked.Exchange(ref _regionApplied, 0);
+    }
+
+    private static void ReleaseMutex()
+    {
+        Mutex? mutex;
+        lock (Sync)
+        {
+            mutex = _mutex;
+            _mutex = null;
+        }
+
+        if (mutex is null)
+            return;
+        try { mutex.ReleaseMutex(); }
+        catch (ApplicationException) { /* мьютекс уже не наш */ }
+        finally { mutex.Dispose(); }
+    }
+
+    private static void DrainAsync(StreamReader reader)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (await reader.ReadLineAsync() is { } line)
+                {
+                    // Вывод Chromium в журнал клиента не нужен: он шумный и не наш.
+                    _ = line;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+            {
+                // Поток закрылся вместе с браузером.
+            }
+        });
+    }
+
+    private static void KillProcessTree(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Процесс уже завершился.
+        }
+    }
+
+    /// <summary>Ссылка на окно-компаньон: маршрут /island и одноразовый код входа, если он есть.</summary>
+    internal static string BuildUrl(string? serverUrl, string? handoff)
+    {
+        var root = string.IsNullOrWhiteSpace(serverUrl) ? VisualDesktop.FallbackUrl : serverUrl.TrimEnd('/');
+        var url = root + Route;
+        return string.IsNullOrEmpty(handoff) ? url : $"{url}?handoff={Uri.EscapeDataString(handoff)}";
+    }
+
+    private static void EnsureDpiAware()
+    {
+        // Окно позиционируется и обрезается в физических пикселях — процесс должен быть DPI-aware.
+        // Инструменты ПК делают то же самое лениво; повторный вызов просто вернёт false.
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+        catch (Exception ex) when (ex is EntryPointNotFoundException or DllNotFoundException)
+        {
+            try { SetProcessDPIAware(); }
+            catch (Exception ex2) when (ex2 is EntryPointNotFoundException or DllNotFoundException) { }
+        }
+    }
+
+    private static void Log(string message)
+    {
+        try
+        {
+            lock (LogSync)
+                File.AppendAllText(LogPath,
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + " " + message + Environment.NewLine);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Журнал рядом с настройками недоступен — окно всё равно должно работать.
+        }
+    }
+
+    // ── CDP ─────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Клиент DevTools-протокола Chromium: слушает события страницы. По нему же приходят формы
+    /// островка и команды (перетаскивание, выключение, «Закрыть Conexy»).
+    /// </summary>
+    private sealed class CdpClient : IAsyncDisposable
+    {
+        private readonly ClientWebSocket _socket = new();
+
+        public static async Task<CdpClient?> ConnectAsync(string url, CancellationToken ct)
+        {
+            var client = new CdpClient();
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            try
+            {
+                await client._socket.ConnectAsync(new Uri(url), timeout.Token);
+                return client;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                await client.DisposeAsync();
+                return null;
+            }
+            catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ArgumentException)
+            {
+                await client.DisposeAsync();
+                return null;
+            }
+        }
+
+        public async Task SendAsync(string json, CancellationToken ct)
+        {
+            var bytes = Encoding.UTF8.GetBytes(json);
+            await _socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
+        }
+
+        /// <summary>Ждёт следующее сообщение; null — соединение закрыто или отменено.</summary>
+        public async Task<string?> ReceiveAsync(CancellationToken ct)
+        {
+            var buffer = new byte[16 * 1024];
+            using var message = new MemoryStream();
+            try
+            {
+                while (true)
+                {
+                    var result = await _socket.ReceiveAsync(new ArraySegment<byte>(buffer), ct);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                        return null;
+                    message.Write(buffer, 0, result.Count);
+                    if (message.Length > 1024 * 1024) // не копим бесконечность
+                        return null;
+                    if (result.EndOfMessage)
+                        return Encoding.UTF8.GetString(message.ToArray());
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return null;
+            }
+            catch (WebSocketException)
+            {
+                return null;
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            try { _socket.Dispose(); }
+            catch (Exception ex) when (ex is ObjectDisposedException or WebSocketException) { }
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    // ── Win32 ───────────────────────────────────────────────────────────────
+
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetWindowTextW")]
+    private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int maxCount);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
+    [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int command);
+    [DllImport("user32.dll", SetLastError = true)] private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern void keybd_event(byte virtualKey, byte scanCode, uint flags, UIntPtr extraInfo);
+    [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")] private static extern bool PostMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int ellipseWidth, int ellipseHeight);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")] private static extern int CombineRgn(IntPtr destination, IntPtr source1, IntPtr source2, int mode);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr handle);
+}

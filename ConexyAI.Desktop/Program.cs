@@ -624,7 +624,6 @@ static async Task<int> ChatAsync(string[] args)
     // WINDOW_TITLE: по заголовку клиент находит своё окно, чтобы поднять его
     // (GetConsoleWindow в Windows Terminal возвращает невидимое окно).
     try { Console.Title = ClientWindow.WindowTitle; } catch (IOException) { }
-    // ISLAND: компаньон теперь живёт в окне визуального десктопа (/island on открывает его).
     // CURSOR_REMOVED: кастомные курсоры агентов отключены; Start лишь возвращает системный курсор,
     // если прошлая версия клиента оставила его скрытым.
     CursorOverlay.Start();
@@ -718,6 +717,10 @@ static async Task<int> ChatAsync(string[] args)
     VisualDesktop.StartHotkey();
     // VISUAL_DESKTOP: если окно закрыли крестиком, консоль возвращается на экран сама.
     VisualDesktop.StartWatcher();
+    // ISLAND_WINDOW: островок-компаньон — отдельное окно поверх всех приложений по центру сверху
+    // (как раньше круглый пузырёк). Живёт, пока открыт клиент; /island off его выключает.
+    IslandWindow.Start(server, CancellationToken.None);
+    AppDomain.CurrentDomain.ProcessExit += (_, _) => IslandWindow.Stop();
     var openVisual = args.Contains("--visual")
                      || (!args.Contains("--console") && ClientConfig.LoadVisualDefault());
     if (openVisual)
@@ -1039,7 +1042,7 @@ static void PrintHelp()
             ("/auto", "выполнять команды без подтверждения — вкл/выкл (или флаг --auto)"),
             ("/proxy [url|off|reset]", "прокси для Telegram (если он заблокирован); по умолчанию у администратора — прокси сервера"),
             ("/http-proxy [url|off]", "прокси для сервера и SignalR (корпоративная сеть); нужен перезапуск клиента"),
-            ("/island on|off|status", "островок-компаньон в окне визуального десктопа (по умолчанию on): чаты, виджеты, подтверждения; чаты сохраняются в общем списке. /island off — не открывать при следующих запусках демона"),
+            ("/island on|off|status", "островок-компаньон: отдельное окно демона поверх всех приложений по центру сверху (по умолчанию on) — чаты, виджеты, подтверждения; чаты сохраняются в общем списке. /island off — закрыть и не открывать при следующих запусках демона"),
             ("/control on|off", "полный доступ к ПК: агент сам открывает программы и сайты, кликает, печатает, жмёт клавиши без вопросов; вы видите всё на экране. Стоп — курсор в левый верхний угол"),
             // LOCAL_WORKER: локальная модель ПК как субагент облачного агента.
             ("/local [on|off|url|model|test]", "локальная модель на этом ПК (Ollama/LM Studio): облачный ведущий может запускать на ней субагента"),
@@ -1401,38 +1404,36 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                     break;
                 }
                 // PC_CONTROL: полный доступ агента к экрану, мыши и клавиатуре (сохраняется, действует и на задачи с сайта).
-                // ISLAND: компаньон десктопа — островок в окне визуального десктопа (заменил круглый пузырёк).
+                // ISLAND_WINDOW: островок-компаньон — ОТДЕЛЬНОЕ окно поверх всех приложений по центру
+                // сверху (заменил круглый пузырёк), живёт, пока работает демон.
                 case "/island":
                 {
-                    // on/off сохраняются в конфиг: демон открывает окно с островком при старте,
-                    // пока выбор не выключен. В открытом окне островок прячется тумблером в его настройках.
+                    // on/off сохраняются в конфиг: демон поднимает окно при старте, пока выбор не
+                    // выключен. В открытом окне островок выключается тумблером в его настройках.
                     var mode = arg.Trim().ToLowerInvariant();
                     if (mode is "on" or "вкл" or "включить" or "show" or "показать")
                     {
                         ClientConfig.SaveIslandEnabled(true);
                         ApprovalBadge.Reset();
                         Attention.Clear();
-                        if (VisualDesktop.IsSupported)
-                            _ = VisualDesktop.OpenAsync(server);
-                        Ui.Info("Островок включён: окно визуального десктопа открыто, компаньон сверху. При следующих запусках демона он тоже включён.");
+                        IslandWindow.Start(server, CancellationToken.None);
+                        Ui.Info("Островок включён: он висит поверх всех приложений по центру сверху и при следующих запусках демона тоже.");
                     }
                     else if (mode is "off" or "выкл" or "выключить" or "hide" or "убрать")
                     {
                         ClientConfig.SaveIslandEnabled(false);
                         ApprovalBadge.Reset();
                         Attention.Clear();
-                        Ui.Info("Островок выключен для следующих запусков демона. В открытом окне он прячется тумблером «Демон Conexy» в настройках островка. Вернуть автозапуск: /island on.");
+                        IslandWindow.Stop();
+                        Ui.Info("Островок выключен и закрыт. Вернуть: /island on.");
                     }
                     else if (mode is "status" or "статус" or "")
                     {
-                        var enabled = ClientConfig.LoadIslandEnabled();
-                        Ui.Info(enabled
-                            ? $"Островок: включён (по умолчанию). Окно визуального десктопа: {(VisualDesktop.IsOpen ? "открыто" : "закрыто — /island on откроет")}. Чаты островка сохраняются в общем списке."
-                            : "Островок: выключен для автозапуска. Включить: /island on.");
+                        Ui.Info(IslandWindow.Describe());
                     }
                     else
                     {
-                        Ui.Info("Использование: /island on|off|status — островок-компаньон в окне визуального десктопа (по умолчанию on).");
+                        Ui.Info("Использование: /island on|off|status — островок-компаньон поверх всех приложений (по умолчанию on).");
                     }
                     break;
                 }                // VISUAL_DESKTOP: веб-версия ConexyAI в отдельном окне рядом с консолью.

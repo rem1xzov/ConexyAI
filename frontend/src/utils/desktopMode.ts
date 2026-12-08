@@ -16,6 +16,21 @@ export function isVisualDesktopPath(pathname: string): boolean {
   return normalizePath(pathname) === '/desktop';
 }
 
+// ISLAND_WINDOW: окно-компаньон демона — отдельное окно Chromium поверх всех приложений, в котором
+// живёт только островок (как раньше круглый пузырёк). Страница `/island` рисует исключительно его:
+// остальной интерфейс в этом окне не нужен, а сам островок визуально не меняется.
+export const ISLAND_TITLE = 'ConexyAI Island';
+
+/** true, если путь — окно-компаньон демона (`/island`). */
+export function isIslandPath(pathname: string): boolean {
+  return normalizePath(pathname) === '/island';
+}
+
+/** true, если документ открыт как окно-компаньон демона (путь `/island`). */
+export function isIslandDocument(pathname: string): boolean {
+  return isIslandPath(pathname);
+}
+
 /** Публичный путь для ссылок: служебный `/desktop` превращаем в корень сайта, остальное не трогаем. */
 export function publicPath(pathname: string): string {
   return isVisualDesktopPath(pathname) ? '/' : pathname;

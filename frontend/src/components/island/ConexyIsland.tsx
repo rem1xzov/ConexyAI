@@ -131,6 +131,8 @@ export interface ConexyIslandProps {
   onOpenChatInApp?: (id: string) => void;
   /** Живая подпись действия последнего хода — полоса статуса как в десктопе. */
   actionLabel?: string | null;
+  /** ISLAND_WINDOW: островок живёт в отдельном окне-компаньоне демона (поверх всех приложений). */
+  standalone?: boolean;
 }
 
 export type IslandModel = 'coder' | 'cowork';
@@ -461,7 +463,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
     onSendFiles, clips = [], onCopyClip, onOpenChat, onNewChat, onStop, onQuit, onDaemonChange, onAck,
     onFilesDropped, onGenerateWidget, onWidgetAction,
     islandModel = 'coder', onIslandModelChange, quota, onQuotaUse,
-    chats = [], onOpenChatInIsland, onOpenChatInApp, actionLabel = null,
+    chats = [], onOpenChatInIsland, onOpenChatInApp, actionLabel = null, standalone = false,
   } = props;
 
   const [expanded, setExpanded] = useState(false);
@@ -469,7 +471,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const [tab, setTab] = useState<string>('home');
   const [cards, setCards] = useState<IslandCard[]>([]);
   const [settings, setSettings] = useState<Settings>(loadSettings);
-  const [pos, setPos] = useState<{ x: number; y: number } | null>(loadPos);
+  // ISLAND_WINDOW: в отдельном окне позицию задаёт сама Windows — сохранённое смещение внутри
+  // страницы здесь не нужно (иначе островок был бы сдвинут от центра).
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(() => (standalone ? null : loadPos()));
   const [autoHidden, setAutoHidden] = useState(false);
   // Сквозной режим не запирает юзера: кромка сверху будит остров, пока курсор на ней.
   const [passSuspended, setPassSuspended] = useState(false);
@@ -528,6 +532,58 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const passActive = settings.passThrough && !expanded && !passSuspended;
   const quotaLeft = quota ? Math.max(0, quota.limit - quota.used) : null;
   const quotaExhausted = quotaLeft !== null && quotaLeft <= 0;
+
+  // ISLAND_WINDOW: окно-компаньон демона. Стиль островка не меняется — демону сообщается только
+  // РЕАЛЬНАЯ форма пилюли (прямоугольник + радиус), чтобы он обрезал окно ровно по ней: вокруг
+  // пилюли прозрачно, клики уходят в приложения под ней. Канал — console.log: демон слушает его
+  // через remote-debugging порт Chromium-окна, который сам же и запустил (без WebView2 и расширений).
+  const postHost = useCallback((payload: Record<string, unknown>) => {
+    if (!standalone) return;
+    try { console.log('@@island ' + JSON.stringify(payload)); } catch { /* ignore */ }
+  }, [standalone]);
+
+  useEffect(() => {
+    if (!standalone) return;
+    // Подложка страницы того же цвета, что и сам остров: окно обрезается по прямоугольнику, и в
+    // его углах не должно проглядывать чужое.
+    document.documentElement.style.background = palette.bg;
+    document.body.style.background = palette.bg;
+  }, [standalone, palette.bg]);
+
+  useEffect(() => {
+    if (!standalone) return;
+    let raf = 0;
+    let last = '';
+    const q = (v: number) => Math.round(v * 2) / 2;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const shape = shapeRef.current;
+      if (!shape) return;
+      const rect = shape.getBoundingClientRect();
+      const radius = parseFloat(getComputedStyle(shape).borderTopLeftRadius) || 0;
+      const dropEl = dropRef.current;
+      let drop: { x: number; y: number; w: number; h: number; r: number } | null = null;
+      // Жидкая капля у нижней кромки рисуется вне пилюли — её тоже включаем в форму окна.
+      if (dropEl && (parseFloat(getComputedStyle(dropEl).opacity) || 0) > 0.02) {
+        const dr = dropEl.getBoundingClientRect();
+        if (dr.width > 0 && dr.height > 0) {
+          drop = { x: q(dr.left), y: q(dr.top), w: q(dr.width), h: q(dr.height), r: q(Math.min(dr.width, dr.height) / 2) };
+        }
+      }
+      const payload = {
+        t: 'geometry',
+        dpr: window.devicePixelRatio || 1,
+        x: q(rect.left), y: q(rect.top), w: q(rect.width), h: q(rect.height), r: q(radius),
+        drop,
+      };
+      const key = JSON.stringify(payload);
+      if (key === last) return;
+      last = key;
+      try { console.log('@@island ' + key); } catch { /* ignore */ }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [standalone]);
 
   function spendQuota(): boolean {
     if (quotaExhausted) {
@@ -699,7 +755,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
     if (e.button !== 0 || expandedRef.current) return;
     const t = e.target as Element;
     if (t.closest('button, input, a, select, textarea, label')) return;
-    const base = pos ?? { x: 0, y: 0 };
+    // ISLAND_WINDOW: в отдельном окне островок перетаскивается как обычное окно — перемещение
+    // начинает сама Windows (демон получает @@island drag), а страница позицию не сдвигает.
+    const base = standalone ? { x: 0, y: 0 } : (pos ?? { x: 0, y: 0 });
     dragRef.current = { startX: e.clientX, startY: e.clientY, baseX: base.x, baseY: base.y, moved: false };
   }
 
@@ -711,6 +769,11 @@ export function ConexyIsland(props: ConexyIslandProps) {
       const dy = e.clientY - d.startY;
       if (!d.moved && Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
       d.moved = true;
+      if (standalone) {
+        dragRef.current = null;
+        postHost({ t: 'drag' });
+        return;
+      }
       setPos({ x: d.baseX + dx, y: d.baseY + dy });
     }
     function onUp(e: PointerEvent) {
@@ -718,6 +781,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
       dragRef.current = null;
       if (!d) return;
       if (d.moved) {
+        if (standalone) return;
         try {
           localStorage.setItem(POS_KEY, `${Math.round(d.baseX + (e.clientX - d.startX))},${Math.round(d.baseY + (e.clientY - d.startY))}`);
         } catch { /* ignore */ }
@@ -734,7 +798,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
-  }, [onAck, onOpenChat, open]);
+  }, [onAck, onOpenChat, open, standalone, postHost]);
 
   function onDrop(e: React.DragEvent) {
     e.preventDefault();

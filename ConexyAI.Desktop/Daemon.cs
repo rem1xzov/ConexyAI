@@ -112,6 +112,8 @@ public static class Daemon
         {
             try { cts.Cancel(); }
             catch (ObjectDisposedException) { }
+            // ISLAND_WINDOW: окно-компаньон не должно остаться сиротой после выхода демона.
+            IslandWindow.Stop();
         };
 
         using var server = new ServerClient(config.ServerUrl, key);
@@ -123,10 +125,15 @@ public static class Daemon
         device.Local = local;
         Log($"Локальные инструменты: {local.WantedToolCount} (Google: {(local.Google.Connected ? "подключён" : "нет")}, почта: {(local.Mail.Connected ? "подключена" : "нет")})");
         Log($"Демон запущен (v{Ui.Version}), сервер {server.BaseUrl}, проектов: {device.Projects.Projects.Count}. Журнал: {LogPath}");
-        // ISLAND: вместо круглого пузырька — островок в окне визуального десктопа: демон открывает
-        // его при старте (если не выключен /island off), и компаньон живёт там, поверх чатов.
-        if (ClientConfig.LoadIslandEnabled() && VisualDesktop.IsSupported)
-            _ = VisualDesktop.OpenAsync(server, cts.Token);
+        // ISLAND_WINDOW: островок-компаньон — отдельное окно демона поверх всех приложений по центру
+        // сверху (как раньше круглый пузырёк). Живёт, пока работает демон; /island off выключает.
+        // Визуальный десктоп при старте демона больше НЕ открывается: островок не должен зависеть
+        // от него и не должен его запускать.
+        IslandWindow.Start(server, cts.Token, quit: () =>
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        });
         // CURSOR_REMOVED: кастомные курсоры агентов отключены; Start лишь возвращает системный курсор,
         // если прошлая версия клиента оставила его скрытым.
         CursorOverlay.Start();
@@ -176,6 +183,7 @@ public static class Daemon
         }
 
         stopWait?.Unregister(null);
+        IslandWindow.Stop();
         Log("Демон остановлен.");
         return 0;
     }

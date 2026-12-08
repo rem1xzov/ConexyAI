@@ -741,3 +741,15 @@
   .island *::before,
   .island *::after { animation: none !important; transition: none !important; }
 }
+/* ISLAND_WINDOW: страница окна-компаньона демона (`/island`) Ч только подложка под пилюлю.
+   —тиль самого островка не мен€етс€: убираем лишь пол€/скролл сайта и раст€гиваем корень на окно. */
+html[data-island-window],
+html[data-island-window] body {
+  margin: 0;
+  overflow: hidden;
+}
+
+.island-window-root {
+  position: fixed;
+  inset: 0;
+}

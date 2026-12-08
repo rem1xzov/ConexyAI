@@ -11,8 +11,10 @@ import { startPhoneAgent } from './services/phoneAgent';
 import { installMotionVars } from './motion/motionConfig';
 // VISUAL_DESKTOP: окно визуального десктопа ищем по уникальному заголовку документа.
 import {
+  isIslandPath,
   isVisualDesktopDocument,
   isVisualDesktopPath,
+  ISLAND_TITLE,
   rememberVisualDesktopWindow,
   VISUAL_DESKTOP_TITLE,
 } from './utils/desktopMode';
@@ -33,9 +35,12 @@ listenForMobileAuth((code) => {
 startPhoneAgent();
 
 // AUTO_UPDATE: как в десктопном клиенте — проверка последнего релиза на старте.
-void checkMobileUpdate().then((update) => {
-  if (update) showUpdateBanner(update);
-});
+// ISLAND_WINDOW: в окне-компаньоне баннер обновления не нужен — он рисуется поверх островка.
+if (!isIslandPath(window.location.pathname)) {
+  void checkMobileUpdate().then((update) => {
+    if (update) showUpdateBanner(update);
+  });
+}
 
 // VISUAL_DESKTOP: консольный клиент открывает этот же SPA по `/desktop` в своём окне Chromium
 // app-mode и находит это окно по заголовку, поэтому заголовок ставим до первого рендера.
@@ -48,6 +53,13 @@ if (isVisualDesktopDocument(window.location.pathname)) {
   // пятен) — визуально как референс DeepSeek Harness; обычный сайт и приложение его не видят.
   // Тема включается в App только для вкладки агента; здесь помечаем само окно (общие правила окна).
   document.documentElement.dataset.visualDesktopWindow = 'true';
+}
+
+// ISLAND_WINDOW: окно-компаньон демона (`/island`). Заголовок нужен клиенту, чтобы найти это окно
+// по процессу, а атрибут — чтобы страница стала прозрачной подложкой для островка.
+if (isIslandPath(window.location.pathname)) {
+  document.title = ISLAND_TITLE;
+  document.documentElement.dataset.islandWindow = 'true';
 }
 
 // GLOBAL_ERROR_BOUNDARY: добавлено 2026-09-23

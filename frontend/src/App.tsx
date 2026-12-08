@@ -18,7 +18,7 @@ import { readGitHubToken, clearGitHubToken } from './utils/githubToken';
 // VISUAL_DESKTOP: в окне визуального десктопа путь `/desktop`, но ссылки «Поделиться» должны
 // вести на обычный корень сайта — поэтому pathname пропускаем через publicPath. Там же живёт
 // кнопка «В консоль», которую показываем только в этом окне.
-import { isVisualDesktopDocument, publicPath } from './utils/desktopMode';
+import { isIslandDocument, isVisualDesktopDocument, publicPath } from './utils/desktopMode';
 import { useIsMobile } from './hooks/useMediaQuery';
 // FILE_DROP: добавлено 2026-09-24 (L11)
 import { useFileDropZone, usePreventWindowFileDrop } from './hooks/useFileDrop';
@@ -2319,6 +2319,9 @@ export default function App() {
   // VISUAL_DESKTOP_RETURN: `isVisualDesktopDocument` учитывает и вкладку, открытую как /desktop,
   // которую внешний редирект (OAuth, оплата) вернул на корень сайта, — окно не теряет режим.
   const visualDesktop = isVisualDesktopDocument(window.location.pathname);
+  // ISLAND_WINDOW: окно-компаньон демона (`/island`) — отдельное Chromium-окно поверх всех
+  // приложений, по центру сверху. В нём живёт только островок: остальной интерфейс не нужен.
+  const islandWindow = isIslandDocument(window.location.pathname);
   // VISUAL_DESKTOP: «плотный» тёмный стиль и специальный композер — только для вкладки агента.
   // Чат и ученики в окне выглядят как обычный сайт (как просил пользователь).
   const visualDesktopAgent = visualDesktop && isAgent;
@@ -3535,6 +3538,11 @@ export default function App() {
     [sessions, islandChatId],
   );
 
+  // ISLAND_WINDOW: команды окну-компаньону (демон слушает console-канал Chromium-окна).
+  const islandHostPost = useCallback((payload: Record<string, unknown>) => {
+    try { console.log('@@island ' + JSON.stringify(payload)); } catch { /* ignore */ }
+  }, []);
+
   function islandSend(text: string) {
     if (!token || !text.trim()) return;
     const existing = islandChatId ? sessionsRef.current.find((s) => s.id === islandChatId) : null;
@@ -4227,6 +4235,48 @@ export default function App() {
       />
     ) : undefined;
 
+  // ISLAND_WINDOW: окно-компаньон демона. Рисуем ТОЛЬКО островок (стиль не меняется — тот же
+  // ConexyIsland, что раньше висел внутри визуального десктопа), а окно само висит поверх всех
+  // приложений по центру сверху и живёт, пока работает демон.
+  if (islandWindow) {
+    return (
+      <div className="island-window-root">
+        {token && (
+          <ConexyIsland
+            standalone
+            daemon
+            phase={islandPhase}
+            label={islandLast?.currentAction?.label}
+            actionLabel={islandLast?.currentAction?.label ?? null}
+            model={islandModelId}
+            turnStartedAt={islandPhase !== 'idle' ? islandLast?.createdAt : undefined}
+            messages={islandMessages}
+            chats={islandChats}
+            onOpenChatInIsland={(id) => setIslandChatId(id)}
+            onSend={(text) => islandSend(text)}
+            onNewChat={() => setIslandChatId(null)}
+            onStop={() => {
+              const ctx = islandChatId ? registry.bySession(islandChatId) : undefined;
+              if (ctx?.taskId) void signalrService.stopGeneration(ctx.taskId);
+            }}
+            onQuit={() => {
+              setIslandOn(false);
+              islandHostPost({ t: 'quit' });
+            }}
+            onDaemonChange={(on) => {
+              setIslandOn(on);
+              if (!on) islandHostPost({ t: 'off' });
+            }}
+            islandModel={islandKind}
+            onIslandModelChange={setIslandKind}
+            quota={islandQuota}
+            onQuotaUse={() => void refreshUsage()}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
     // WEB_DEVICE: добавлено 2026-10-18 — действия карточек «Ждёт ПК» и вопросов агента в ленте.
     <DeviceTurnContext.Provider value={deviceActions}>
@@ -4814,34 +4864,6 @@ export default function App() {
         />
       )}
 
-      {/* ISLAND: островок — компаньон ДЕСКТОПА (окно визуального десктопа /desktop). На сайте его
-          нет вовсе: там чаты и так открыты целиком. Чаты островка живут в общем списке сессий. */}
-      {token && visualDesktop && (
-        <ConexyIsland
-          daemon={islandOn}
-          phase={islandPhase}
-          label={islandLast?.currentAction?.label}
-          actionLabel={islandLast?.currentAction?.label ?? null}
-          model={islandModelId}
-          turnStartedAt={islandPhase !== 'idle' ? islandLast?.createdAt : undefined}
-          messages={islandMessages}
-          chats={islandChats}
-          onOpenChatInIsland={(id) => setIslandChatId(id)}
-          onOpenChatInApp={openSession}
-          onSend={(text) => islandSend(text)}
-          onNewChat={() => setIslandChatId(null)}
-          onStop={() => {
-            const ctx = islandChatId ? registry.bySession(islandChatId) : undefined;
-            if (ctx?.taskId) void signalrService.stopGeneration(ctx.taskId);
-          }}
-          onQuit={() => setIslandOn(false)}
-          onDaemonChange={setIslandOn}
-          islandModel={islandKind}
-          onIslandModelChange={setIslandKind}
-          quota={islandQuota}
-          onQuotaUse={() => void refreshUsage()}
-        />
-      )}
       </div>
     </DeviceTurnContext.Provider>
   );
