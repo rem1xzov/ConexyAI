@@ -59,6 +59,18 @@ internal static class IslandWindow
     private const int WmApp = 0x8000;
     private static readonly IntPtr HwndTopmost = new(-1);
 
+    // DWM_FRAME_OFF: Windows/DWM рисует для окна рамку, тень и Mica-подложку по ПРЯМОУГОЛЬНИКУ окна,
+    // а не по региону. Окно островка на весь экран (чтобы страница жила в своём вьюпорте), поэтому
+    // такая подложка накрывала всю верхнюю часть экрана тёмно-красным прямоугольником — пользователь
+    // видел «красную хуйню» вместо приложения под островком. Отключаем non-client рендеринг DWM и
+    // Mica: остаётся ровно то, что нарисовала страница и вырезал регион.
+    private const int DwmwaNcRenderingPolicy = 2;
+    private const int DwmwaWindowCornerPreference = 33;
+    private const int DwmwaSystemBackdropType = 38;
+    private const int DwmncrpDisabled = 2;
+    private const int DwmwcpDoNotRound = 1;
+    private const int DwmsbtNone = 1;
+
     private static readonly object Sync = new();
     private static readonly object LogSync = new();
     private static Mutex? _mutex;
@@ -552,12 +564,30 @@ internal static class IslandWindow
         SetWindowLongPtr(hwnd, GwlStyle, new IntPtr(style));
         var exStyle = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64() | WsExToolWindow;
         SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(exStyle));
+        DisableDwmFrame(hwnd);
         SetWindowPos(hwnd, HwndTopmost, 0, 0, width, height,
             SwpNoActivate | SwpFrameChanged | SwpShowWindow);
 
         var empty = CreateRectRgn(0, 0, 0, 0);
         if (empty != IntPtr.Zero)
             SetWindowRgn(hwnd, empty, true);
+    }
+
+    /// <summary>
+    /// DWM_FRAME_OFF: выключает у окна рамку/тень/Mica, которые DWM рисует по прямоугольнику окна.
+    /// Без этого над островком висела тёмная подложка на весь экран (окно-то на весь экран, а регион
+    /// DWM для подложки не учитывает). Ошибки игнорируем: на старых Windows этих атрибутов нет.
+    /// </summary>
+    private static void DisableDwmFrame(IntPtr hwnd)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var disabled = DwmncrpDisabled;
+        DwmSetWindowAttribute(hwnd, DwmwaNcRenderingPolicy, ref disabled, sizeof(int));
+        var none = DwmsbtNone;
+        DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref none, sizeof(int));
+        var noRound = DwmwcpDoNotRound;
+        DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref noRound, sizeof(int));
     }
 
     /// <summary>
@@ -578,6 +608,8 @@ internal static class IslandWindow
                     ShowWindow(hwnd, SwShowNoActivate);
                 SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0,
                     SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+                // Chromium/DWM могут вернуть окну рамку — подложка снова накрыла бы экран.
+                DisableDwmFrame(hwnd);
             }
         }
         catch (OperationCanceledException)
@@ -999,6 +1031,7 @@ internal static class IslandWindow
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int ellipseWidth, int ellipseHeight);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
     [DllImport("gdi32.dll")] private static extern int CombineRgn(IntPtr destination, IntPtr source1, IntPtr source2, int mode);
