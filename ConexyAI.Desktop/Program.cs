@@ -597,6 +597,34 @@ static int HooksCommand(string[] args)
     }
 }
 
+// ISLAND_SURVIVE: фоновая часть приложения — демон. Ждём, пока он возьмёт островок: иначе его
+// подхватит этот процесс и он исчезнет вместе с закрытым окном клиента.
+static bool EnsureBackgroundUi()
+{
+    if (!OperatingSystem.IsWindows() || !Daemon.EnsureRunning())
+        return false;
+    for (var attempt = 0; attempt < 50 && Daemon.IsRunning(); attempt++)
+    {
+        if (IslandWindow.IsOwnedByOtherProcess || !ClientConfig.LoadIslandEnabled())
+            return true;
+        Thread.Sleep(100);
+    }
+    return false;
+}
+
+// ISLAND_DESKTOP: «Открыть десктоп» на островке и в трее — показать главное окно приложения:
+// сначала поднимаем окно консоли, если оно есть, иначе открываем визуальный десктоп.
+static void OpenMainWindow(ServerClient server)
+{
+    var own = ClientWindow.FindOwnWindow();
+    if (own != IntPtr.Zero)
+    {
+        ClientWindow.Raise(own);
+        return;
+    }
+    _ = VisualDesktop.OpenAsync(server);
+}
+
 static async Task<int> ChatAsync(string[] args)
 {
     // CONSOLE_OWNERSHIP: интерактивный клиент стартует в консольном режиме — терминал принадлежит
@@ -718,31 +746,30 @@ static async Task<int> ChatAsync(string[] args)
     VisualDesktop.StartHotkey();
     // VISUAL_DESKTOP: если окно закрыли крестиком, консоль возвращается на экран сама.
     VisualDesktop.StartWatcher();
-    // ISLAND_WINDOW: островок-компаньон — отдельное окно поверх всех приложений по центру сверху
-    // (как раньше круглый пузырёк). Живёт, пока открыт клиент; /island off его выключает.
-    IslandWindow.Start(server, CancellationToken.None);
-    // TRAY_ICON: значок в трее — открыть Conexy, включить/выключить островок, «Закрыть Conexy».
-    TrayIcon.Start(
-        open: () =>
-        {
-            var own = ClientWindow.FindOwnWindow();
-            if (own != IntPtr.Zero)
-                ClientWindow.Raise(own);
-            else
-                _ = VisualDesktop.OpenAsync(server);
-        },
-        toggleIsland: () =>
-        {
-            var enabled = !ClientConfig.LoadIslandEnabled();
-            ClientConfig.SaveIslandEnabled(enabled);
-            if (enabled)
-                IslandWindow.Start(server, CancellationToken.None);
-            else
-                IslandWindow.Stop();
-            TrayIcon.Refresh();
-        },
-        islandEnabled: ClientConfig.LoadIslandEnabled,
-        quit: () => Environment.Exit(0));
+    // ISLAND_SURVIVE: трей и островок — фоновая часть приложения. Держим их в демоне: закрытие окна
+    // клиента крестиком больше не завершает приложение и не уносит островок с экрана, значок остаётся
+    // в трее. Полный выход — только из меню трея («Закрыть Conexy»).
+    var backgroundUi = EnsureBackgroundUi();
+    if (!backgroundUi)
+    {
+        // Демона нет (не запускается) — клиент держит островок и трей сам, как раньше.
+        IslandWindow.Start(server, CancellationToken.None, openDesktop: () => OpenMainWindow(server));
+        // TRAY_ICON: значок в трее — открыть Conexy, включить/выключить островок, «Закрыть Conexy».
+        TrayIcon.Start(
+            open: () => OpenMainWindow(server),
+            toggleIsland: () =>
+            {
+                var enabled = !ClientConfig.LoadIslandEnabled();
+                ClientConfig.SaveIslandEnabled(enabled);
+                if (enabled)
+                    IslandWindow.Start(server, CancellationToken.None, openDesktop: () => OpenMainWindow(server));
+                else
+                    IslandWindow.Stop();
+                TrayIcon.Refresh();
+            },
+            islandEnabled: ClientConfig.LoadIslandEnabled,
+            quit: () => Environment.Exit(0));
+    }
     AppDomain.CurrentDomain.ProcessExit += (_, _) =>
     {
         TrayIcon.Stop();
@@ -751,6 +778,7 @@ static async Task<int> ChatAsync(string[] args)
         if (!Daemon.IsRunning())
             IslandWindow.Stop();
     };
+
     var openVisual = args.Contains("--visual")
                      || (!args.Contains("--console") && ClientConfig.LoadVisualDefault());
     if (openVisual)
@@ -1446,7 +1474,7 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                         ClientConfig.SaveIslandEnabled(true);
                         ApprovalBadge.Reset();
                         Attention.Clear();
-                        IslandWindow.Start(server, CancellationToken.None);
+                        IslandWindow.Start(server, CancellationToken.None, openDesktop: () => OpenMainWindow(server));
                         TrayIcon.Refresh();
                         Ui.Info("Островок включён: он висит поверх всех приложений по центру сверху и при следующих запусках демона тоже.");
                     }

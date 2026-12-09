@@ -69,6 +69,7 @@ internal static class IslandWindow
     private static IntPtr _native;
     private static Thread? _nativeThread;
     private static Action? _quit;
+    private static Action? _openDesktop;
     private static volatile bool _dragging;
     private static volatile bool _shown;
     private static volatile bool _geomLogged;
@@ -109,6 +110,27 @@ internal static class IslandWindow
         get { lock (Sync) return _task is { IsCompleted: false }; }
     }
 
+    /// <summary>
+    /// ISLAND_OWNER: островок уже обслуживает другой процесс (демон). В этом случае клиент не трогает
+    /// островок и трей вовсе: они переживут закрытие его окна крестиком.
+    /// </summary>
+    public static bool IsOwnedByOtherProcess
+    {
+        get
+        {
+            if (!OperatingSystem.IsWindows())
+                return false;
+            try
+            {
+                using var existing = Mutex.OpenExisting(MutexName);
+                return true;
+            }
+            catch (WaitHandleCannotBeOpenedException) { return false; }
+            catch (UnauthorizedAccessException) { return true; }
+            catch (IOException) { return true; }
+        }
+    }
+
     public static string Describe()
     {
         var enabled = ClientConfig.LoadIslandEnabled();
@@ -125,7 +147,7 @@ internal static class IslandWindow
         });
     }
 
-    public static void Start(ServerClient? server, CancellationToken ct, Action? quit = null)
+    public static void Start(ServerClient? server, CancellationToken ct, Action? quit = null, Action? openDesktop = null)
     {
         if (!OperatingSystem.IsWindows())
             return;
@@ -158,6 +180,8 @@ internal static class IslandWindow
                 Log("мьютекс недоступен: " + ex.GetType().Name);
             }
             _quit = quit;
+            // ISLAND_DESKTOP: «Открыть десктоп» в меню команд островка — показать главное окно.
+            _openDesktop = openDesktop;
             _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var token = _cts.Token;
             _task = Task.Run(() => RunAsync(server, token), CancellationToken.None);
@@ -177,6 +201,7 @@ internal static class IslandWindow
             _task = null;
         }
         try { cts?.Cancel(); } catch (ObjectDisposedException) { }
+        _openDesktop = null;
         KillBrowser();
         DestroyNative();
         ClearState();
@@ -1065,6 +1090,11 @@ internal static class IslandWindow
                     break;
                 case "center":
                     CenterWindow();
+                    break;
+                case "desktop":
+                    // ISLAND_DESKTOP: «Открыть десктоп» — поднять главное окно приложения.
+                    try { _openDesktop?.Invoke(); }
+                    catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { Log("открыть десктоп: " + ex.GetType().Name); }
                     break;
                 case "off":
                     Log("островок выключен из настроек");

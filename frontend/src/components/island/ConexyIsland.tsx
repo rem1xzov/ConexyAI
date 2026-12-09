@@ -936,11 +936,14 @@ export function ConexyIsland(props: ConexyIslandProps) {
         break;
       }
       case 'hide': setSettings((s) => ({ ...s, autoHide: !s.autoHide })); break;
+      // ISLAND_DESKTOP: показать главное окно приложения. Островок — отдельное окно, поэтому команду
+      // выполняет демон: поднимает окно клиента (консоль) или открывает визуальный десктоп.
+      case 'desktop': postHost({ t: 'desktop' }); break;
       case 'reset': setPos(null); try { localStorage.removeItem(POS_KEY); } catch { /* ignore */ } break;
       case 'quit': onQuit?.(); break;
       default: setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'info', title: 'Неизвестная команда', body: command }]);
     }
-  }, [onOpenChat, onNewChat, onStop, onQuit, settings.passThrough]);
+  }, [onOpenChat, onNewChat, onStop, onQuit, settings.passThrough, postHost]);
 
   // Сквозной режим: после сворачивания остров снова засыпает, если курсор ушёл.
   useEffect(() => {
@@ -973,6 +976,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
   }, [messages, streaming, tab]);
 
   const commands = useMemo(() => [
+    { id: 'desktop', title: 'Открыть десктоп', run: () => runCommand('desktop') },
     { id: 'chat', title: 'Открыть чат', run: () => runCommand('chat') },
     { id: 'new', title: 'Новый чат', run: () => runCommand('new') },
     { id: 'stop', title: 'Остановить ход', run: () => runCommand('stop') },

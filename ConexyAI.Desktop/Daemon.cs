@@ -118,6 +118,40 @@ public static class Daemon
         };
 
         using var server = new ServerClient(config.ServerUrl, key);
+        // ISLAND_SURVIVE: значок в трее и островок — фоновая часть приложения, поэтому они поднимаются
+        // сразу и принадлежат демону. Закрытие окна клиента крестиком больше не завершает приложение:
+        // островок остаётся на экране, значок — в трее; полный выход — только из меню трея.
+        // Визуальный десктоп при старте демона не открывается: островок не зависит от него.
+        Action quitApp = () =>
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        };
+        // TRAY_ICON: значок в трее (как у круглого пузырька): открыть Conexy, включить/выключить
+        // островок, «Закрыть Conexy» — останавливает демон вместе с островком.
+        TrayIcon.Start(
+            open: () => OpenClientWindow(server),
+            toggleIsland: () => ToggleIsland(server, cts),
+            islandEnabled: ClientConfig.LoadIslandEnabled,
+            quit: quitApp,
+            log: Log);
+        // ISLAND_WINDOW: островок-компаньон — отдельное окно демона поверх всех приложений по центру
+        // сверху (как раньше круглый пузырёк). Живёт, пока работает демон; /island off выключает.
+        IslandWindow.Start(server, cts.Token, quit: quitApp, openDesktop: () => OpenClientWindow(server));
+        // ISLAND_HANDOFF: окно клиента могли закрыть прямо во время старта — островок ещё числится за
+        // умирающим процессом. Дожимаем владение в фоне, чтобы островок не исчез с экрана.
+        _ = Task.Run(async () =>
+        {
+            for (var attempt = 0; attempt < 20 && !cts.IsCancellationRequested; attempt++)
+            {
+                if (IslandWindow.IsRunning || !ClientConfig.LoadIslandEnabled())
+                    return;
+                try { await Task.Delay(TimeSpan.FromSeconds(2), cts.Token); }
+                catch (OperationCanceledException) { return; }
+                if (!cts.IsCancellationRequested && !IslandWindow.IsRunning && ClientConfig.LoadIslandEnabled())
+                    IslandWindow.Start(server, cts.Token, quit: quitApp, openDesktop: () => OpenClientWindow(server));
+            }
+        });
         var device = new DeviceTools(daemon: true, console: null, Log, server.GetGitHubTokenAsync);
         // LOCAL_MCP: Gmail, почта и локальные MCP — и в фоне: агент с сайта видит их, подтверждения идут на сайт.
         await using var local = new Mcp.LocalTools(device.Approver);
@@ -126,27 +160,6 @@ public static class Daemon
         device.Local = local;
         Log($"Локальные инструменты: {local.WantedToolCount} (Google: {(local.Google.Connected ? "подключён" : "нет")}, почта: {(local.Mail.Connected ? "подключена" : "нет")})");
         Log($"Демон запущен (v{Ui.Version}), сервер {server.BaseUrl}, проектов: {device.Projects.Projects.Count}. Журнал: {LogPath}");
-        // ISLAND_WINDOW: островок-компаньон — отдельное окно демона поверх всех приложений по центру
-        // сверху (как раньше круглый пузырёк). Живёт, пока работает демон; /island off выключает.
-        // Визуальный десктоп при старте демона больше НЕ открывается: островок не должен зависеть
-        // от него и не должен его запускать.
-        IslandWindow.Start(server, cts.Token, quit: () =>
-        {
-            try { cts.Cancel(); }
-            catch (ObjectDisposedException) { }
-        });
-        // TRAY_ICON: значок в трее (как у круглого пузырька): открыть Conexy, включить/выключить
-        // островок, «Закрыть Conexy» — останавливает демон вместе с островком.
-        TrayIcon.Start(
-            open: () => OpenClientWindow(server),
-            toggleIsland: () => ToggleIsland(server, cts),
-            islandEnabled: ClientConfig.LoadIslandEnabled,
-            quit: () =>
-            {
-                try { cts.Cancel(); }
-                catch (ObjectDisposedException) { }
-            },
-            log: Log);
         // CURSOR_REMOVED: кастомные курсоры агентов отключены; Start лишь возвращает системный курсор,
         // если прошлая версия клиента оставила его скрытым.
         CursorOverlay.Start();
@@ -229,7 +242,7 @@ public static class Daemon
             {
                 try { cts.Cancel(); }
                 catch (ObjectDisposedException) { }
-            });
+            }, openDesktop: () => OpenClientWindow(server));
         }
         else
         {
@@ -299,6 +312,33 @@ public static class Daemon
         for (var i = 0; i < 50 && IsRunning(); i++)
             Thread.Sleep(100);
         return !IsRunning();
+    }
+
+    /// <summary>
+    /// ISLAND_SURVIVE: поднимает фоновую часть приложения (демона), если её нет. Клиент вызывает это
+    /// при старте, чтобы трей и островок принадлежали демону и пережили закрытие окна клиента.
+    /// </summary>
+    public static bool EnsureRunning()
+    {
+        if (IsRunning())
+            return true;
+        if (!OperatingSystem.IsWindows())
+            return false;
+        try
+        {
+            Process.Start(new ProcessStartInfo(Environment.ProcessPath!, "daemon --background")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            });
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            return false;
+        }
+        for (var attempt = 0; attempt < 100 && !IsRunning(); attempt++)
+            Thread.Sleep(100);
+        return IsRunning();
     }
 
     /// <summary>Включён ли автозапуск при входе в Windows.</summary>
