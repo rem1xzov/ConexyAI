@@ -100,6 +100,8 @@ internal static class IslandWindow
 
     public static string LogPath => Path.Combine(ProjectStore.ConfigDir, "island-window.log");
     public static string ProfileDir => Path.Combine(ProjectStore.ConfigDir, ProfileFolderName);
+    /// <summary>MOVE_POS: сохранённая позиция окна островка (x,y) — восстанавливается при старте.</summary>
+    private static string PosFile => Path.Combine(ProfileDir, "island-window.pos");
     public static bool IsSupported => OperatingSystem.IsWindows() && VisualDesktop.FindBrowser() is not null;
 
     public static bool IsRunning
@@ -667,6 +669,57 @@ internal static class IslandWindow
         return mask;
     }
 
+    /// <summary>MOVE_POS: запоминаем, куда пользователь перетащил островок.</summary>
+    private static void SaveWindowPos()
+    {
+        var hwnd = _native;
+        if (hwnd == IntPtr.Zero || !GetWindowRect(hwnd, out var rect))
+            return;
+        try
+        {
+            Directory.CreateDirectory(ProfileDir);
+            File.WriteAllText(PosFile, rect.L.ToString(CultureInfo.InvariantCulture) + "," + rect.T.ToString(CultureInfo.InvariantCulture));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>MOVE_POS: позиция из прошлого запуска; невалидную/за пределами экрана игнорируем.</summary>
+    private static bool TryLoadWindowPos(int winW, int winH, out int x, out int y)
+    {
+        x = 0;
+        y = 0;
+        try
+        {
+            if (!File.Exists(PosFile))
+                return false;
+            var parts = File.ReadAllText(PosFile).Split(',');
+            if (parts.Length != 2
+                || !int.TryParse(parts[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var sx)
+                || !int.TryParse(parts[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var sy))
+                return false;
+            var screenW = GetSystemMetrics(0);
+            var screenH = GetSystemMetrics(1);
+            if (sx < -winW + 60 || sx > screenW - 60 || sy < -40 || sy > screenH - 60)
+                return false;
+            x = sx;
+            y = sy;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or FormatException or UnauthorizedAccessException) { return false; }
+    }
+
+    private static void CenterWindow()
+    {
+        var hwnd = _native;
+        if (hwnd == IntPtr.Zero || _winW <= 0)
+            return;
+        var x = (GetSystemMetrics(0) - _winW) / 2;
+        _winBaseX = x;
+        _winBaseY = 0;
+        SetWindowPos(hwnd, HwndTopmost, _winBaseX, _winBaseY, _winW, _winH, SwpNoActivate);
+        try { File.Delete(PosFile); } catch (IOException) { }
+    }
+
     private static async Task MirrorAsync(CdpClient cdp, int screenWidth, CancellationToken ct)
     {
         // FIXED_WINDOW: окно островка создаётся один раз в максимальном размере для текущего
@@ -723,8 +776,13 @@ internal static class IslandWindow
                     var maxH = Math.Min((int)Math.Round(430 * scale) + 8, (int)Math.Round(g.Ih * g.Dpr));
                     _winW = Math.Max(maxW, boxW);
                     _winH = Math.Max(maxH, boxH);
-                    _winBaseX = offsetX + viewportMidX - _winW / 2;
-                    _winBaseY = 0;
+                    if (!TryLoadWindowPos(_winW, _winH, out var savedX, out var savedY))
+                    {
+                        savedX = offsetX + viewportMidX - _winW / 2;
+                        savedY = 0;
+                    }
+                    _winBaseX = savedX;
+                    _winBaseY = savedY;
                     SetWindowPos(hwnd, HwndTopmost, _winBaseX, _winBaseY, _winW, _winH, SwpNoActivate);
                     _winReady = 1;
                 }
@@ -1000,8 +1058,13 @@ internal static class IslandWindow
                     if (hwnd != IntPtr.Zero)
                     {
                         ReleaseCapture();
+                        // Модальный цикл перемещения Windows: управление вернётся после отпускания мыши.
                         SendMessage(hwnd, WmNcLButtonDown, (IntPtr)HtCaption, IntPtr.Zero);
+                        SaveWindowPos();
                     }
+                    break;
+                case "center":
+                    CenterWindow();
                     break;
                 case "off":
                     Log("островок выключен из настроек");

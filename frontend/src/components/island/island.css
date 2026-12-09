@@ -282,7 +282,9 @@
   flex-direction: column;
   transform: translateZ(0);
   overscroll-behavior: contain;
-  scroll-behavior: smooth;
+  /* JS-скролл сам интерполирует позицию: CSS smooth конфликтует и даёт рывки. */
+  scroll-behavior: auto;
+  will-change: scroll-position;
   contain: paint;
 }
 
@@ -475,6 +477,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  will-change: scroll-position;
   display: flex;
   flex-direction: column;
   gap: 8px;

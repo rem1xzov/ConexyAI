@@ -203,12 +203,14 @@ interface Settings {
   accent: string;
   opacityCollapsed: number;
   opacityExpanded: number;
+  // MOVE_LOCK: разрешено ли перетаскивание островка (и сохраняется ли его позиция).
+  allowMove: boolean;
 }
 
 const ACCENTS = ['#0a84ff', '#bf5af2', '#ff375f', '#ff9f0a', '#ffd60a', '#30d158', '#f5f5f7'];
 
 function loadSettings(): Settings {
-  const base: Settings = { autoHide: false, passThrough: false, light: false, scale: 1, accent: '#0a84ff', opacityCollapsed: 1, opacityExpanded: 1 };
+  const base: Settings = { autoHide: false, passThrough: false, light: false, scale: 1, accent: '#0a84ff', opacityCollapsed: 1, opacityExpanded: 1, allowMove: true };
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) return { ...base, ...JSON.parse(raw) };
@@ -520,6 +522,66 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const chatEndRef = useRef<HTMLDivElement>(null);
   const cmdInputRef = useRef<HTMLInputElement>(null);
 
+  // ISLAND_SMOOTH_SCROLL: плавный инерционный скролл. CSS scroll-behavior даёт рывки при быстром
+  // колесе, поэтому перехватываем wheel на контейнере и плавно догоняем target через rAF
+  // (lerp с поправкой на deltaTime — одинаково плавно на 60/120/144 Гц).
+  const smoothWheelBound = useRef<WeakSet<HTMLElement>>(new WeakSet());
+  const attachSmoothWheel = useCallback((el: HTMLDivElement | null) => {
+    if (!el || smoothWheelBound.current.has(el))
+      return;
+    smoothWheelBound.current.add(el);
+    let target = el.scrollTop;
+    let current = el.scrollTop;
+    let raf = 0;
+    let last = 0;
+    let selfWrite = false;
+    const maxScroll = () => Math.max(0, el.scrollHeight - el.clientHeight);
+    const apply = () => {
+      el.scrollTop = current;
+      selfWrite = true;
+      requestAnimationFrame(() => { selfWrite = false; });
+    };
+    const tick = (ts: number) => {
+      if (!last) last = ts;
+      const dt = Math.min(64, ts - last);
+      last = ts;
+      const k = 1 - Math.pow(1 - 0.18, dt / 16.667);
+      current += (target - current) * k;
+      if (Math.abs(target - current) < 0.5) {
+        current = target;
+        apply();
+        raf = 0;
+        last = 0;
+        return;
+      }
+      apply();
+      raf = requestAnimationFrame(tick);
+    };
+    const onWheel = (e: WheelEvent) => {
+      // Ctrl+wheel — это зум браузера, не наш скролл.
+      if (e.ctrlKey)
+        return;
+      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY;
+      if (!dy)
+        return;
+      e.preventDefault();
+      target = Math.max(0, Math.min(maxScroll(), target + dy));
+      if (!raf) {
+        last = 0;
+        raf = requestAnimationFrame(tick);
+      }
+    };
+    // Пользователь тащит ползунок или скроллит тачпадом — синхронизируем цель с реальной позицией.
+    const onScroll = () => {
+      if (selfWrite)
+        return;
+      target = current = el.scrollTop;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('scroll', onScroll, { passive: true });
+  }, []);
+
+
   const running = phase === 'thinking' || phase === 'working' || phase === 'answering';
   const badge = (approvals > 0 || attention) && !clientFocused;
   const featured = widgets.find((w) => w.enabled !== false);
@@ -776,6 +838,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   function onPointerDown(e: React.PointerEvent) {
     if (e.button !== 0 || expandedRef.current) return;
+    // MOVE_LOCK: если перетаскивание запрещено — островок зафиксирован там, где стоит.
+    if (!settings.allowMove) return;
     const t = e.target as Element;
     if (t.closest('button, input, a, select, textarea, label')) return;
     // ISLAND_WINDOW: в отдельном окне островок перетаскивается как обычное окно — перемещение
@@ -1261,7 +1325,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
               </div>
             )}
 
-            <div className="island-panel__body">
+            <div className="island-panel__body" ref={attachSmoothWheel}>
               {/* ISLAND_TABS: одна обёртка на текущую вкладку. При смене вкладки она получает
                   композиторный переход opacity + micro-translate (140 мс), без blur/shadow/filter,
                   поэтому переключение не «прыгает» и не перестраивает layout вручную. */}
@@ -1300,7 +1364,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
               {tab === 'chat' && (
                 <div className="island-chat">
-                  <div className="island-chat__feed">
+                  <div className="island-chat__feed" ref={attachSmoothWheel}>
                     {messages.length === 0 && !streaming && (
                       <div className="island-empty">Спросите агента — ответ появится здесь и в большом чате.</div>
                     )}
@@ -1528,6 +1592,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
                     <div className="island-settings__row"><span>Автоскрытие</span><Switch checked={settings.autoHide} onChange={(v) => setSettings((s) => ({ ...s, autoHide: v }))} /></div>
                     <div className="island-settings__row"><span>Сквозной режим</span><Switch checked={settings.passThrough} onChange={(v) => runCommand('pass')} /></div>
                     <div className="island-settings__row"><span>Светлая тема</span><Switch checked={settings.light} onChange={(v) => setSettings((s) => ({ ...s, light: v }))} /></div>
+                    <div className="island-settings__row"><span>Перемещение островка</span><Switch checked={settings.allowMove} onChange={(v) => setSettings((s) => ({ ...s, allowMove: v }))} /></div>
                     <div className="island-settings__row">
                       <span>Размер · {Math.round(settings.scale * 100)}%</span>
                       {/* ISLAND_SCALE_STEP: размер меняется кнопками «−/+», без ползунка. Тащить
@@ -1580,7 +1645,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
                     </div>
                   </div>
                   <div className="island-settings__actions">
-                    <button type="button" className="island-pill-btn" onClick={() => { setPos(null); try { localStorage.removeItem(POS_KEY); } catch { /* ignore */ } }}>По центру</button>
+                    <button type="button" className="island-pill-btn" onClick={() => { setPos(null); try { localStorage.removeItem(POS_KEY); } catch { /* ignore */ } if (standalone) postHost({ t: 'center' }); }}>По центру</button>
                     <button type="button" className="island-pill-btn" onClick={() => { onAck?.(); onOpenChat?.(); setTab('chat'); }}>Открыть Conexy</button>
                     <button type="button" className="island-pill-btn island-pill-btn--danger" onClick={() => onQuit?.()}>Закрыть Conexy</button>
                   </div>
