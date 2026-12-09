@@ -3543,6 +3543,63 @@ export default function App() {
     try { console.log('@@island ' + JSON.stringify(payload)); } catch { /* ignore */ }
   }, []);
 
+  // ISLAND_SHELF: файлы, брошенные на островок из Проводника. Живут на «Полке», пока человек не
+  // отправит их в чат островка (тогда уходят обычными вложениями хода).
+  const [islandShelf, setIslandShelf] = useState<{ id: string; name: string; size: number; at: number; file: File }[]>([]);
+
+  /** File → TaskAttachment (data URL → чистый base64): формат, который принимает startCompletion. */
+  function islandFileToAttachment(file: File): Promise<TaskAttachment> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result ?? '');
+        const comma = result.indexOf(',');
+        resolve({
+          fileName: file.name,
+          contentBase64: comma >= 0 ? result.slice(comma + 1) : result,
+          contentType: file.type || 'application/octet-stream',
+        });
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('file read failed'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function islandSendFiles(files: File[]) {
+    if (!token || files.length === 0) return;
+    const existing = islandChatId ? sessionsRef.current.find((s) => s.id === islandChatId) : null;
+    if (existing && (registry.bySession(existing.id) || isSessionStreaming(existing))) {
+      showToast(t('sync.turnInFlight'));
+      return;
+    }
+    const title = files.length === 1 ? files[0].name : `Файлы (${files.length})`;
+    const targetId = existing?.id ?? uid();
+    if (!existing) {
+      const session: ChatSession = {
+        id: targetId,
+        title: title.slice(0, 48) || 'Чат островка',
+        status: 'Idle',
+        model: islandModelId,
+        kind: 'projects',
+        messages: [],
+        createdAt: Date.now(),
+      };
+      setSessions((prev) => [session, ...prev]);
+      setIslandChatId(targetId);
+    }
+    let attachments: TaskAttachment[];
+    try {
+      attachments = await Promise.all(files.map(islandFileToAttachment));
+    } catch {
+      showToast(t('sync.turnInFlight'));
+      return;
+    }
+    const text = files.length === 1
+      ? `Посмотри файл «${files[0].name}» с полки островка`
+      : `Посмотри файлы с полки островка (${files.length})`;
+    void startCompletion(targetId, text, attachments, true).then(notifyOutcome);
+  }
+
   function islandSend(text: string) {
     if (!token || !text.trim()) return;
     const existing = islandChatId ? sessionsRef.current.find((s) => s.id === islandChatId) : null;
@@ -4271,6 +4328,23 @@ export default function App() {
             onIslandModelChange={setIslandKind}
             quota={islandQuota}
             onQuotaUse={() => void refreshUsage()}
+            files={islandShelf.map(({ id, name, size, at }) => ({ id, name, size, at }))}
+            onRemoveFile={(id) => setIslandShelf((prev) => prev.filter((f) => f.id !== id))}
+            onFilesDropped={(list) => {
+              const added = list.map((file) => ({
+                id: `${Date.now()}-${file.name}-${Math.random().toString(36).slice(2, 8)}`,
+                name: file.name,
+                size: file.size,
+                at: Date.now(),
+                file,
+              }));
+              setIslandShelf((prev) => [...prev, ...added]);
+            }}
+            onSendFiles={() => {
+              const files = islandShelf.map((f) => f.file);
+              setIslandShelf([]);
+              void islandSendFiles(files);
+            }}
           />
         )}
       </div>
