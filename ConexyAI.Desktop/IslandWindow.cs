@@ -74,7 +74,6 @@ internal static class IslandWindow
     private static volatile bool _shown;
     private static volatile bool _geomLogged;
     private static volatile bool _paintErrorLogged;
-    private static volatile bool _captureErrorLogged;
     private static int _winReady;
     private static int _winW, _winH, _winBaseX, _winBaseY;
     private static int _hitX, _hitY, _hitW, _hitH, _hitRad;
@@ -82,17 +81,17 @@ internal static class IslandWindow
 
     private static int _frames;
     private static int _browserPid;
-    // SCREENCAST: кадры страницы приходят событиями Page.screencastFrame (compositor сам решает,
-    // когда рисовать) — это в разы дешевле, чем Page.captureScreenshot на каждый кадр.
-    private static readonly object FrameSync = new();
-    private static byte[]? _frameJpeg;
-    private static int _frameSession;
-    private static int _frameSerial;
     private static WindowMapping? _mapping;
     private static readonly object MapSync = new();
     private static readonly System.Collections.Concurrent.ConcurrentQueue<string> _input = new();
     private static Geometry? _geom;
     private static readonly object GeomSync = new();
+    // MASK_CACHE: альфа-маска силуэта пересчитывается только при изменении геометрии (раскрытие/
+    // сворачивание/масштаб), а не на каждый кадр — построение GDI+ GraphicsPath на каждом кадре и было
+    // одной из причин падения FPS.
+    private static byte[]? _maskCache;
+    private static int _maskW, _maskH;
+    private static Geometry _maskGeom;
 
     private readonly record struct WindowMapping(int Left, int Top, double Dpr);
     private readonly record struct Geometry(
@@ -581,7 +580,6 @@ internal static class IslandWindow
         _dragging = false;
         _geomLogged = false;
         _paintErrorLogged = false;
-        _captureErrorLogged = false;
         _frames = 0;
         _winReady = 0;
         _winW = 0;
@@ -708,6 +706,34 @@ internal static class IslandWindow
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
+    /// <summary>
+    /// MOVE_ISLAND: ручной перенос layered-окна по смещению курсора от точки нажатия. Двигаем ТОЛЬКО
+    /// окно (меняется winRect), а _winBaseX/_winBaseY оставляем якорем — иначе dstX = offsetX + g.X -
+    /// _winBaseX скомпенсирует смещение и остров визуально останется на месте. По отпусканию сохраняем.
+    /// </summary>
+    private static void DragMove(IntPtr hwnd, CancellationToken ct)
+    {
+        try
+        {
+            if (hwnd == IntPtr.Zero || !GetCursorPos(out var start) || !GetWindowRect(hwnd, out var startRect))
+                return;
+            while (!ct.IsCancellationRequested && (GetAsyncKeyState(VkLeftButton) & 0x8000) != 0)
+            {
+                GetCursorPos(out var cur);
+                var nx = startRect.L + (cur.X - start.X);
+                var ny = startRect.T + (cur.Y - start.Y);
+                SetWindowPos(hwnd, HwndTopmost, nx, ny, _winW, _winH, SwpNoActivate | SwpNoZOrder);
+                Thread.Sleep(6);
+            }
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+        finally
+        {
+            _dragging = false;
+            SaveWindowPos();
+        }
+    }
+
     /// <summary>MOVE_POS: позиция из прошлого запуска; невалидную/за пределами экрана игнорируем.</summary>
     private static bool TryLoadWindowPos(int winW, int winH, out int x, out int y)
     {
@@ -750,6 +776,9 @@ internal static class IslandWindow
         // FIXED_WINDOW: окно островка создаётся один раз в максимальном размере для текущего
         // масштаба и НЕ двигается/не ресайзится на кадрах анимации (это и было причиной фризов DWM
         // и чёрных углов). Кадр страницы режется по силуэту и вклеивается в фиксированный буфер.
+        // FPS: снимаем clip-область (только сам островок), а не весь вьюпорт, а альфа-маску кешируем
+        // по геометрии — на кадр остаются лишь декод маленького JPEG-кропа, альфа-перемножение и
+        // UpdateLayeredWindow (раньше маска строилась через GDI+ на каждом кадре и резала FPS).
         var id = 720000;
         var screenDc = GetDC(IntPtr.Zero);
         var memDc = CreateCompatibleDC(screenDc);
@@ -758,6 +787,7 @@ internal static class IslandWindow
         var dibH = 0;
         IntPtr pixels = IntPtr.Zero;
         byte[]? zero = null;
+        byte[]? boxBuf = null;
         var fpsWatch = System.Diagnostics.Stopwatch.StartNew();
         var framesInWindow = 0;
         try
@@ -801,14 +831,19 @@ internal static class IslandWindow
                     var maxH = Math.Min((int)Math.Round(430 * scale) + 8, (int)Math.Round(g.Ih * g.Dpr));
                     _winW = Math.Max(maxW, boxW);
                     _winH = Math.Max(maxH, boxH);
-                    if (!TryLoadWindowPos(_winW, _winH, out var savedX, out var savedY))
+                    // MOVE_ISLAND: _winBaseX/_winBaseY — ЯКОРЬ, относительно которого остров центрирован
+                    // внутри окна. Он не меняется ни при перетаскивании, ни при восстановлении позиции
+                    // (иначе dstX скомпенсирует смещение и остров снова окажется по центру).
+                    _winBaseX = offsetX + viewportMidX - _winW / 2;
+                    _winBaseY = 0;
+                    var winX = _winBaseX;
+                    var winY = _winBaseY;
+                    if (TryLoadWindowPos(_winW, _winH, out var savedX, out var savedY))
                     {
-                        savedX = offsetX + viewportMidX - _winW / 2;
-                        savedY = 0;
+                        winX = savedX;
+                        winY = savedY;
                     }
-                    _winBaseX = savedX;
-                    _winBaseY = savedY;
-                    SetWindowPos(hwnd, HwndTopmost, _winBaseX, _winBaseY, _winW, _winH, SwpNoActivate);
+                    SetWindowPos(hwnd, HwndTopmost, winX, winY, _winW, _winH, SwpNoActivate);
                     _winReady = 1;
                 }
 
@@ -843,11 +878,6 @@ internal static class IslandWindow
                 }
                 catch (Exception ex) when (ex is JsonException or KeyNotFoundException or FormatException)
                 {
-                    if (!_captureErrorLogged)
-                    {
-                        _captureErrorLogged = true;
-                        Log("кадр: ошибка captureScreenshot: " + ex.GetType().Name);
-                    }
                     await Task.Delay(15, ct);
                     continue;
                 }
@@ -861,6 +891,7 @@ internal static class IslandWindow
                     var bh = crop.Height;
                     if (bw <= 0 || bh <= 0)
                         continue;
+
                     if (dib == IntPtr.Zero || dibW != _winW || dibH != _winH)
                     {
                         if (dib != IntPtr.Zero)
@@ -890,32 +921,51 @@ internal static class IslandWindow
                         zero = new byte[total];
                     Marshal.Copy(zero, 0, pixels, total);
 
-                    var mask = BuildAlphaMask(g, bw, bh);
+                    // MASK_CACHE: маска строится один раз на геометрию, а не на каждый кадр.
+                    byte[] mask;
+                    if (_maskCache is not null && _maskW == bw && _maskH == bh && _maskGeom == g)
+                    {
+                        mask = _maskCache;
+                    }
+                    else
+                    {
+                        mask = BuildAlphaMask(g, bw, bh);
+                        _maskCache = mask;
+                        _maskW = bw;
+                        _maskH = bh;
+                        _maskGeom = g;
+                    }
+
+                    var boxStride = bw * 4;
+                    if (boxBuf is null || boxBuf.Length < boxStride * bh)
+                        boxBuf = new byte[boxStride * bh];
+
                     var bits = crop.LockBits(new System.Drawing.Rectangle(0, 0, bw, bh),
                         System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
                     try
                     {
-                        var rowBytes = bw * 4;
-                        var src = new byte[rowBytes * bh];
-                        Marshal.Copy(bits.Scan0, src, 0, src.Length);
-                        for (var i = 0; i < src.Length; i += 4)
-                            src[i + 3] = (byte)((src[i + 3] * mask[i / 4]) / 255);
-                        var firstRow = Math.Max(0, -dstY);
-                        var lastRow = Math.Min(bh, _winH - dstY);
-                        var firstCol = Math.Max(0, -dstX);
-                        var lastCol = Math.Min(bw, _winW - dstX);
-                        if (firstRow >= lastRow || firstCol >= lastCol)
-                            continue;
-                        var chunk = (lastCol - firstCol) * 4;
-                        for (var row = firstRow; row < lastRow; row++)
-                        {
-                            var target = (dstX + firstCol) * 4 + (dstY + row) * winStride;
-                            Marshal.Copy(src, row * rowBytes + firstCol * 4, IntPtr.Add(pixels, target), chunk);
-                        }
+                        Marshal.Copy(bits.Scan0, boxBuf, 0, boxStride * bh);
+                        // Прозрачность задаёт ТОЛЬКО альфа-маска, RGB не преумножаем (иначе на кромке
+                        // появляется тёмная/белая окантовка — см. BUILD_ALPHA_MASK).
+                        for (var i = 0; i < boxStride * bh; i += 4)
+                            boxBuf[i + 3] = (byte)(boxBuf[i + 3] * mask[i / 4] / 255);
                     }
                     finally
                     {
                         crop.UnlockBits(bits);
+                    }
+
+                    var firstRow = Math.Max(0, -dstY);
+                    var lastRow = Math.Min(bh, _winH - dstY);
+                    var firstCol = Math.Max(0, -dstX);
+                    var lastCol = Math.Min(bw, _winW - dstX);
+                    if (firstRow >= lastRow || firstCol >= lastCol)
+                        continue;
+                    var chunk = (lastCol - firstCol) * 4;
+                    for (var row = firstRow; row < lastRow; row++)
+                    {
+                        var target = (dstX + firstCol) * 4 + (dstY + row) * winStride;
+                        Marshal.Copy(boxBuf, row * boxStride + firstCol * 4, IntPtr.Add(pixels, target), chunk);
                     }
 
                     var dstPoint = new Point { X = winRect.L, Y = winRect.T };
@@ -1022,31 +1072,6 @@ internal static class IslandWindow
 
     private static void HandleMessage(string message, CancellationTokenSource runCts)
     {
-        // SCREENCAST: кадр страницы → в очередь зеркала (ack делается уже после отрисовки).
-        if (message.Contains("\"Page.screencastFrame\"", StringComparison.Ordinal))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(message);
-                if (doc.RootElement.TryGetProperty("params", out var parameters)
-                    && parameters.TryGetProperty("data", out var dataElement)
-                    && dataElement.GetString() is { Length: > 0 } data
-                    && parameters.TryGetProperty("sessionId", out var sessionElement)
-                    && sessionElement.TryGetInt32(out var sessionId))
-                {
-                    var bytes = Convert.FromBase64String(data);
-                    lock (FrameSync)
-                    {
-                        _frameJpeg = bytes;
-                        _frameSession = sessionId;
-                        _frameSerial++;
-                        Monitor.PulseAll(FrameSync);
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is JsonException or FormatException) { }
-            return;
-        }
         if (!message.Contains("@@island", StringComparison.Ordinal))
         {
             return;
@@ -1078,14 +1103,16 @@ internal static class IslandWindow
                     ApplyGeometry(payload);
                     break;
                 case "drag":
-                    _dragging = true;
-                    var hwnd = _native;
-                    if (hwnd != IntPtr.Zero)
+                    // MOVE_ISLAND: двигаем layered-окно сами по смещению курсора. WM_NCLBUTTONDOWN с
+                    // HTCAPTION на окне без WS_CAPTION не всегда запускает штатный перенос — ручной
+                    // цикл надёжен и не блокирует CDP-приёмник (бежит в отдельном Task).
                     {
-                        ReleaseCapture();
-                        // Модальный цикл перемещения Windows: управление вернётся после отпускания мыши.
-                        SendMessage(hwnd, WmNcLButtonDown, (IntPtr)HtCaption, IntPtr.Zero);
-                        SaveWindowPos();
+                        var hwnd = _native;
+                        if (hwnd != IntPtr.Zero && !_dragging)
+                        {
+                            _dragging = true;
+                            _ = Task.Run(() => DragMove(hwnd, runCts.Token));
+                        }
                     }
                     break;
                 case "center":

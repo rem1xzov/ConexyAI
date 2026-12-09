@@ -753,7 +753,7 @@ static async Task<int> ChatAsync(string[] args)
     if (!backgroundUi)
     {
         // Демона нет (не запускается) — клиент держит островок и трей сам, как раньше.
-        IslandWindow.Start(server, CancellationToken.None, openDesktop: () => OpenMainWindow(server));
+        IslandWindow.Start(server, CancellationToken.None, openDesktop: () => _ = VisualDesktop.OpenAsync(server));
         // TRAY_ICON: значок в трее — открыть Conexy, включить/выключить островок, «Закрыть Conexy».
         TrayIcon.Start(
             open: () => OpenMainWindow(server),
@@ -762,7 +762,7 @@ static async Task<int> ChatAsync(string[] args)
                 var enabled = !ClientConfig.LoadIslandEnabled();
                 ClientConfig.SaveIslandEnabled(enabled);
                 if (enabled)
-                    IslandWindow.Start(server, CancellationToken.None, openDesktop: () => OpenMainWindow(server));
+                    IslandWindow.Start(server, CancellationToken.None, openDesktop: () => _ = VisualDesktop.OpenAsync(server));
                 else
                     IslandWindow.Stop();
                 TrayIcon.Refresh();
@@ -1474,7 +1474,7 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                         ClientConfig.SaveIslandEnabled(true);
                         ApprovalBadge.Reset();
                         Attention.Clear();
-                        IslandWindow.Start(server, CancellationToken.None, openDesktop: () => OpenMainWindow(server));
+                        IslandWindow.Start(server, CancellationToken.None, openDesktop: () => _ = VisualDesktop.OpenAsync(server));
                         TrayIcon.Refresh();
                         Ui.Info("Островок включён: он висит поверх всех приложений по центру сверху и при следующих запусках демона тоже.");
                     }

@@ -13,7 +13,7 @@
 // Функционал старого пузырька перенесён целиком: клик открывает Conexy и гасит значки, перетаскивание
 // ТОЛЬКО за свёрнутую пилюлю, брошенные файлы → полка, янтарный значок подтверждения, показ при
 // активном демоне, «Открыть/Закрыть Conexy» в настройках.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AssistantContent } from '../artifacts/AssistantContent';
 import { ThinkingStep } from '../ThinkingStep';
 import { StatusLane } from '../motion/StatusLane';
@@ -425,7 +425,8 @@ export function generateWidgetLocally(prompt: string, current?: WidgetSpec): Wid
 function Companion({ svgRef, eyesRef, size = 24 }: { svgRef?: React.Ref<SVGGElement>; eyesRef?: React.Ref<SVGGElement>; size?: number }) {
   return (
     <svg className="island-companion" width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
-      <g ref={svgRef}>
+      {/* ISLAND_CLOUD_ANIM: покачивание облачка — чисто CSS (@keyframes translate3d), без rAF/React. */}
+      <g ref={svgRef} className="island-companion__cloud">
         <g fill="currentColor">
           <ellipse cx="22" cy="30" rx="9" ry="9" />
           <ellipse cx="32" cy="24" rx="12" ry="12" />
@@ -440,6 +441,74 @@ function Companion({ svgRef, eyesRef, size = 24 }: { svgRef?: React.Ref<SVGGElem
     </svg>
   );
 }
+
+/**
+ * ISLAND_COMPANION: облачко качается CSS-кейфреймами, глаза следят за курсором в собственном rAF.
+ * Компонент изолирован memo'ом — тик глаз и качание не перерисовывают всё дерево островка.
+ */
+const AnimatedCompanion = memo(function AnimatedCompanion({ frameRef, pointerRef, phase }: {
+  frameRef: React.RefObject<HTMLDivElement | null>;
+  pointerRef: React.MutableRefObject<{ x: number; y: number }>;
+  phase: IslandPhase;
+}) {
+  const svgRef = useRef<SVGGElement>(null);
+  const eyesRef = useRef<SVGGElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    let nextBlink = performance.now() + 1500;
+    let blinkUntil = 0;
+    // ISLAND_FRAME_CACHE: прямоугольник пилюли меряем не каждый кадр — getBoundingClientRect в
+    // горячем цикле заставлял браузер синхронно пересчитывать layout.
+    let rect = { left: 0, top: 0, width: 0, height: 0 };
+    let measuredAt = 0;
+    const tick = (t: number) => {
+      raf = requestAnimationFrame(tick);
+      const frame = frameRef.current;
+      if (!frame) return;
+      if (t - measuredAt > 250) {
+        const r = frame.getBoundingClientRect();
+        rect = { left: r.left, top: r.top, width: r.width, height: r.height };
+        measuredAt = t;
+      }
+      const p = pointerRef.current;
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const eyes = eyesRef.current;
+      if (!eyes) return;
+      if (t > nextBlink) {
+        blinkUntil = t + 130;
+        nextBlink = t + 2200 + Math.random() * 3000;
+      }
+      const blink = t < blinkUntil;
+      let ex = 0;
+      let ey = 0;
+      const lx = p.x - cx;
+      const ly = p.y - cy;
+      const dist2 = Math.hypot(lx, ly);
+      if (dist2 > 1 && dist2 < 220) {
+        ex = Math.max(-2.2, Math.min(2.2, lx / 34));
+        ey = Math.max(-1.6, Math.min(1.6, ly / 44));
+      }
+      if (phase === 'thinking') ey = -1.4;
+      eyes.setAttribute('transform', `translate(${ex.toFixed(2)} ${ey.toFixed(2)}) scale(1 ${blink ? 0.18 : 1})`);
+      eyes.style.transformOrigin = '32px 32px';
+      eyes.style.transformBox = 'view-box';
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [frameRef, pointerRef, phase]);
+  return <Companion svgRef={svgRef} eyesRef={eyesRef} size={28} />;
+});
+
+/** ISLAND_CLOCK: часы тикают в изолированном memo-компоненте, не перерисовывая остров. */
+const IslandClock = memo(function IslandClock() {
+  const [t, setT] = useState(() => fmtClock(new Date()));
+  useEffect(() => {
+    const id = window.setInterval(() => setT(fmtClock(new Date())), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return <span className="island-pill__clock">{t}</span>;
+});
 
 function Equalizer() {
   return (
@@ -484,9 +553,11 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const [cmdQuery, setCmdQuery] = useState('');
   const [clipQuery, setClipQuery] = useState('');
   const [draft, setDraft] = useState('');
-  const [clock, setClock] = useState(() => fmtClock(new Date()));
   const [elapsed, setElapsed] = useState(0);
   const [now, setNow] = useState(() => Date.now());
+  // ISLAND_COLLAPSE: держит раскрытую панель смонтированной, пока width/height-морф сворачивания не
+  // закончится — иначе на уводе мыши мелькал пустой серый прямоугольник вместо содержимого.
+  const [collapsing, setCollapsing] = useState(false);
 
   // Мастерская
   const [widgets, setWidgets] = useState<WidgetSpec[]>(loadWidgets);
@@ -505,15 +576,14 @@ export function ConexyIsland(props: ConexyIslandProps) {
   // прямоугольник с overflow:hidden — жидкий SVG-силуэт и «капля» удалены, демон режет окно
   // rounded-rect альфа-маской, а box в @@island geometry совпадает с нарисованной пилюлей.
   const frameRef = useRef<HTMLDivElement>(null);
-  const cloudRef = useRef<SVGGElement>(null);
-  const eyesRef = useRef<SVGGElement>(null);
   const pointerRef = useRef({ x: -9999, y: -9999 });
   // ISLAND_HOVER: состояние наведения живёт в таймерах (открытие 110 мс, закрытие 120 мс):
   // повторные enter/leave на кромке не перезапускают раскрытие и не дёргают остров каждый кадр.
   const hoverTimer = useRef<number | null>(null);
   const leaveTimer = useRef<number | null>(null);
+  const collapseTimer = useRef<number | null>(null);
   const hideTimer = useRef<number | null>(null);
-  const dragRef = useRef<{ startX: number; startY: number; baseX: number; baseY: number; moved: boolean } | null>(null);
+  const dragRef = useRef<{ startX: number; startY: number; baseX: number; baseY: number; moved: boolean; expanded: boolean } | null>(null);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
   const pinnedRef = useRef(pinned);
@@ -521,77 +591,6 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const lastCardId = useRef(0);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const cmdInputRef = useRef<HTMLInputElement>(null);
-
-  // ISLAND_SMOOTH_SCROLL: плавный инерционный скролл. CSS scroll-behavior даёт рывки при быстром
-  // колесе, поэтому перехватываем wheel на контейнере и плавно догоняем target через rAF
-  // (lerp с поправкой на deltaTime — одинаково плавно на 60/120/144 Гц).
-  const smoothWheelBound = useRef<WeakSet<HTMLElement>>(new WeakSet());
-  const attachSmoothWheel = useCallback((el: HTMLDivElement | null) => {
-    if (!el || smoothWheelBound.current.has(el))
-      return;
-    smoothWheelBound.current.add(el);
-    let target = el.scrollTop;
-    let current = el.scrollTop;
-    let raf = 0;
-    let last = 0;
-    let selfWrite = false;
-    const maxScroll = () => Math.max(0, el.scrollHeight - el.clientHeight);
-    const apply = () => {
-      el.scrollTop = current;
-      selfWrite = true;
-      requestAnimationFrame(() => { selfWrite = false; });
-    };
-    const tick = (ts: number) => {
-      if (!last) last = ts;
-      const dt = Math.min(64, ts - last);
-      last = ts;
-      const k = 1 - Math.pow(1 - 0.18, dt / 16.667);
-      current += (target - current) * k;
-      if (Math.abs(target - current) < 0.5) {
-        current = target;
-        apply();
-        raf = 0;
-        last = 0;
-        return;
-      }
-      apply();
-      raf = requestAnimationFrame(tick);
-    };
-    const onWheel = (e: WheelEvent) => {
-      // Ctrl+wheel — это зум браузера, не наш скролл.
-      if (e.ctrlKey)
-        return;
-      const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY;
-      if (!dy)
-        return;
-      const max = maxScroll();
-      // Нечего скроллить — не перехватываем колесо (иначе страница/предок теряет событие).
-      if (max <= 0)
-        return;
-      e.preventDefault();
-      target = Math.max(0, Math.min(max, target + dy));
-      if (!raf) {
-        last = 0;
-        raf = requestAnimationFrame(tick);
-      }
-    };
-    // Пользователь тащит ползунок или скроллит тачпадом — синхронизируем цель с реальной позицией.
-    const onScroll = () => {
-      if (selfWrite)
-        return;
-      target = current = el.scrollTop;
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    el.addEventListener('scroll', onScroll, { passive: true });
-  }, []);
-  // События вешаем и эффектом: контейнеры (тело панели / лента чата) монтируются при раскрытии и
-  // смене вкладки, а ref-колбэк не всегда получает их повторно. WeakSet в attachSmoothWheel
-  // защищает от двойной подписки.
-  useEffect(() => {
-    attachSmoothWheel(document.querySelector('.island-panel__body') as HTMLDivElement | null);
-    attachSmoothWheel(document.querySelector('.island-chat__feed') as HTMLDivElement | null);
-  }, [attachSmoothWheel, expanded, tab]);
-
 
   const running = phase === 'thinking' || phase === 'working' || phase === 'answering';
   const badge = (approvals > 0 || attention) && !clientFocused;
@@ -670,10 +669,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      setClock(fmtClock(new Date()));
       setNow(Date.now());
       if (turnStartedAt) setElapsed(Date.now() - turnStartedAt);
-    }, 500);
+    }, 1000);
     return () => window.clearInterval(id);
   }, [turnStartedAt]);
 
@@ -700,65 +698,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
     return () => { if (hideTimer.current) window.clearTimeout(hideTimer.current); };
   }, [settings.autoHide]);
 
-  // ISLAND_COMPANION: единственное, что осталось анимировать в rAF, — компаньон: облако мягко
-  // покачивается, глаза следят за курсором и моргают. Жидкая кромка, «капля» и многоугольник
-  // региона окна удалены: демон режет окно ровным скруглённым прямоугольником (rounded-rect mask).
-  useEffect(() => {
-    let raf = 0;
-    let phaseAcc = 0;
-    let nextBlink = performance.now() + 1500;
-    let blinkUntil = 0;
-    let last = performance.now();
-    // ISLAND_FRAME_CACHE: прямоугольник пилюли меряем не каждый кадр. getBoundingClientRect в
-    // горячем цикле заставлял браузер синхронно пересчитывать layout во время морфа width/height.
-    let rect = { left: 0, top: 0, width: 0, height: 0 };
-    let measuredAt = 0;
-
-    const tick = (t: number) => {
-      raf = requestAnimationFrame(tick);
-      const dt = Math.min(64, t - last);
-      last = t;
-      phaseAcc += dt * 0.0022;
-
-      const frame = frameRef.current;
-      if (!frame) return;
-      if (t - measuredAt > 250) {
-        const r = frame.getBoundingClientRect();
-        rect = { left: r.left, top: r.top, width: r.width, height: r.height };
-        measuredAt = t;
-      }
-      // Глаза компаньона смотрят на курсор относительно центра пилюли.
-      const p = pointerRef.current;
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-
-      const cloud = cloudRef.current;
-      const eyes = eyesRef.current;
-      if (cloud) cloud.setAttribute('transform', `translate(0 ${(Math.sin(phaseAcc) * 2.2).toFixed(2)})`);
-      if (eyes) {
-        if (t > nextBlink) {
-          blinkUntil = t + 130;
-          nextBlink = t + 2200 + Math.random() * 3000;
-        }
-        const blink = t < blinkUntil;
-        let ex = 0;
-        let ey = 0;
-        const lx = p.x - cx;
-        const ly = p.y - cy;
-        const dist2 = Math.hypot(lx, ly);
-        if (dist2 > 1 && dist2 < 220) {
-          ex = Math.max(-2.2, Math.min(2.2, lx / 34));
-          ey = Math.max(-1.6, Math.min(1.6, ly / 44));
-        }
-        if (phase === 'thinking') ey = -1.4;
-        eyes.setAttribute('transform', `translate(${ex.toFixed(2)} ${ey.toFixed(2)}) scale(1 ${blink ? 0.18 : 1})`);
-        eyes.style.transformOrigin = '32px 32px';
-        eyes.style.transformBox = 'view-box';
-      }
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [phase]);
+  // ISLAND_COMPANION: покачивание облачка и глаза компаньона вынесены в изолированный memo-компонент
+  // AnimatedCompanion (CSS-кейфреймы + собственный rAF) — дерево островка больше не анимируется в rAF.
 
   // ISLAND_GEOMETRY: сообщаем демону РЕАЛЬНУЮ форму и позицию островка. Канал — console.log: демон
   // слушает его через remote-debugging порт headless-браузера, который сам же и запустил (без
@@ -816,16 +757,36 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   const open = useCallback((why: 'hover' | 'pin') => {
     cancelHoverTimers();
+    if (collapseTimer.current) { window.clearTimeout(collapseTimer.current); collapseTimer.current = null; }
+    setCollapsing(false);
     if (why === 'pin') setPinned(true);
     setExpanded(true);
     setAutoHidden(false);
   }, [cancelHoverTimers]);
+
+  // ISLAND_COLLAPSE: сворачиваем через общий ход (морф + удержание панели 520 мс), чтобы ни крестик,
+  // ни Escape, ни кнопка «Свернуть» не мигали пустым прямоугольником.
+  const collapse = useCallback(() => {
+    const wasExpanded = expandedRef.current;
+    setPinned(false);
+    setExpanded(false);
+    setCmdOpen(false);
+    if (!wasExpanded) return;
+    setCollapsing(true);
+    if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
+    collapseTimer.current = window.setTimeout(() => {
+      collapseTimer.current = null;
+      setCollapsing(false);
+    }, 520);
+  }, []);
 
   function onEnter() {
     if (settings.passThrough && !pinned) return;
     // Уже раскрыт или открытие уже запланировано — ничего не перезапускаем.
     if (expandedRef.current || hoverTimer.current) {
       if (leaveTimer.current) { window.clearTimeout(leaveTimer.current); leaveTimer.current = null; }
+      if (collapseTimer.current) { window.clearTimeout(collapseTimer.current); collapseTimer.current = null; }
+      setCollapsing(false);
       return;
     }
     hoverTimer.current = window.setTimeout(() => {
@@ -842,21 +803,22 @@ export function ConexyIsland(props: ConexyIslandProps) {
     leaveTimer.current = window.setTimeout(() => {
       leaveTimer.current = null;
       if (pinnedRef.current || !expandedRef.current) return;
-      setExpanded(false);
-      setCmdOpen(false);
+      collapse();
     }, 120);
   }
 
   function onPointerDown(e: React.PointerEvent) {
-    if (e.button !== 0 || expandedRef.current) return;
+    if (e.button !== 0) return;
     // MOVE_LOCK: если перетаскивание запрещено — островок зафиксирован там, где стоит.
     if (!settings.allowMove) return;
     const t = e.target as Element;
     if (t.closest('button, input, a, select, textarea, label')) return;
+    // В раскрытом виде тащим только за шапку (табы/кнопки/поля/списки не запускают перенос).
+    if (expandedRef.current && !t.closest('.island-panel__head')) return;
     // ISLAND_WINDOW: в отдельном окне островок перетаскивается как обычное окно — перемещение
     // начинает сама Windows (демон получает @@island drag), а страница позицию не сдвигает.
     const base = standalone ? { x: 0, y: 0 } : (pos ?? { x: 0, y: 0 });
-    dragRef.current = { startX: e.clientX, startY: e.clientY, baseX: base.x, baseY: base.y, moved: false };
+    dragRef.current = { startX: e.clientX, startY: e.clientY, baseX: base.x, baseY: base.y, moved: false, expanded: expandedRef.current };
   }
 
   useEffect(() => {
@@ -885,6 +847,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
         } catch { /* ignore */ }
         return;
       }
+      // Клик по шапке раскрытого острова не должен открывать чат — только клик по свёрнутой пилюле.
+      if (d.expanded) return;
       onAck?.();
       onOpenChat?.();
       setTab('chat');
@@ -962,14 +926,12 @@ export function ConexyIsland(props: ConexyIslandProps) {
         window.setTimeout(() => cmdInputRef.current?.focus(), 60);
       }
       if (e.key === 'Escape') {
-        setCmdOpen(false);
-        setPinned(false);
-        setExpanded(false);
+        collapse();
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open]);
+  }, [open, collapse]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ block: 'end' });
@@ -1175,7 +1137,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
       </span>
     );
   } else {
-    pillCenter = <span className="island-pill__clock">{clock}</span>;
+    pillCenter = <IslandClock />;
   }
 
   const pillWidth = expanded ? 600 : phase === 'idle' ? (showFeatured ? 210 : 168) : phase === 'approval' ? 250 : 236;
@@ -1252,10 +1214,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
         onMouseLeave={onLeave}
         onPointerDown={onPointerDown}
       >
-        {!expanded && (
+        {!expanded && !collapsing && (
           <div className="island-pill" role="button" tabIndex={0} aria-label="Conexy: открыть">
             <span className={`island-pill__companion island-pill__companion--${phase}`}>
-              <Companion svgRef={cloudRef} eyesRef={eyesRef} size={28} />
+              <AnimatedCompanion frameRef={frameRef} pointerRef={pointerRef} phase={phase} />
             </span>
             {pillCenter}
             <span className="island-pill__right">
@@ -1270,7 +1232,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
           </div>
         )}
 
-        {expanded && (
+        {(expanded || collapsing) && (
           <div className="island-panel">
             <div className="island-panel__head">
               <div className="island-panel__tabs" role="tablist">
@@ -1307,7 +1269,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
               <button type="button" className="island-panel__icon-btn" title="Командная строка (Alt+Space)" onClick={() => { setCmdOpen((v) => !v); window.setTimeout(() => cmdInputRef.current?.focus(), 40); }}>
                 <Icon d={IC.cmd} size={15} />
               </button>
-              <button type="button" className="island-panel__icon-btn" title="Свернуть остров" onClick={() => { setPinned(false); setExpanded(false); }}>
+              <button type="button" className="island-panel__icon-btn" title="Свернуть остров" onClick={collapse}>
                 <Icon d={IC.collapse} size={15} />
               </button>
             </div>
@@ -1340,7 +1302,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
               </div>
             )}
 
-            <div className="island-panel__body" ref={attachSmoothWheel}>
+            <div className="island-panel__body">
               {/* ISLAND_TABS: одна обёртка на текущую вкладку. При смене вкладки она получает
                   композиторный переход opacity + micro-translate (140 мс), без blur/shadow/filter,
                   поэтому переключение не «прыгает» и не перестраивает layout вручную. */}
@@ -1379,7 +1341,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
               {tab === 'chat' && (
                 <div className="island-chat">
-                  <div className="island-chat__feed" ref={attachSmoothWheel}>
+                  <div className="island-chat__feed">
                     {messages.length === 0 && !streaming && (
                       <div className="island-empty">Спросите агента — ответ появится здесь и в большом чате.</div>
                     )}

@@ -137,7 +137,7 @@ public static class Daemon
             log: Log);
         // ISLAND_WINDOW: островок-компаньон — отдельное окно демона поверх всех приложений по центру
         // сверху (как раньше круглый пузырёк). Живёт, пока работает демон; /island off выключает.
-        IslandWindow.Start(server, cts.Token, quit: quitApp, openDesktop: () => OpenClientWindow(server));
+        IslandWindow.Start(server, cts.Token, quit: quitApp, openDesktop: () => _ = VisualDesktop.OpenAsync(server));
         // ISLAND_HANDOFF: окно клиента могли закрыть прямо во время старта — островок ещё числится за
         // умирающим процессом. Дожимаем владение в фоне, чтобы островок не исчез с экрана.
         _ = Task.Run(async () =>
@@ -149,7 +149,7 @@ public static class Daemon
                 try { await Task.Delay(TimeSpan.FromSeconds(2), cts.Token); }
                 catch (OperationCanceledException) { return; }
                 if (!cts.IsCancellationRequested && !IslandWindow.IsRunning && ClientConfig.LoadIslandEnabled())
-                    IslandWindow.Start(server, cts.Token, quit: quitApp, openDesktop: () => OpenClientWindow(server));
+                    IslandWindow.Start(server, cts.Token, quit: quitApp, openDesktop: () => _ = VisualDesktop.OpenAsync(server));
             }
         });
         var device = new DeviceTools(daemon: true, console: null, Log, server.GetGitHubTokenAsync);
@@ -242,7 +242,7 @@ public static class Daemon
             {
                 try { cts.Cancel(); }
                 catch (ObjectDisposedException) { }
-            }, openDesktop: () => OpenClientWindow(server));
+            }, openDesktop: () => _ = VisualDesktop.OpenAsync(server));
         }
         else
         {

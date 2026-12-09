@@ -124,6 +124,18 @@
 .island-pill__companion--error { color: var(--island-err); }
 .island-pill__companion--done { color: var(--island-ok); }
 
+/* ISLAND_CLOUD_ANIM: покачивание облачка — только CSS-кейфреймы на GPU-слое (translate3d), без
+   rAF/React/setInterval. Плавно на любой частоте кадров. */
+.island-companion__cloud {
+  will-change: transform;
+  animation: islandCloudSway 2.8s ease-in-out infinite;
+}
+
+@keyframes islandCloudSway {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -2.2px, 0); }
+}
+
 .island-pill__clock {
   font-size: 13px;
   font-weight: 600;
@@ -271,8 +283,8 @@
 
 .island-panel__icon-btn:hover { color: var(--island-fg); background: var(--island-tile); }
 
-/* ISLAND_SCROLL: тело панели — отдельный композиторный слой. Без этого прокрутка списков
-   («Остров», «Полка», «Буфер») перерисовывала всю панель и заметно подтормаживала. */
+/* ISLAND_SCROLL: нативный скролл (overflow-y:auto), без JS-перехвата wheel и без
+   will-change:scroll-position/contain — это и было причиной 1–10 FPS при прокрутке. */
 .island-panel__body {
   flex: 1 1 auto;
   min-height: 0;
@@ -280,12 +292,8 @@
   scrollbar-width: thin;
   display: flex;
   flex-direction: column;
-  transform: translateZ(0);
   overscroll-behavior: contain;
-  /* JS-скролл сам интерполирует позицию: CSS smooth конфликтует и даёт рывки. */
-  scroll-behavior: auto;
-  will-change: scroll-position;
-  contain: paint;
+  transform: translateZ(0);
 }
 
 /* ISLAND_TABS: обёртка текущей вкладки. Переключение — только opacity + micro-translate,
@@ -477,7 +485,6 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  will-change: scroll-position;
   display: flex;
   flex-direction: column;
   gap: 8px;
