@@ -500,6 +500,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   const rootRef = useRef<HTMLDivElement>(null);
   const shapeRef = useRef<HTMLDivElement>(null);
+  // ISLAND_AA: видимый жидкий силуэт — антиалиасированный SVG-путь (тот самый плавный стиль).
+  // Геометрия пути и многоугольника для региона окна — ОДНА и та же кривая, без расхождений.
+  const liquidSvgRef = useRef<SVGSVGElement>(null);
+  const liquidPathRef = useRef<SVGPathElement>(null);
   const dropRef = useRef<HTMLDivElement>(null);
   const cloudRef = useRef<SVGGElement>(null);
   const eyesRef = useRef<SVGGElement>(null);
@@ -765,6 +769,23 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
       // Многоугольник для region: только свёрнутая пилюля (у раскрытой панели — обычный прямоугольник).
       outlineRef.current = !expandedNow && localW <= 320 && pts.length >= 24 ? pts : null;
+
+      // ISLAND_AA: рисуем тот же силуэт антиалиасированным SVG-путём — в браузере и в превью
+      // кромка идеально ровная; в окне-компаньоне регион режет по той же кривой (ушей нет).
+      const svg = liquidSvgRef.current;
+      const path = liquidPathRef.current;
+      if (svg && path) {
+        const ox = left - 60;
+        const oy = top - 20;
+        const P = (x: number, y: number) => `${(x - ox).toFixed(2)} ${(y - oy).toFixed(2)}`;
+        let d = `M ${P(left, top + R)} A ${R} ${R} 0 0 1 ${P(left + R, top)} L ${P(right - R, top)} A ${R} ${R} 0 0 1 ${P(right, top + R)} L ${P(right, bottomY - Rb)} A ${Rb} ${Rb} 0 0 1 ${P(right - Rb, bottomY)}`;
+        for (let i = 1; i < bottomSamples; i++) {
+          const x = right - Rb - ((W - 2 * Rb) * i) / bottomSamples;
+          d += ` L ${P(x, liquidY(x))}`;
+        }
+        d += ` A ${Rb} ${Rb} 0 0 1 ${P(left, bottomY - Rb)} L ${P(left, top + R)} Z`;
+        path.setAttribute('d', d);
+      }
 
       // BEAD: «капля отрывается», когда агент закончил — падает от нижней кромки и тает.
       const ds = dropState.current;
@@ -1220,19 +1241,13 @@ export function ConexyIsland(props: ConexyIslandProps) {
           onClick={() => { open('pin'); setTab('home'); }}
         />
       )}
-      <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true">
-        <defs>
-          <filter id="island-goo">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="7" result="blur" />
-            <feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -10" result="goo" />
-            <feComposite in="SourceGraphic" in2="goo" operator="atop" />
-          </filter>
-        </defs>
+      {/* ISLAND_AA: жидкий силуэт рисует SVG (антиалиасинг); shape-div — только измеритель геометрии.
+          Goo-фильтр удалён: его альфа-порог и давал пиксельные края. */}
+      <svg ref={liquidSvgRef} className="island__liquid" aria-hidden="true">
+        <path ref={liquidPathRef} fill="var(--island-bg)" />
       </svg>
-      <div className="island__goo" style={{ filter: 'url(#island-goo)' }}>
-        <div ref={shapeRef} className="island__shape" style={{ width: pillWidth, height: pillHeight, borderRadius: expanded ? 24 : 20 }} />
-        <div ref={dropRef} className="island__drop" />
-      </div>
+      <div ref={shapeRef} className="island__shape" style={{ width: pillWidth, height: pillHeight, borderRadius: expanded ? 24 : 20 }} />
+      <div ref={dropRef} className="island__drop" />
 
       <div
         className="island__content"

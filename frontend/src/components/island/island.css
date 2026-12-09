@@ -59,15 +59,32 @@
 
 .island__goo { position: absolute; inset: 0; pointer-events: none; }
 
+/* ISLAND_AA: видимый жидкий силуэт — SVG-путь с антиалиасингом; слой шире пилюли, чтобы волна,
+   тяга и капля не обрезались. Геометрия пути совпадает с многоугольником региона окна. */
+.island__liquid {
+  position: absolute;
+  left: -60px;
+  top: -20px;
+  right: -60px;
+  bottom: -140px;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.island__liquid path {
+  filter: drop-shadow(0 12px 40px rgba(0, 0, 0, 0.45));
+  transition: fill 520ms ease;
+}
+
+/* Измерительный прямоугольник геометрии: сам не рисуется. */
 .island__shape {
   position: absolute;
   top: 0;
   left: 50%;
   translate: -50% 0;
-  background: var(--island-bg);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  background: transparent;
   transition: width 480ms var(--island-spring), height 480ms var(--island-spring),
-    border-radius 480ms var(--island-spring), background 520ms ease;
+    border-radius 480ms var(--island-spring);
 }
 
 .island__drop {
