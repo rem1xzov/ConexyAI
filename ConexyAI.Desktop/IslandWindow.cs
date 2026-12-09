@@ -39,6 +39,9 @@ internal static class IslandWindow
     private const int WmKeyDown = 0x0100;
     private const int WmKeyUp = 0x0101;
     private const int WmChar = 0x0102;
+    private const int WmSetCursor = 0x0020;
+    private const int WmMouseActivate = 0x0021;
+    private static readonly IntPtr ArrowCursor = LoadCursor(IntPtr.Zero, new IntPtr(32512));
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoSize = 0x0001;
@@ -68,12 +71,15 @@ internal static class IslandWindow
     private static volatile bool _dragging;
     private static volatile bool _shown;
     private static volatile bool _geomLogged;
-    private static volatile bool _captureErrorLogged;
     private static volatile bool _paintErrorLogged;
     private static int _frames;
-    private static int _consoleDiag;
     private static int _browserPid;
-    private static bool _useMask;
+    // SCREENCAST: кадры страницы приходят событиями Page.screencastFrame (compositor сам решает,
+    // когда рисовать) — это в разы дешевле, чем Page.captureScreenshot на каждый кадр.
+    private static readonly object FrameSync = new();
+    private static byte[]? _frameJpeg;
+    private static int _frameSession;
+    private static int _frameSerial;
     private static WindowMapping? _mapping;
     private static readonly object MapSync = new();
     private static readonly System.Collections.Concurrent.ConcurrentQueue<string> _input = new();
@@ -83,7 +89,7 @@ internal static class IslandWindow
     private readonly record struct WindowMapping(int Left, int Top, double Dpr);
     private readonly record struct Geometry(
         double Dpr, int Iw, int Ih, double X, double Y, double W, double H,
-        double[]? Outline, double[]? Drop);
+        double[]? Outline, double[]? Drop, double Sx, double Sy, double Sw, double Sh, double Rad);
 
     public static string LogPath => Path.Combine(ProjectStore.ConfigDir, "island-window.log");
     public static string ProfileDir => Path.Combine(ProjectStore.ConfigDir, ProfileFolderName);
@@ -239,9 +245,16 @@ internal static class IslandWindow
         start.ArgumentList.Add("--no-sandbox");
         // Инвариант раскладки: 1 CSS px страницы = 1 физический px экрана. Иначе окно островка
         // уезжает на позицию box*dpr при вьюпорте в DIP-пикселях.
+        // FPS_LIMIT_OFF: снимаем ограничение компоситора (60 Гц) — screencast и rAF страницы идут
+        // со скоростью отрисовки, а не по vsync скрытого окна.
+        start.ArgumentList.Add("--disable-frame-rate-limit");
+        start.ArgumentList.Add("--disable-gpu-vsync");
         start.ArgumentList.Add("--force-device-scale-factor=1");
         start.ArgumentList.Add("--user-data-dir=" + profile);
-        start.ArgumentList.Add("--window-size=" + screenWidth.ToString(CultureInfo.InvariantCulture) + "," + screenHeight.ToString(CultureInfo.InvariantCulture));
+        // MP: вьюпорт меньше экрана — screencast-кадры меньше, декодируются быстрее (fps выше).
+        var viewportWidth = Math.Min(screenWidth, 1440);
+        var viewportHeight = Math.Min(screenHeight, 900);
+        start.ArgumentList.Add("--window-size=" + viewportWidth.ToString(CultureInfo.InvariantCulture) + "," + viewportHeight.ToString(CultureInfo.InvariantCulture));
         start.ArgumentList.Add("--no-first-run");
         start.ArgumentList.Add("--no-default-browser-check");
         start.ArgumentList.Add("--disable-sync");
@@ -415,6 +428,7 @@ internal static class IslandWindow
                     lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProc = WndProc),
                     hInstance = GetModuleHandle(null),
                     lpszClassName = NativeClass,
+                    hCursor = ArrowCursor,
                 };
                 RegisterClass(ref wc);
                 _native = CreateWindowEx(
@@ -476,6 +490,13 @@ internal static class IslandWindow
             case WmChar:
                 _input.Enqueue($"{{\"type\":\"char\",\"text\":\"{JsonEscape(((char)(int)wParam).ToString())}\"}}");
                 return IntPtr.Zero;
+            case WmSetCursor:
+                // CURSOR_ARROW: без этого над layered-окном Windows показывал «загружающееся»
+                // синее колесико (наследованный курсор ожидания).
+                SetCursor(ArrowCursor);
+                return new IntPtr(1);
+            case WmMouseActivate:
+                return new IntPtr(1); // MA_ACTIVATE
             case WmDestroy:
                 PostQuitMessage(0);
                 return IntPtr.Zero;
@@ -499,9 +520,7 @@ internal static class IslandWindow
         _shown = false;
         _dragging = false;
         _geomLogged = false;
-        _captureErrorLogged = false;
         _paintErrorLogged = false;
-        _useMask = false;
         _frames = 0;
         lock (GeomSync) _geom = null;
         while (_input.TryDequeue(out _)) { }
@@ -548,7 +567,7 @@ internal static class IslandWindow
                 gfx.Clear(System.Drawing.Color.Transparent);
                 var sx = pw / Math.Max(1.0, g.W);
                 var sy = ph / Math.Max(1.0, g.H);
-                using var path = new System.Drawing.Drawing2D.GraphicsPath();
+                using var path = new System.Drawing.Drawing2D.GraphicsPath(System.Drawing.Drawing2D.FillMode.Winding);
                 if (g.Outline is { Length: >= 24 } outline)
                 {
                     var points = new System.Drawing.PointF[outline.Length / 2];
@@ -560,7 +579,28 @@ internal static class IslandWindow
                 }
                 else
                 {
-                    path.AddRectangle(new System.Drawing.RectangleF(0, 0, pw, ph));
+                    // Раскрытая панель: скруглённый прямоугольник с радиусом со страницы, а не
+                    // прямоугольник box — иначе над светлым приложением видны острые углы.
+                    var rx = (float)((g.Sx - g.X) * sx);
+                    var ry = (float)((g.Sy - g.Y) * sy);
+                    var rw = (float)(g.Sw * sx);
+                    var rh = (float)(g.Sh * sy);
+                    if (rw <= 0 || rh <= 0)
+                        return mask;
+                    var rr = (float)Math.Max(0, Math.Min(g.Rad * Math.Min(sx, sy), Math.Min(rw, rh) / 2));
+                    if (rr <= 0.5f)
+                    {
+                        path.AddRectangle(new System.Drawing.RectangleF(rx, ry, rw, rh));
+                    }
+                    else
+                    {
+                        var d = rr * 2;
+                        path.AddArc(rx, ry, d, d, 180, 90);
+                        path.AddArc(rx + rw - d, ry, d, d, 270, 90);
+                        path.AddArc(rx + rw - d, ry + rh - d, d, d, 0, 90);
+                        path.AddArc(rx, ry + rh - d, d, d, 90, 90);
+                        path.CloseFigure();
+                    }
                 }
                 if (g.Drop is { Length: 4 } drop)
                     path.AddEllipse(
@@ -593,199 +633,187 @@ internal static class IslandWindow
 
     private static async Task MirrorAsync(CdpClient cdp, int screenWidth, CancellationToken ct)
     {
-        var id = 300000;
+        // FPS: вместо Page.captureScreenshot на каждый кадр (это ~10 fps) подписываемся на screencast
+        // браузера — compositor сам присылает кадры, когда страница перерисовалась, и мы просто
+        // декодируем JPEG, вырезаем силуэт и рисуем в layered-окно.
+        await cdp.SendAsync(
+            string.Create(CultureInfo.InvariantCulture,
+                $"{{\"id\":690000,\"method\":\"Page.startScreencast\",\"params\":{{\"format\":\"jpeg\",\"quality\":82,\"maxWidth\":{screenWidth},\"maxHeight\":2160,\"everyNthFrame\":1}}}}"),
+            ct);
+
+        var ackId = 700000;
         var screenDc = GetDC(IntPtr.Zero);
         var memDc = CreateCompatibleDC(screenDc);
         IntPtr dib = IntPtr.Zero;
         var dibW = 0;
         var dibH = 0;
         IntPtr pixels = IntPtr.Zero;
+        var consumed = 0;
+        var fpsWatch = System.Diagnostics.Stopwatch.StartNew();
+        var framesInWindow = 0;
         try
         {
             while (!ct.IsCancellationRequested)
             {
+                // MIRROR_ASYNC: обязательно отдаём управление вызывающему коду — иначе MirrorAsync
+                // (все await'ы в горячем пути завершаются синхронно) не вернёт Task и ControlAsync
+                // не успеет запустить InputAsync: страница не получает мышь, островок не реагирует.
+                await Task.Yield();
+                byte[]? jpeg;
+                int session;
+                lock (FrameSync)
+                {
+                    if (_frameJpeg is null || _frameSerial == consumed)
+                    {
+                        Monitor.Wait(FrameSync, 15);
+                        continue;
+                    }
+                    jpeg = _frameJpeg;
+                    session = _frameSession;
+                    consumed = _frameSerial;
+                    _frameJpeg = null;
+                }
+
+                // Ack сразу: без него screencast останавливается.
+                try
+                {
+                    await cdp.SendAsync(
+                        string.Create(CultureInfo.InvariantCulture,
+                            $"{{\"id\":{ackId++},\"method\":\"Page.screencastFrameAck\",\"params\":{{\"sessionId\":{session}}}}}"),
+                        ct);
+                }
+                catch (OperationCanceledException) { throw; }
+
                 Geometry g;
                 lock (GeomSync)
                 {
                     if (_geom is not { } cur)
-                    {
-                        Monitor.Wait(GeomSync, 50);
                         continue;
-                    }
                     g = cur;
                 }
                 var hwnd = _native;
                 if (hwnd == IntPtr.Zero)
-                {
-                    await Task.Delay(30, ct);
                     continue;
-                }
                 if (_dragging && (GetAsyncKeyState(VkLeftButton) & 0x8000) == 0)
                     _dragging = false;
 
                 var w = (int)Math.Round(g.W * g.Dpr);
                 var h = (int)Math.Round(g.H * g.Dpr);
-                // Позиция островка = его позиция на странице (вьюпорт браузера совпадает с экраном 1:1).
-                var x = (int)Math.Round(g.X * g.Dpr);
+                // Вьюпорт уже экрана и центрирован: начало страницы сдвинуто вправо на половину разницы.
+                var offsetX = (int)Math.Round((screenWidth - g.Iw * g.Dpr) / 2.0);
+                var x = offsetX + (int)Math.Round(g.X * g.Dpr);
                 var y = (int)Math.Round(g.Y * g.Dpr);
                 if (!_dragging)
                 {
                     GetWindowRect(hwnd, out var cur);
-                    // Пока не пришёл первый кадр, окно держим скрытым: никакого «прямоугольника».
-                    var flags = SwpNoActivate | (_shown ? 0u : 0u);
                     if (cur.L != x || cur.T != y || cur.R - cur.L != w || cur.B - cur.T != h)
-                        SetWindowPos(hwnd, HwndTopmost, x, y, w, h, flags);
+                        SetWindowPos(hwnd, HwndTopmost, x, y, w, h, SwpNoActivate);
                     lock (MapSync)
                         _mapping = new WindowMapping(x - (int)Math.Round(g.X * g.Dpr), y - (int)Math.Round(g.Y * g.Dpr), g.Dpr);
                 }
-                else
-                {
-                    GetWindowRect(hwnd, out var cur);
-                    lock (MapSync)
-                        _mapping = new WindowMapping(cur.L - (int)Math.Round(g.X * g.Dpr), cur.T - (int)Math.Round(g.Y * g.Dpr), g.Dpr);
-                }
-
                 if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
-                {
-                    await Task.Delay(30, ct);
                     continue;
-                }
 
-                var json = string.Create(CultureInfo.InvariantCulture,
-                    $"{{\"id\":{id++},\"method\":\"Page.captureScreenshot\",\"params\":{{\"format\":\"png\",\"fromSurface\":true,\"optimizeForSpeed\":true,\"clip\":{{\"x\":{g.X:0.##},\"y\":{g.Y:0.##},\"width\":{g.W:0.##},\"height\":{g.H:0.##},\"scale\":{g.Dpr:0.##}}}}}}}");
-                string? response;
-                try { response = await cdp.CallAsync(json, id - 1, ct); }
-                catch (OperationCanceledException) { throw; }
-                if (response is null)
-                    return;
-                byte[] png;
-                try
+                System.Drawing.Bitmap full;
+                try { full = new System.Drawing.Bitmap(new MemoryStream(jpeg)); }
+                catch (Exception ex) when (ex is ArgumentException or OutOfMemoryException) { continue; }
+                using (full)
                 {
-                    using var doc = JsonDocument.Parse(response);
-                    var data = doc.RootElement.GetProperty("result").GetProperty("data").GetString();
-                    if (data is null)
-                    {
-                        await Task.Delay(30, ct);
+                    var fw = full.Width;
+                    var fh = full.Height;
+                    var bx = Math.Max(0, Math.Min(fw - 1, (int)Math.Round(g.X * g.Dpr)));
+                    var by = Math.Max(0, Math.Min(fh - 1, (int)Math.Round(g.Y * g.Dpr)));
+                    var bw = Math.Min(w, fw - bx);
+                    var bh = Math.Min(h, fh - by);
+                    if (bw <= 0 || bh <= 0)
                         continue;
-                    }
-                    png = Convert.FromBase64String(data);
-                }
-                catch (Exception ex) when (ex is JsonException or KeyNotFoundException or FormatException)
-                {
-                    if (!_captureErrorLogged)
+                    using var crop = new System.Drawing.Bitmap(bw, bh, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    using (var gr = System.Drawing.Graphics.FromImage(crop))
                     {
-                        _captureErrorLogged = true;
-                        Log("кадр: ошибка ответа captureScreenshot: " + ex.GetType().Name + " " + response[..Math.Min(240, response.Length)]);
+                        gr.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                        gr.DrawImage(full, new System.Drawing.Rectangle(0, 0, bw, bh),
+                            new System.Drawing.Rectangle(bx, by, bw, bh), System.Drawing.GraphicsUnit.Pixel);
                     }
-                    await Task.Delay(30, ct);
-                    continue;
-                }
-
-                using var bitmap = new System.Drawing.Bitmap(new MemoryStream(png));
-                var pw = bitmap.Width;
-                var ph = bitmap.Height;
-                if (pw <= 0 || ph <= 0)
-                {
-                    await Task.Delay(30, ct);
-                    continue;
-                }
-                var bits = bitmap.LockBits(new System.Drawing.Rectangle(0, 0, pw, ph),
-                    System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                var transparentSamples = -1;
-                try
-                {
-                    if (dib == IntPtr.Zero || dibW != pw || dibH != ph)
+                    var bits = crop.LockBits(new System.Drawing.Rectangle(0, 0, bw, bh),
+                        System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    try
                     {
-                        if (dib != IntPtr.Zero)
+                        if (dib == IntPtr.Zero || dibW != bw || dibH != bh)
                         {
-                            SelectObject(memDc, IntPtr.Zero);
-                            DeleteObject(dib);
+                            if (dib != IntPtr.Zero)
+                            {
+                                SelectObject(memDc, IntPtr.Zero);
+                                DeleteObject(dib);
+                            }
+                            var info = new BitmapInfoHeader
+                            {
+                                biSize = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+                                biWidth = bw,
+                                biHeight = -bh,
+                                biPlanes = 1,
+                                biBitCount = 32,
+                            };
+                            dib = CreateDIBSection(screenDc, ref info, 0, out pixels, IntPtr.Zero, 0);
+                            if (dib == IntPtr.Zero)
+                                return;
+                            SelectObject(memDc, dib);
+                            dibW = bw;
+                            dibH = bh;
                         }
-                        var info = new BitmapInfoHeader
-                        {
-                            biSize = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
-                            biWidth = pw,
-                            biHeight = -ph,
-                            biPlanes = 1,
-                            biBitCount = 32,
-                        };
-                        dib = CreateDIBSection(screenDc, ref info, 0, out pixels, IntPtr.Zero, 0);
-                        if (dib == IntPtr.Zero)
-                            return;
-                        SelectObject(memDc, dib);
-                        dibW = pw;
-                        dibH = ph;
-                    }
-                    var stride = pw * 4;
-                    var src = new byte[stride * ph];
-                    Marshal.Copy(bits.Scan0, src, 0, src.Length);
-                    if (_frames == 0)
-                    {
-                        var transparent = 0;
-                        var samples = 0;
-                        for (var a = 3; a < src.Length; a += 64)
-                        {
-                            samples++;
-                            if (src[a] < 8) transparent++;
-                        }
-                        transparentSamples = samples > 0 ? transparent * 100 / samples : 0;
-                        // Кадр непрозрачный (обычное окно браузера не отдаёт alpha) — режем форму
-                        // сами по многоугольнику/прямоугольнику от страницы (с AA через GDI+).
-                        _useMask = transparentSamples < 10;
-                        Log("кадр: прозрачность=" + transparentSamples + "% mask=" + _useMask);
-                    }
-                    if (_useMask)
-                    {
-                        var mask = BuildAlphaMask(g, pw, ph);
+                        var stride = bw * 4;
+                        var src = new byte[stride * bh];
+                        Marshal.Copy(bits.Scan0, src, 0, src.Length);
+                        var mask = BuildAlphaMask(g, bw, bh);
                         for (var i = 0; i < src.Length; i += 4)
                         {
                             var a = (src[i + 3] * mask[i / 4]) / 255;
                             src[i + 3] = (byte)a;
+                            // premultiplied alpha для UpdateLayeredWindow (AC_SRC_ALPHA)
+                            src[i] = (byte)(src[i] * a / 255);
+                            src[i + 1] = (byte)(src[i + 1] * a / 255);
+                            src[i + 2] = (byte)(src[i + 2] * a / 255);
                         }
+                        Marshal.Copy(src, 0, pixels, src.Length);
                     }
-                    for (var i = 0; i < src.Length; i += 4)
+                    finally
                     {
-                        var a = src[i + 3];
-                        src[i] = (byte)(src[i] * a / 255);
-                        src[i + 1] = (byte)(src[i + 1] * a / 255);
-                        src[i + 2] = (byte)(src[i + 2] * a / 255);
+                        crop.UnlockBits(bits);
                     }
-                    Marshal.Copy(src, 0, pixels, src.Length);
-                }
-                finally
-                {
-                    bitmap.UnlockBits(bits);
-                }
 
-                GetWindowRect(hwnd, out var dst);
-                var dstPoint = new Point { X = dst.L, Y = dst.T };
-                var size = new Size { cx = pw, cy = ph };
-                var srcPoint = new Point { X = 0, Y = 0 };
-                var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = 1 };
-                var painted = UpdateLayeredWindow(hwnd, screenDc, ref dstPoint, ref size, memDc, ref srcPoint, 0, ref blend, UlwAlpha);
-                if (!painted)
-                {
-                    if (!_paintErrorLogged)
+                    GetWindowRect(hwnd, out var dst);
+                    var dstPoint = new Point { X = dst.L, Y = dst.T };
+                    var size = new Size { cx = bw, cy = bh };
+                    var srcPoint = new Point { X = 0, Y = 0 };
+                    var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = 1 };
+                    if (!UpdateLayeredWindow(hwnd, screenDc, ref dstPoint, ref size, memDc, ref srcPoint, 0, ref blend, UlwAlpha))
                     {
-                        _paintErrorLogged = true;
-                        Log("UpdateLayeredWindow не удался, lastError=" + Marshal.GetLastWin32Error() + " size=" + pw + "x" + ph);
+                        if (!_paintErrorLogged)
+                        {
+                            _paintErrorLogged = true;
+                            Log("UpdateLayeredWindow не удался, lastError=" + Marshal.GetLastWin32Error() + " size=" + bw + "x" + bh);
+                        }
+                        continue;
                     }
-                    await Task.Delay(30, ct);
-                    continue;
+                    if (!_shown)
+                    {
+                        _shown = true;
+                        ShowWindow(hwnd, SwShowNoActivate);
+                        Log("островок показан: нативное layered-окно " + bw + "x" + bh + " в " + dst.L + "," + dst.T + ", окна браузера нет");
+                    }
+                    if (_frames++ == 0)
+                        Log("первый кадр: " + bw + "x" + bh + " px (screencast)");
+                    framesInWindow++;
+                    if (fpsWatch.ElapsedMilliseconds >= 15000)
+                    {
+                        Log("fps островка: " + (framesInWindow * 1000 / Math.Max(1, fpsWatch.ElapsedMilliseconds)));
+                        framesInWindow = 0;
+                        fpsWatch.Restart();
+                    }
                 }
-                if (!_shown)
-                {
-                    _shown = true;
-                    ShowWindow(hwnd, SwShowNoActivate);
-                    Log("островок показан: нативное layered-окно " + pw + "x" + ph + " в " + dst.L + "," + dst.T + ", окна браузера нет");
-                }
-                if (_frames++ == 0)
-                    Log("первый кадр: " + pw + "x" + ph + " px, прозрачных сэмплов " + transparentSamples + "%");
-                await Task.Delay(1, ct);
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException or System.ComponentModel.Win32Exception or ArgumentException)
         {
             Log("зеркало островка: " + ex.GetType().Name + ": " + ex.Message);
         }
@@ -849,11 +877,39 @@ internal static class IslandWindow
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException) { }
+        catch (Exception ex)
+        {
+            Log("ввод: " + ex.GetType().Name + ": " + ex.Message);
+        }
     }
 
     private static void HandleMessage(string message, CancellationTokenSource runCts)
     {
+        // SCREENCAST: кадр страницы → в очередь зеркала (ack делается уже после отрисовки).
+        if (message.Contains("\"Page.screencastFrame\"", StringComparison.Ordinal))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(message);
+                if (doc.RootElement.TryGetProperty("params", out var parameters)
+                    && parameters.TryGetProperty("data", out var dataElement)
+                    && dataElement.GetString() is { Length: > 0 } data
+                    && parameters.TryGetProperty("sessionId", out var sessionElement)
+                    && sessionElement.TryGetInt32(out var sessionId))
+                {
+                    var bytes = Convert.FromBase64String(data);
+                    lock (FrameSync)
+                    {
+                        _frameJpeg = bytes;
+                        _frameSession = sessionId;
+                        _frameSerial++;
+                        Monitor.PulseAll(FrameSync);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or FormatException) { }
+            return;
+        }
         if (!message.Contains("@@island", StringComparison.Ordinal))
         {
             return;
@@ -963,8 +1019,20 @@ internal static class IslandWindow
                 if (dw > 0 && dh > 0)
                     dropRect = new[] { dx, dy, dw, dh };
             }
+            double sx = GetDouble(payload, "x");
+            double sy = GetDouble(payload, "y");
+            double sw = GetDouble(payload, "w");
+            double sh = GetDouble(payload, "h");
+            var rad = GetDouble(payload, "r");
+            if (sw <= 0 || sh <= 0)
+            {
+                sx = bx;
+                sy = by;
+                sw = bw;
+                sh = bh;
+            }
             lock (GeomSync)
-                _geom = new Geometry(dpr, iw, ih, bx, by, bw, bh, outline, dropRect);
+                _geom = new Geometry(dpr, iw, ih, bx, by, bw, bh, outline, dropRect, sx, sy, sw, sh, rad);
             if (!_geomLogged)
             {
                 _geomLogged = true;
@@ -1391,6 +1459,8 @@ internal static class IslandWindow
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern IntPtr SetCursor(IntPtr cursor);
+    [DllImport("user32.dll")] private static extern IntPtr LoadCursor(IntPtr instance, IntPtr name);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
