@@ -72,6 +72,7 @@ internal static class IslandWindow
 
     private static readonly object Sync = new();
     private static readonly object LogSync = new();
+    private static readonly object MapSync = new();
     private static Mutex? _mutex;
     private static CancellationTokenSource? _cts;
     private static Task? _task;
@@ -79,6 +80,15 @@ internal static class IslandWindow
     private static IntPtr _hwnd;
     private static Action? _quit;
     private static int _regionApplied;
+    private static WindowMapping? _mapping;
+
+    // CURSOR_FEED: пока окно островка обрезано по пилюле, ОС присылает мышь только когда курсор
+    // физически над островком. Раньше (в полноэкранном окне визуального десктопа) страница получала
+    // pointermove по всему окну — поэтому облачко следило глазами и пилюля «текла» за курсором.
+    // Теперь демон сам раз в 40 мс пересылает реальную позицию курсора в страницу через CDP
+    // Input.dispatchMouseEvent, и динамика снова работает: глаза, наклон капли, реакция на курсор рядом.
+    private readonly record struct WindowMapping(int WindowLeft, int WindowTop, int OffsetX, int OffsetY,
+        double Dpr, int PageWidth, int PageHeight);
 
     /// <summary>Журнал окна-компаньона рядом с настройками клиента.</summary>
     public static string LogPath => Path.Combine(ProjectStore.ConfigDir, "island-window.log");
@@ -479,6 +489,8 @@ internal static class IslandWindow
 
         using var watchCts = CancellationTokenSource.CreateLinkedTokenSource(runToken);
         var watcher = WatchWindowAsync(watchCts.Token);
+        // CURSOR_FEED: возвращаем динамику островка — пересылаем странице реальную позицию курсора.
+        var cursorFeed = FeedCursorAsync(cdp, watchCts.Token);
         try
         {
             while (!runToken.IsCancellationRequested)
@@ -496,11 +508,67 @@ internal static class IslandWindow
         finally
         {
             watchCts.Cancel();
+            try { await cursorFeed; }
+            catch (OperationCanceledException) { }
             try { await watcher; }
             catch (OperationCanceledException) { }
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// CURSOR_FEED: окно обрезано по пилюле, поэтому ОС не шлёт странице движения мыши вне островка.
+    /// Каждые 40 мс читаем реальную позицию курсора и отправляем её в страницу через CDP
+    /// Input.dispatchMouseEvent (координаты — CSS-пиксели вьюпорта). Так облачко снова следит
+    /// глазами за курсором, капля реагирует на приближение, и остров «течёт» как раньше.
+    /// </summary>
+    private static async Task FeedCursorAsync(CdpClient cdp, CancellationToken ct)
+    {
+        var lastX = int.MinValue;
+        var lastY = int.MinValue;
+        var id = 200000;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(40, ct);
+                if (!GetCursorPos(out var cursor))
+                    continue;
+                if (Math.Abs(cursor.X - lastX) < 2 && Math.Abs(cursor.Y - lastY) < 2)
+                    continue;
+                lastX = cursor.X;
+                lastY = cursor.Y;
+
+                WindowMapping mapping;
+                lock (MapSync)
+                {
+                    if (_mapping is not { } current)
+                        continue;
+                    mapping = current;
+                }
+
+                var x = (cursor.X - mapping.WindowLeft - mapping.OffsetX) / mapping.Dpr;
+                var y = (cursor.Y - mapping.WindowTop - mapping.OffsetY) / mapping.Dpr;
+                // Далеко от окна не шлём: за пределами вьюпорта курсору всё равно незачем следить.
+                if (x < -400 || y < -400
+                    || (mapping.PageWidth > 0 && x > mapping.PageWidth + 400)
+                    || (mapping.PageHeight > 0 && y > mapping.PageHeight + 400))
+                    continue;
+
+                var json = string.Create(CultureInfo.InvariantCulture,
+                    $"{{\"id\":{id++},\"method\":\"Input.dispatchMouseEvent\",\"params\":{{\"type\":\"mouseMoved\",\"x\":{x:0.##},\"y\":{y:0.##},\"button\":\"none\",\"buttons\":0}}}}");
+                await cdp.SendAsync(json, ct);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Штатный выход.
+        }
+        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException)
+        {
+            // Страница закрылась — цикл управления всё равно завершится.
+        }
     }
 
     /// <summary>Читает порт из DevToolsActivePort (Chromium пишет его, когда поднял devtools-сервер).</summary>
@@ -638,6 +706,17 @@ internal static class IslandWindow
             var pageHeight = (int)Math.Round(GetDouble(payload, "ih") * dpr);
             var chromeLeft = pageWidth > 0 ? Math.Max(0, (clientWidth - pageWidth) / 2) : 0;
             var chromeTop = pageHeight > 0 ? Math.Max(0, clientHeight - pageHeight) : 0;
+
+            // CURSOR_FEED: запоминаем, как перевести координаты курсора в координаты страницы.
+            if (GetWindowRect(_hwnd, out var windowRect))
+            {
+                lock (MapSync)
+                {
+                    _mapping = new WindowMapping(windowRect.Left, windowRect.Top, originX + chromeLeft, originY + chromeTop,
+                        dpr, Math.Max(0, (int)Math.Round(GetDouble(payload, "iw"))),
+                        Math.Max(0, (int)Math.Round(GetDouble(payload, "ih"))));
+                }
+            }
 
             var x = originX + chromeLeft + (int)Math.Round(GetDouble(payload, "x") * dpr);
             var y = originY + chromeTop + (int)Math.Round(GetDouble(payload, "y") * dpr);
@@ -1088,6 +1167,9 @@ internal static class IslandWindow
     private sealed class CdpClient : IAsyncDisposable
     {
         private readonly ClientWebSocket _socket = new();
+        // CURSOR_FEED шлёт мышь параллельно с командами управления — WebSocket не терпит
+        // одновременный SendAsync из двух мест, поэтому отправка сериализуется.
+        private readonly SemaphoreSlim _sendLock = new(1, 1);
 
         public static async Task<CdpClient?> ConnectAsync(string url, CancellationToken ct)
         {
@@ -1114,7 +1196,15 @@ internal static class IslandWindow
         public async Task SendAsync(string json, CancellationToken ct)
         {
             var bytes = Encoding.UTF8.GetBytes(json);
-            await _socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
+            await _sendLock.WaitAsync(ct);
+            try
+            {
+                await _socket.SendAsync(new ArraySegment<byte>(bytes), WebSocketMessageType.Text, true, ct);
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
         }
 
         /// <summary>Ждёт следующее сообщение; null — соединение закрыто или отменено.</summary>
@@ -1196,6 +1286,7 @@ internal static class IslandWindow
     [DllImport("user32.dll")] private static extern IntPtr SendMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", EntryPoint = "PostMessageW")] private static extern bool PostMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);

@@ -490,11 +490,13 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const [widgets, setWidgets] = useState<WidgetSpec[]>(loadWidgets);
   const [widgetValues, setWidgetValues] = useState<Record<string, Record<string, string | number>>>({});
   const [studioPrompt, setStudioPrompt] = useState('');
+  const [studioHint, setStudioHint] = useState('');
   const [generating, setGenerating] = useState(false);
   const [draftWidget, setDraftWidget] = useState<WidgetSpec | null>(null);
   const [editorText, setEditorText] = useState('');
   const [editorError, setEditorError] = useState('');
   const [widgetInput, setWidgetInput] = useState('');
+  const studioInputRef = useRef<HTMLInputElement>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const shapeRef = useRef<HTMLDivElement>(null);
@@ -738,10 +740,13 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const scheduleClose = useCallback(() => {
     if (pinned) return;
     if (leaveTimer.current) window.clearTimeout(leaveTimer.current);
+    // ISLAND_HOVER: не сворачиваем мгновенно — человеку нужно успеть дотянуться до Проводника
+    // (перетащить файл на полку) или вернуть курсор. 0.7 с — компромисс: не «прилипает», но и
+    // не исчезает из-под руки.
     leaveTimer.current = window.setTimeout(() => {
       setExpanded(false);
       setCmdOpen(false);
-    }, 320);
+    }, 700);
   }, [pinned]);
 
   function onEnter() {
@@ -809,6 +814,19 @@ export function ConexyIsland(props: ConexyIslandProps) {
     const list = Array.from(e.dataTransfer.files ?? []);
     if (list.length === 0) return;
     onFilesDropped?.(list);
+    // ISLAND_DROP: файл принесли из Проводника — показываем «Полку» и держим островок открытым,
+    // чтобы было видно, что файл долетел.
+    setTab('shelf');
+    open('pin');
+  }
+
+  function onFileDragEnter(e: React.DragEvent) {
+    // Файл тянут над островком: раскрываем и закрепляем, иначе панель свернётся, пока человек
+    // ведёт курсор от Проводника, и бросить файл будет некуда.
+    if (Array.from(e.dataTransfer.types ?? []).includes('Files')) {
+      open('pin');
+      if (!tab.startsWith('shelf')) setTab('shelf');
+    }
   }
 
   const runCommand = useCallback((command: string) => {
@@ -885,8 +903,16 @@ export function ConexyIsland(props: ConexyIslandProps) {
   // ── Мастерская: генерация, правка, применение. ──
   async function generate() {
     const prompt = studioPrompt.trim();
-    if (!prompt || generating) return;
+    // STUDIO_HINT: кнопка «Создать» больше не выглядит рабочей при пустом поле и «ничего не делает»:
+    // поясняем, что нужно описание, и сразу ставим фокус в поле.
+    if (!prompt) {
+      setStudioHint('Сначала опиши виджет словами — например «таймер-помидор» или «курс BTC»');
+      studioInputRef.current?.focus();
+      return;
+    }
+    if (generating) return;
     if (!spendQuota()) return;
+    setStudioHint('');
     setGenerating(true);
     setEditorError('');
     try {
@@ -895,6 +921,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
         : await new Promise<WidgetSpec>((res) => window.setTimeout(() => res(generateWidgetLocally(prompt, draftWidget ?? undefined)), 700));
       setDraftWidget(spec);
       setEditorText(JSON.stringify(spec, null, 2));
+      // Показываем результат, даже если панель прокручена вниз.
+      window.setTimeout(() => {
+        try { document.querySelector('.island-studio__preview')?.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
+      }, 60);
     } catch (err) {
       setEditorError(String(err));
     } finally {
@@ -1083,7 +1113,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
       ref={rootRef}
       className={`island${settings.light ? ' island--light' : ''}${daemon ? '' : ' island--off'}${passActive ? ' island--pass' : ''}`}
       style={style}
-      onDragOver={(e) => e.preventDefault()}
+      onDragOver={(e) => { e.preventDefault(); onFileDragEnter(e); }}
+      onDragEnter={onFileDragEnter}
       onDrop={onDrop}
     >
       {/* Кромка-будильник: в сквозном режиме остров пропускает клики, но наведение на верхнюю
@@ -1386,16 +1417,18 @@ export function ConexyIsland(props: ConexyIslandProps) {
                       <div className="island-field island-studio__prompt">
                         <Icon d={IC.wand} size={14} />
                         <input
+                          ref={studioInputRef}
                           className="island-field__input"
                           placeholder="Опиши виджет: «таймер-помидор», «курс BTC», «мои кнопки»…"
                           value={studioPrompt}
-                          onChange={(e) => setStudioPrompt(e.target.value)}
+                          onChange={(e) => { setStudioPrompt(e.target.value); if (studioHint) setStudioHint(''); }}
                           onKeyDown={(e) => { if (e.key === 'Enter') void generate(); }}
                         />
-                        <button type="button" className="island-pill-btn island-pill-btn--primary" disabled={generating || !studioPrompt.trim() || quotaExhausted} onClick={() => void generate()}>
+                        <button type="button" className="island-pill-btn island-pill-btn--primary" disabled={generating || quotaExhausted} onClick={() => void generate()}>
                           {generating ? 'Думаю…' : quotaExhausted ? 'Лимит' : 'Создать'}
                         </button>
                       </div>
+                      {studioHint && <div className="island-studio__hint">{studioHint}</div>}
                       {widgets.length === 0 && (
                         <div className="island-empty">Свои виджеты живут в пилюле и вкладках. Опиши словами — ConexyAI соберёт, или правь JSON руками.</div>
                       )}

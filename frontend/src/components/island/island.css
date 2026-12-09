@@ -753,3 +753,17 @@ html[data-island-window] body {
   position: fixed;
   inset: 0;
 }
+
+/* ISLAND_HOVER: у островка больше нет полноэкранного окна-родител€, поэтому ведЄм себ€ м€гче Ч
+   пока курсор р€дом, панель живЄт; выключенна€ кнопка видна как выключенна€, а не Ђсломанна€ї. */
+.island-pill-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.island-studio__hint {
+  padding: 4px 2px 0;
+  color: var(--island-warn);
+  font-size: 11px;
+  line-height: 1.35;
+}
