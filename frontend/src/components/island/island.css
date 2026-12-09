@@ -44,6 +44,9 @@
 }
 
 .island--pass .island__content { pointer-events: none; }
+/* ISLAND_HOVER: прозрачная зона наведения шире пилюли на несколько пикселей. В сквозном режиме
+   она тоже прозрачна для мыши — клики проходят сквозь остров, как и раньше. */
+.island--pass .island__hover-pad { pointer-events: none; }
 /* РљР°СЂС‚РѕС‡РєРё СЃРѕР±С‹С‚РёР№ (РІ С‚.С‡. РїРѕРґС‚РІРµСЂР¶РґРµРЅРёСЏ) РєР»РёРєР°Р±РµР»СЊРЅС‹ РґР°Р¶Рµ РІ СЃРєРІРѕР·РЅРѕРј СЂРµР¶РёРјРµ. */
 
 /* РљСЂРѕРјРєР°-Р±СѓРґРёР»СЊРЅРёРє СЃРєРІРѕР·РЅРѕРіРѕ СЂРµР¶РёРјР°: РЅРµРІРёРґРёРјР°СЏ РїРѕР»РѕСЃР° РЅР°Рґ РїРёР»СЋР»РµР№, РЅР°РІРµРґРµРЅРёРµ Р±СѓРґРёС‚ РѕСЃС‚СЂРѕРІ. */
@@ -57,54 +60,26 @@
   cursor: pointer;
 }
 
-.island__goo { position: absolute; inset: 0; pointer-events: none; }
-
-/* ISLAND_AA: видимый жидкий силуэт — SVG-путь с антиалиасингом; слой шире пилюли, чтобы волна,
-   тяга и капля не обрезались. Геометрия пути совпадает с многоугольником региона окна. */
-.island__liquid {
+/* ISLAND_HOVER: невидимая полоса наведения вокруг пилюли. Курсор на кромке остаётся в зоне,
+   поэтому enter/leave не дёргается каждый кадр, а раскрытие/сворачивание не дребезжит. */
+.island__hover-pad {
   position: absolute;
-  left: -60px;
-  top: -20px;
-  right: -60px;
-  bottom: -140px;
-  pointer-events: none;
-  overflow: visible;
+  inset: -6px;
+  border-radius: 26px;
+  pointer-events: auto;
 }
 
-.island__liquid path {
-  filter: drop-shadow(0 12px 40px rgba(0, 0, 0, 0.45));
-  transition: fill 520ms ease;
-}
-
-/* Измерительный прямоугольник геометрии: сам не рисуется. */
-.island__shape {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  translate: -50% 0;
-  background: transparent;
-  transition: width 480ms var(--island-spring), height 480ms var(--island-spring),
-    border-radius 480ms var(--island-spring);
-}
-
-.island__drop {
-  position: absolute;
-  top: 100%;
-  left: 50%;
-  width: 28px;
-  height: 28px;
-  margin: -14px 0 0 -14px;
-  border-radius: 50%;
-  background: var(--island-bg);
-  opacity: 0;
-  will-change: transform, opacity;
-}
-
+/* ISLAND_PILL: сам островок — единственный рисующий контейнер. Фон и скругление живут здесь,
+   overflow:hidden обрезает содержимое ровно по радиусу: за пределами радиуса нет ни одного
+   непрозрачного пикселя, поэтому чёрные прямоугольные углы невозможны. */
 .island__content {
   position: relative;
   margin: 0 auto;
+  background: var(--island-bg);
+  overflow: hidden;
   color: var(--island-fg);
-  transition: width 480ms var(--island-spring), height 480ms var(--island-spring), color 520ms ease;
+  transition: width 480ms var(--island-spring), height 480ms var(--island-spring),
+    border-radius 480ms var(--island-spring), background 520ms ease, color 520ms ease;
   user-select: none;
 }
 
@@ -296,7 +271,35 @@
 
 .island-panel__icon-btn:hover { color: var(--island-fg); background: var(--island-tile); }
 
-.island-panel__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; }
+/* ISLAND_SCROLL: тело панели — отдельный композиторный слой. Без этого прокрутка списков
+   («Остров», «Полка», «Буфер») перерисовывала всю панель и заметно подтормаживала. */
+.island-panel__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  display: flex;
+  flex-direction: column;
+  transform: translateZ(0);
+  overscroll-behavior: contain;
+  scroll-behavior: smooth;
+  contain: paint;
+}
+
+/* ISLAND_TABS: обёртка текущей вкладки. Переключение — только opacity + micro-translate,
+   ровно один композиторный слой; никаких blur/shadow/filter на переключаемом контейнере. */
+.island-panel__view {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  animation: islandViewIn 140ms ease-out both;
+}
+
+@keyframes islandViewIn {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 
 /* в”Ђв”Ђ РћР±С‰РёРµ РїРѕРІРµСЂС…РЅРѕСЃС‚Рё: РїРѕР»Рµ, СЃС‚СЂРѕРєР°, РїР»РёС‚РєР°, РєРЅРѕРїРєРё в”Ђв”Ђ */
 .island-field {
@@ -611,7 +614,8 @@
   color: var(--island-fg);
   border-radius: 22px;
   padding: 10px 12px;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  /* ISLAND_SHADOW: тяжёлая тень убрана — карточки анимируются (въезд + линия жизни), а тень
+     на каждом кадре дорого перерисовывается. */
   overflow: hidden;
   animation: islandCardIn 420ms var(--island-spring) both;
 }

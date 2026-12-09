@@ -499,30 +499,23 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const studioInputRef = useRef<HTMLInputElement>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const shapeRef = useRef<HTMLDivElement>(null);
-  // ISLAND_AA: видимый жидкий силуэт — антиалиасированный SVG-путь (тот самый плавный стиль).
-  // Геометрия пути и многоугольника для региона окна — ОДНА и та же кривая, без расхождений.
-  const liquidSvgRef = useRef<SVGSVGElement>(null);
-  const liquidPathRef = useRef<SVGPathElement>(null);
-  // Bounding box силуэта с волной/каплей: по нему демон ставит размер и позицию layered-окна.
-  const boxRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
-  const dropRef = useRef<HTMLDivElement>(null);
+  // ISLAND_PILL: сам островок одновременно и измерительный прямоугольник. Это ровный скруглённый
+  // прямоугольник с overflow:hidden — жидкий SVG-силуэт и «капля» удалены, демон режет окно
+  // rounded-rect альфа-маской, а box в @@island geometry совпадает с нарисованной пилюлей.
+  const frameRef = useRef<HTMLDivElement>(null);
   const cloudRef = useRef<SVGGElement>(null);
   const eyesRef = useRef<SVGGElement>(null);
   const pointerRef = useRef({ x: -9999, y: -9999 });
-  // ISLAND_LIQUID: силуэт свёрнутой пилюли с жидким низом уходит демону многоугольником, и он
-  // режет окно ровно по нему (region). Поэтому волнистая/тянущаяся к курсору кромка реально
-  // видна — как феррофлюид в exuupery/island.
-  const outlineRef = useRef<number[] | null>(null);
-  // ISLAND_SMOOTH: сглаженные «тяга» кромки и точка капля (пружина в rAF ниже).
-  const liquidRef = useRef({ pull: 0, bx: 0 });
-  const dropState = useRef({ x: 0, y: 0, r: 0, impulse: 0 });
+  // ISLAND_HOVER: состояние наведения живёт в таймерах (открытие 110 мс, закрытие 120 мс):
+  // повторные enter/leave на кромке не перезапускают раскрытие и не дёргают остров каждый кадр.
   const hoverTimer = useRef<number | null>(null);
   const leaveTimer = useRef<number | null>(null);
   const hideTimer = useRef<number | null>(null);
   const dragRef = useRef<{ startX: number; startY: number; baseX: number; baseY: number; moved: boolean } | null>(null);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  const pinnedRef = useRef(pinned);
+  pinnedRef.current = pinned;
   const lastCardId = useRef(0);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const cmdInputRef = useRef<HTMLInputElement>(null);
@@ -612,10 +605,6 @@ export function ConexyIsland(props: ConexyIslandProps) {
   }, [turnStartedAt]);
 
   useEffect(() => {
-    if (phase === 'done') dropState.current.impulse = 1;
-  }, [phase]);
-
-  useEffect(() => {
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* ignore */ }
   }, [settings]);
 
@@ -638,16 +627,19 @@ export function ConexyIsland(props: ConexyIslandProps) {
     return () => { if (hideTimer.current) window.clearTimeout(hideTimer.current); };
   }, [settings.autoHide]);
 
-  // ISLAND_LIQUID: «феррофлюидный» низ пилюли как в exuupery/island: кромка медленно колышется,
-  // когда курсор рядом — тянется к нему каплей-языком, при событии «готово» отрывается капля-бусина.
-  // Силуэт строится в координатах вьюпорта и уходит демону многоугольником (region окна), поэтому
-  // волнистая кромка реально видна, а не срезается прямоугольником.
+  // ISLAND_COMPANION: единственное, что осталось анимировать в rAF, — компаньон: облако мягко
+  // покачивается, глаза следят за курсором и моргают. Жидкая кромка, «капля» и многоугольник
+  // региона окна удалены: демон режет окно ровным скруглённым прямоугольником (rounded-rect mask).
   useEffect(() => {
     let raf = 0;
     let phaseAcc = 0;
     let nextBlink = performance.now() + 1500;
     let blinkUntil = 0;
     let last = performance.now();
+    // ISLAND_FRAME_CACHE: прямоугольник пилюли меряем не каждый кадр. getBoundingClientRect в
+    // горячем цикле заставлял браузер синхронно пересчитывать layout во время морфа width/height.
+    let rect = { left: 0, top: 0, width: 0, height: 0 };
+    let measuredAt = 0;
 
     const tick = (t: number) => {
       raf = requestAnimationFrame(tick);
@@ -655,138 +647,17 @@ export function ConexyIsland(props: ConexyIslandProps) {
       last = t;
       phaseAcc += dt * 0.0022;
 
-      const shape = shapeRef.current;
-      if (!shape) return;
-      const rect = shape.getBoundingClientRect();
-      const localW = parseFloat(shape.style.width) || rect.width || 1;
-      const localH = parseFloat(shape.style.height) || rect.height || 1;
-      const scale = rect.width / localW;
-      const radiusLocal = parseFloat(shape.style.borderRadius) || 20;
-      const W = rect.width;
-      const H = rect.height;
-      const R = Math.max(2, Math.min(radiusLocal * scale, H / 2, W / 2));
-      const left = rect.left;
-      const top = rect.top;
-      const right = left + W;
-      const bottomY = top + H;
-      const cx = left + W / 2;
+      const frame = frameRef.current;
+      if (!frame) return;
+      if (t - measuredAt > 250) {
+        const r = frame.getBoundingClientRect();
+        rect = { left: r.left, top: r.top, width: r.width, height: r.height };
+        measuredAt = t;
+      }
+      // Глаза компаньона смотрят на курсор относительно центра пилюли.
       const p = pointerRef.current;
-      const expandedNow = expandedRef.current;
-
-      // Насколько курсор «тянет» нижнюю кромку: чем ближе к пилюле, тем сильнее.
-      const dxp = p.x - cx;
-      const dyp = p.y - bottomY;
-      const dist = Math.hypot(dxp, dyp);
-      const pullTarget = expandedNow ? 0 : Math.max(0, Math.min(1, 1 - dist / 280));
-      // ISLAND_SMOOTH: «тяга» и точка капля идут через пружину, а не напрямую за курсором.
-      // Курсор в окно-компаньон приходит дискретными кадрами (CDP-кормилка), и без сглаживания
-      // кромка дёргалась ступеньками. Пружина даёт ту же инерцию жидкости, что в exuupery/island.
-      const liq = liquidRef.current;
-      const kPull = 1 - Math.pow(0.00004, dt / 1000);   // ~90 мс до цели
-      const kBulge = 1 - Math.pow(0.000001, dt / 1000); // ~60 мс до цели
-      liq.pull += (pullTarget - liq.pull) * kPull;
-      const bulgeTarget = Math.max(left + R + 2, Math.min(right - R - 2, p.x));
-      liq.bx += (bulgeTarget - liq.bx) * kBulge;
-      const pull = liq.pull;
-      const unit = H / 44;
-      const bulgeX = liq.bx;
-      const amp = (1.0 + 2.0 * pull) * unit;
-      const waveLen = Math.max(26, W / 5.5);
-      const wavePhase = (t / 1000) * (1.3 + 1.5 * pull);
-      const bulgeDepth = pull * (10 + 16 * pull) * unit;
-      const bulgeWidth = 34 + 44 * pull;
-      const sag = (1 - pull) * 1.4 * unit;
-
-      // ISLAND_SMOOTH: огибающая на всю ширину (Rb — малое скругление низа): тяга у края плавно
-      // сходит на нет, без прямого обрыва ступенькой между скруглениями.
-      const Rb = Math.min(R, 10);
-      const liquidY = (x: number): number => {
-        if (expandedNow) return bottomY;
-        const span = Math.max(1, W - 2 * Rb);
-        const u = Math.max(0, Math.min(1, (x - (left + Rb)) / span));
-        const env = Math.sin(Math.PI * u);
-        const wave =
-          amp * env * Math.sin((2 * Math.PI * (x - left)) / waveLen + wavePhase) +
-          0.42 * amp * env * Math.sin((4 * Math.PI * (x - left)) / waveLen - wavePhase * 1.3);
-        const bump = bulgeDepth * env * Math.exp(-Math.pow((x - bulgeX) / bulgeWidth, 2));
-        return bottomY + wave + bump + sag * env;
-      };
-
-      // ISLAND_SMOOTH: силуэт режется Win32-регионом без антиалиасинга, поэтому кривые должны
-      // быть плотными: дуги по 16 сегментов, жидкий низ — шаг ~2 px, координаты с точностью 0.25 px.
-      // Редкий многоугольник (шаг 12 px) давал «пиксельные» зубцы на кромке, особенно в светлой теме.
-      const q = (v: number) => Math.round(v * 4) / 4;
-      const pts: number[] = [];
-      const push = (x: number, y: number) => { pts.push(q(x), q(y)); };
-      const arc = (cxp: number, cyp: number, a0: number, a1: number, steps = 16) => {
-        for (let i = 0; i <= steps; i++) {
-          const a = a0 + ((a1 - a0) * i) / steps;
-          push(cxp + R * Math.cos(a), cyp + R * Math.sin(a));
-        }
-      };
-
-      // Верх и боковые скругления — обычный rounded-rect; низ — жидкость.
-      arc(left + R, top + R, Math.PI, Math.PI * 1.5);
-      arc(right - R, top + R, -Math.PI / 2, 0);
-      arc(right - Rb, bottomY - Rb, 0, Math.PI / 2);
-      const bottomSamples = Math.max(48, Math.round((W - 2 * Rb) / 2));
-      for (let i = 1; i < bottomSamples; i++) {
-        const x = right - Rb - ((W - 2 * Rb) * i) / bottomSamples;
-        push(x, liquidY(x));
-      }
-      arc(left + Rb, bottomY - Rb, Math.PI / 2, Math.PI);
-
-      // Многоугольник для region: только свёрнутая пилюля (у раскрытой панели — обычный прямоугольник).
-      outlineRef.current = !expandedNow && localW <= 320 && pts.length >= 24 ? pts : null;
-
-      // ISLAND_AA: рисуем тот же силуэт антиалиасированным SVG-путём — в браузере и в превью
-      // кромка идеально ровная; в окне-компаньоне регион режет по той же кривой (ушей нет).
-      const svg = liquidSvgRef.current;
-      const path = liquidPathRef.current;
-      if (svg && path) {
-        // ISLAND_SCALE: путь живёт в ЛОКАЛЬНЫХ координатах SVG-слоя, а сам `.island` масштабируется
-        // CSS-свойством scale (80–200%). Поэтому координаты вьюпорта переводим в локальные:
-        // (визуальная_координата - shape.left) / scale + смещение слоя (60/20). Без деления на scale
-        // силуэт на 200% рисовался бы в scale² раз больше и вылезал далеко за пределы box.
-        const P = (x: number, y: number) =>
-          `${((x - left) / scale + 60).toFixed(2)} ${((y - top) / scale + 20).toFixed(2)}`;
-        let d = `M ${P(left, top + R)} A ${R} ${R} 0 0 1 ${P(left + R, top)} L ${P(right - R, top)} A ${R} ${R} 0 0 1 ${P(right, top + R)} L ${P(right, bottomY - Rb)} A ${Rb} ${Rb} 0 0 1 ${P(right - Rb, bottomY)}`;
-        for (let i = 1; i < bottomSamples; i++) {
-          const x = right - Rb - ((W - 2 * Rb) * i) / bottomSamples;
-          d += ` L ${P(x, liquidY(x))}`;
-        }
-        d += ` A ${Rb} ${Rb} 0 0 1 ${P(left, bottomY - Rb)} L ${P(left, top + R)} Z`;
-        path.setAttribute('d', d);
-      }
-      // BEAD: «капля отрывается», когда агент закончил — падает от нижней кромки и тает.
-      const ds = dropState.current;
-      const drop = dropRef.current;
-      if (ds.impulse > 0) {
-        ds.impulse = Math.max(0, ds.impulse - dt / 650);
-        const k = 1 - ds.impulse;
-        const fall = 4 + 62 * k * k;
-        const scl = Math.max(0.001, 0.95 - k * 0.45);
-        if (drop) {
-          drop.style.opacity = '1';
-          drop.style.transform = `translate(0px, ${fall.toFixed(1)}px) scale(${scl.toFixed(3)})`;
-        }
-      } else if (drop) {
-        drop.style.opacity = '0';
-        drop.style.transform = 'translate(0px, 0px) scale(0.001)';
-      }
-
-      // ISLAND_BOX: bounding box ВСЕХ нарисованных пикселей островка в координатах вьюпорта (CSS px) —
-      // по нему демон задаёт размер/позицию layered-окна и clip для Page.captureScreenshot.
-      // Верх/бока — прямоугольник силуэта, низ — жидкая кромка (волна + тяга), а во время «готово»
-      // ещё и оторвавшаяся капля-бусина. Считаем ПОСЛЕ обновления transform капли, чтобы box и
-      // отправленное в консоль сообщение описывали один и тот же кадр. Раскрытая панель —
-      // просто прямоугольник (её низ не волнистый).
-      let bottom = expandedNow ? bottomY : bottomY + amp * 1.42 + bulgeDepth + sag;
-      if (drop && ds.impulse > 0) {
-        const dr = drop.getBoundingClientRect();
-        if (dr.width > 0 && dr.height > 0) bottom = Math.max(bottom, dr.bottom);
-      }
-      boxRef.current = { x: left - 2, y: top - 2, w: W + 4, h: bottom - top + 4 };
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
 
       const cloud = cloudRef.current;
       const eyes = eyesRef.current;
@@ -800,7 +671,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
         let ex = 0;
         let ey = 0;
         const lx = p.x - cx;
-        const ly = p.y - (rect.top + rect.height / 2);
+        const ly = p.y - cy;
         const dist2 = Math.hypot(lx, ly);
         if (dist2 > 1 && dist2 < 220) {
           ex = Math.max(-2.2, Math.min(2.2, lx / 34));
@@ -818,10 +689,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   // ISLAND_GEOMETRY: сообщаем демону РЕАЛЬНУЮ форму и позицию островка. Канал — console.log: демон
   // слушает его через remote-debugging порт headless-браузера, который сам же и запустил (без
-  // WebView2 и расширений). Эффект объявлен ПОСЛЕ rAF силуэта намеренно: в каждом кадре сначала
-  // пересчитывается boxRef (жидкая кромка и капля), и только потом уходит сообщение — демон
-  // никогда не получает устаревший или пустой box. Сам по себе box тоже null-safe: без него демон
-  // берёт прямоугольник x/y/w/h.
+  // WebView2 и расширений). x/y/w/h/r — сам скруглённый прямоугольник пилюли, box — его тайтовый
+  // bounding box (демон по нему кропает кадр и вырезает скруглённую альфа-маску). Никаких волн,
+  // «капли» и многоугольника outline больше не отправляем: силуэт всегда ровный rounded-rect.
   useEffect(() => {
     if (!standalone) return;
     let raf = 0;
@@ -829,23 +699,14 @@ export function ConexyIsland(props: ConexyIslandProps) {
     const q = (v: number) => Math.round(v * 2) / 2;
     const tick = () => {
       raf = requestAnimationFrame(tick);
-      const shape = shapeRef.current;
-      if (!shape) return;
-      const rect = shape.getBoundingClientRect();
+      const frame = frameRef.current;
+      if (!frame) return;
+      const rect = frame.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const radius = parseFloat(getComputedStyle(shape).borderTopLeftRadius) || 0;
-      const dropEl = dropRef.current;
-      let drop: { x: number; y: number; w: number; h: number; r: number } | null = null;
-      // Жидкая капля у нижней кромки рисуется вне пилюли — её тоже включаем в форму окна.
-      if (dropEl && (parseFloat(getComputedStyle(dropEl).opacity) || 0) > 0.02) {
-        const dr = dropEl.getBoundingClientRect();
-        if (dr.width > 0 && dr.height > 0) {
-          drop = { x: q(dr.left), y: q(dr.top), w: q(dr.width), h: q(dr.height), r: q(Math.min(dr.width, dr.height) / 2) };
-        }
-      }
-      const box = boxRef.current ?? {
-        x: q(rect.left), y: q(rect.top), w: q(rect.width), h: q(rect.height),
-      };
+      const radius = parseFloat(getComputedStyle(frame).borderTopLeftRadius) || 0;
+      // Тайтовый bbox нарисованного островка: ровный скруглённый прямоугольник, без жидкого низа
+      // и капли — box совпадает с пилюлей пиксель в пиксель.
+      const box = { x: q(rect.left), y: q(rect.top), w: q(rect.width), h: q(rect.height) };
       const payload: Record<string, unknown> = {
         t: 'geometry',
         dpr: window.devicePixelRatio || 1,
@@ -854,19 +715,14 @@ export function ConexyIsland(props: ConexyIslandProps) {
         iw: window.innerWidth,
         ih: window.innerHeight,
         x: q(rect.left), y: q(rect.top), w: q(rect.width), h: q(rect.height), r: q(radius),
-        drop,
-        // Тайтовый bounding box всех видимых пикселей островка (силуэт + жидкий низ + капля).
+        // ISLAND_SCALE_HINT: реальный пользовательский масштаб — по нему нативная альфа-маска
+        // считает радиус скругления (иначе на масштабах ≠100% углы срезаны сильнее, чем рисует CSS).
+        s: settings.scale,
         box,
         // ISLAND_CHROMA: ключ прозрачности для нативного layered-окна. Шлём только в standalone —
         // эффект целиком под `if (!standalone) return`, в обычном окне приложения поля нет вовсе.
         key: keyColor,
       };
-      // ISLAND_LIQUID: для свёрнутой пилюли шлём весь силуэт многоугольником — клиент режет окно
-      // по нему (CreatePolygonRgn), поэтому низ может быть волнистым и тянуться к курсору.
-      // Для раскрытой панели достаточно прямоугольника со скруглением.
-      const outline = outlineRef.current;
-      if (outline && outline.length >= 24)
-        payload.outline = outline;
       const next = JSON.stringify(payload);
       if (next === last) return;
       last = next;
@@ -876,34 +732,46 @@ export function ConexyIsland(props: ConexyIslandProps) {
     return () => cancelAnimationFrame(raf);
   }, [standalone, keyColor]);
 
+  // ISLAND_HOVER: единая машина состояний наведения. Таймеры открытия/закрытия живут в refs, а
+  // повторный enter уже раскрытого острова только отменяет закрытие — анимация раскрытия больше
+  // не перезапускается на каждом движении курсора у кромки. Закрытие короткое (120 мс): курсор
+  // реально ушёл — сворачиваемся, вернулся — отменяем закрытие без мигания.
+  const cancelHoverTimers = useCallback(() => {
+    if (hoverTimer.current) { window.clearTimeout(hoverTimer.current); hoverTimer.current = null; }
+    if (leaveTimer.current) { window.clearTimeout(leaveTimer.current); leaveTimer.current = null; }
+  }, []);
+
   const open = useCallback((why: 'hover' | 'pin') => {
-    if (leaveTimer.current) window.clearTimeout(leaveTimer.current);
+    cancelHoverTimers();
     if (why === 'pin') setPinned(true);
     setExpanded(true);
     setAutoHidden(false);
-  }, []);
-
-  const scheduleClose = useCallback(() => {
-    if (pinned) return;
-    if (leaveTimer.current) window.clearTimeout(leaveTimer.current);
-    // ISLAND_HOVER: не сворачиваем мгновенно — человеку нужно успеть дотянуться до Проводника
-    // (перетащить файл на полку) или вернуть курсор. 0.7 с — компромисс: не «прилипает», но и
-    // не исчезает из-под руки.
-    leaveTimer.current = window.setTimeout(() => {
-      setExpanded(false);
-      setCmdOpen(false);
-    }, 700);
-  }, [pinned]);
+  }, [cancelHoverTimers]);
 
   function onEnter() {
     if (settings.passThrough && !pinned) return;
-    if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
-    hoverTimer.current = window.setTimeout(() => open('hover'), 110);
+    // Уже раскрыт или открытие уже запланировано — ничего не перезапускаем.
+    if (expandedRef.current || hoverTimer.current) {
+      if (leaveTimer.current) { window.clearTimeout(leaveTimer.current); leaveTimer.current = null; }
+      return;
+    }
+    hoverTimer.current = window.setTimeout(() => {
+      hoverTimer.current = null;
+      open('hover');
+    }, 110);
   }
 
   function onLeave() {
-    if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
-    scheduleClose();
+    if (hoverTimer.current) { window.clearTimeout(hoverTimer.current); hoverTimer.current = null; }
+    if (!expandedRef.current) return;
+    if (pinnedRef.current) return;
+    if (leaveTimer.current) window.clearTimeout(leaveTimer.current);
+    leaveTimer.current = window.setTimeout(() => {
+      leaveTimer.current = null;
+      if (pinnedRef.current || !expandedRef.current) return;
+      setExpanded(false);
+      setCmdOpen(false);
+    }, 120);
   }
 
   function onPointerDown(e: React.PointerEvent) {
@@ -1285,17 +1153,22 @@ export function ConexyIsland(props: ConexyIslandProps) {
           onClick={() => { open('pin'); setTab('home'); }}
         />
       )}
-      {/* ISLAND_AA: жидкий силуэт рисует SVG (антиалиасинг); shape-div — только измеритель геометрии.
-          Goo-фильтр удалён: его альфа-порог и давал пиксельные края. */}
-      <svg ref={liquidSvgRef} className="island__liquid" aria-hidden="true">
-        <path ref={liquidPathRef} fill="var(--island-bg)" />
-      </svg>
-      <div ref={shapeRef} className="island__shape" style={{ width: pillWidth, height: pillHeight, borderRadius: expanded ? 24 : 20 }} />
-      <div ref={dropRef} className="island__drop" />
-
+      {/* ISLAND_HOVER: невидимая полоса в 6 px вокруг пилюли. Курсор на кромке остаётся в зоне
+          наведения и не генерирует enter/leave каждый кадр — остров не дёргается и не мигает. */}
       <div
+        className="island__hover-pad"
+        aria-hidden="true"
+        onMouseEnter={onEnter}
+        onMouseLeave={onLeave}
+      />
+
+      {/* ISLAND_PILL: единственный рисующий контейнер — ровный скруглённый прямоугольник.
+          Фон и скругление на нём, overflow:hidden обрезает всё содержимое по радиусу, поэтому
+          чёрных прямоугольных углов и рваной нижней кромки быть не может. */}
+      <div
+        ref={frameRef}
         className="island__content"
-        style={{ width: pillWidth, height: pillHeight }}
+        style={{ width: pillWidth, height: pillHeight, borderRadius: expanded ? 24 : 20 }}
         onMouseEnter={onEnter}
         onMouseLeave={onLeave}
         onPointerDown={onPointerDown}
@@ -1389,6 +1262,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
             )}
 
             <div className="island-panel__body">
+              {/* ISLAND_TABS: одна обёртка на текущую вкладку. При смене вкладки она получает
+                  композиторный переход opacity + micro-translate (140 мс), без blur/shadow/filter,
+                  поэтому переключение не «прыгает» и не перестраивает layout вручную. */}
+              <div key={tab} className="island-panel__view">
               {tab === 'home' && (
                 <div className="island-home">
                   <div className="island-cardblock island-home__status">
@@ -1709,6 +1586,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
                   </div>
                 </div>
               )}
+              </div>
             </div>
           </div>
         )}

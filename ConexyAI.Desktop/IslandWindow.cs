@@ -89,7 +89,7 @@ internal static class IslandWindow
     private readonly record struct WindowMapping(int Left, int Top, double Dpr);
     private readonly record struct Geometry(
         double Dpr, int Iw, int Ih, double X, double Y, double W, double H,
-        double[]? Outline, double[]? Drop, double Sx, double Sy, double Sw, double Sh, double Rad);
+        double[]? Outline, double[]? Drop, double Sx, double Sy, double Sw, double Sh, double Rad, double Scale);
 
     public static string LogPath => Path.Combine(ProjectStore.ConfigDir, "island-window.log");
     public static string ProfileDir => Path.Combine(ProjectStore.ConfigDir, ProfileFolderName);
@@ -568,26 +568,18 @@ internal static class IslandWindow
                 var sx = pw / Math.Max(1.0, g.W);
                 var sy = ph / Math.Max(1.0, g.H);
                 using var path = new System.Drawing.Drawing2D.GraphicsPath(System.Drawing.Drawing2D.FillMode.Winding);
-                if (g.Outline is { Length: >= 24 } outline)
                 {
-                    var points = new System.Drawing.PointF[outline.Length / 2];
-                    for (var i = 0; i + 1 < outline.Length; i += 2)
-                        points[i / 2] = new System.Drawing.PointF(
-                            (float)((outline[i] - g.X) * sx),
-                            (float)((outline[i + 1] - g.Y) * sy));
-                    path.AddPolygon(points);
-                }
-                else
-                {
-                    // Раскрытая панель: скруглённый прямоугольник с радиусом со страницы, а не
-                    // прямоугольник box — иначе над светлым приложением видны острые углы.
+                    // MASK_ROUNDED: только аккуратный скруглённый прямоугольник (x/y/w/h/r со
+                    // страницы) — без волн/капель, поэтому нет рваного низа и чёрных углов.
                     var rx = (float)((g.Sx - g.X) * sx);
                     var ry = (float)((g.Sy - g.Y) * sy);
                     var rw = (float)(g.Sw * sx);
                     var rh = (float)(g.Sh * sy);
                     if (rw <= 0 || rh <= 0)
                         return mask;
-                    var rr = (float)Math.Max(0, Math.Min(g.Rad * Math.Min(sx, sy), Math.Min(rw, rh) / 2));
+                    var scaleHint = g.Scale > 0 ? g.Scale : 1;
+                    scaleHint = Math.Max(0.5, Math.Min(3, scaleHint));
+                    var rr = (float)Math.Max(0, Math.Min(g.Rad * scaleHint * Math.Max(sx, sy), Math.Min(rw, rh) / 2));
                     if (rr <= 0.5f)
                     {
                         path.AddRectangle(new System.Drawing.RectangleF(rx, ry, rw, rh));
@@ -766,12 +758,9 @@ internal static class IslandWindow
                         var mask = BuildAlphaMask(g, bw, bh);
                         for (var i = 0; i < src.Length; i += 4)
                         {
-                            var a = (src[i + 3] * mask[i / 4]) / 255;
-                            src[i + 3] = (byte)a;
-                            // premultiplied alpha для UpdateLayeredWindow (AC_SRC_ALPHA)
-                            src[i] = (byte)(src[i] * a / 255);
-                            src[i + 1] = (byte)(src[i + 1] * a / 255);
-                            src[i + 2] = (byte)(src[i + 2] * a / 255);
+                            // JPEG-кадр уже непрозрачный, AA-края страницы скомпонованы с чёрным:
+                            // RGB повторно на alpha не домножаем, иначе по кромке тёмный обод.
+                            src[i + 3] = (byte)((src[i + 3] * mask[i / 4]) / 255);
                         }
                         Marshal.Copy(src, 0, pixels, src.Length);
                     }
@@ -1032,7 +1021,7 @@ internal static class IslandWindow
                 sh = bh;
             }
             lock (GeomSync)
-                _geom = new Geometry(dpr, iw, ih, bx, by, bw, bh, outline, dropRect, sx, sy, sw, sh, rad);
+                _geom = new Geometry(dpr, iw, ih, bx, by, bw, bh, outline, dropRect, sx, sy, sw, sh, rad, GetDouble(payload, "s"));
             if (!_geomLogged)
             {
                 _geomLogged = true;
