@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using ConexyAI.Desktop;
@@ -142,6 +142,7 @@ try
         // WEB_DEVICE: добавлено 2026-10-18
         case "daemon":
             return await Daemon.RunAsync(args);
+
 
         // WEB_DEVICE: добавлено 2026-10-18
         case "projects":

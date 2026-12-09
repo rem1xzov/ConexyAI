@@ -781,17 +781,55 @@
   .island *::before,
   .island *::after { animation: none !important; transition: none !important; }
 }
-/* ISLAND_WINDOW: страница окна-компаньона демона (`/island`) — только подложка под пилюлю.
-   Стиль самого островка не меняется: убираем лишь поля/скролл сайта и растягиваем корень на окно. */
+/* ISLAND_WINDOW: страница окна-компаньона демона (`/island`) — только прозрачная подложка под
+   пилюлю. Стиль самого островка не меняется: убираем поля/скролл сайта и растягиваем корень на окно. */
 html[data-island-window],
 html[data-island-window] body {
   margin: 0;
   overflow: hidden;
+  /* ISLAND_HEADLESS: полностью прозрачная подложка — в нативное layered-окно попадают только
+     пиксели островка, вокруг виден рабочий стол. */
+  background: transparent;
+}
+
+/* ISLAND_HEADLESS: ни один слой страницы не должен рисовать непрозрачный фон под островком.
+   body::before — полоса системного статус-бара из базовой темы; на странице окна демона она не нужна. */
+html[data-island-window] body::before {
+  content: none;
+}
+
+html[data-island-window] #root {
+  background: transparent;
 }
 
 .island-window-root {
   position: fixed;
   inset: 0;
+  background: transparent;
+}
+
+/* ISLAND_HEADLESS: окно демона — это viewport 1920x900, из которого виден только островок.
+   Прибиваем островок к вьюпорту явно, чтобы кадр headless-браузера не зависел от потока
+   документа и прокрутки; визуально положение то же, что и в приложении (сверху по центру). */
+.island.island-standalone {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  translate: -50% 0;
+}
+
+/* ISLAND_CLOCK: время в свёрнутой пилюле — строго по центру самой пилюли, как в референсе
+   (иконка-компаньон слева и статус справа остаются в потоке flex). Правило только для прямого
+   ребёнка `.island-pill`: такая же метка внутри виджета — это значение рядом с его названием,
+   её центрировать по всей пилюле нельзя. */
+.island-pill { position: relative; }
+.island-pill > .island-pill__clock {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  margin: 0;
+  pointer-events: none;
 }
 
 /* ISLAND_HOVER: у островка больше нет полноэкранного окна-родителя, поэтому ведём себя мягче —
