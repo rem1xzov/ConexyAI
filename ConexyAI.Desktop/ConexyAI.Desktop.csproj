@@ -8,7 +8,7 @@
         <AssemblyName>conexy</AssemblyName>
         <RootNamespace>ConexyAI.Desktop</RootNamespace>
         <InvariantGlobalization>true</InvariantGlobalization>
-        <Version>0.9.89</Version>
+        <Version>0.9.90</Version>
         <ApplicationIcon>conexy.ico</ApplicationIcon>
         <Company>ConexyAI</Company>
         <Product>ConexyAI Desktop</Product>
@@ -30,7 +30,8 @@
         <PackageReference Include="MailKit" Version="4.18.1" />
         <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="9.0.12" />
         <PackageReference Include="Microsoft.Extensions.FileSystemGlobbing" Version="9.0.12" />
-        <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.12" />
+        <PackageReference Include="System.Drawing.Common" Version="9.0.12" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="9.0.12" />
     </ItemGroup>
 
 </Project>

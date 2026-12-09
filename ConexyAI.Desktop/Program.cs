@@ -745,7 +745,10 @@ static async Task<int> ChatAsync(string[] args)
     AppDomain.CurrentDomain.ProcessExit += (_, _) =>
     {
         TrayIcon.Stop();
-        IslandWindow.Stop();
+        // ISLAND_LIFETIME: островок принадлежит демону. Закрыли консоль — демон жив, островок и
+        // трей остаются; выключить их можно из трея («скрытые значки») или /island off.
+        if (!Daemon.IsRunning())
+            IslandWindow.Stop();
     };
     var openVisual = args.Contains("--visual")
                      || (!args.Contains("--console") && ClientConfig.LoadVisualDefault());

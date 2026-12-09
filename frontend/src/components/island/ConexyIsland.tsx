@@ -504,6 +504,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
   // Геометрия пути и многоугольника для региона окна — ОДНА и та же кривая, без расхождений.
   const liquidSvgRef = useRef<SVGSVGElement>(null);
   const liquidPathRef = useRef<SVGPathElement>(null);
+  // Bounding box силуэта с волной/каплей: по нему демон ставит размер и позицию layered-окна.
+  const boxRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
   const dropRef = useRef<HTMLDivElement>(null);
   const cloudRef = useRef<SVGGElement>(null);
   const eyesRef = useRef<SVGGElement>(null);
@@ -556,11 +558,11 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   useEffect(() => {
     if (!standalone) return;
-    // Подложка страницы того же цвета, что и сам остров: окно обрезается по прямоугольнику, и в
-    // его углах не должно проглядывать чужое.
-    document.documentElement.style.background = palette.bg;
-    document.body.style.background = palette.bg;
-  }, [standalone, palette.bg]);
+    // ISLAND_MIRROR: подложка прозрачная — layered-окно демона показывает только сам остров
+    // с попиксельной альфой, как на localhost-превью; вокруг него виден рабочий стол.
+    document.documentElement.style.background = 'transparent';
+    document.body.style.background = 'transparent';
+  }, [standalone]);
 
   useEffect(() => {
     if (!standalone) return;
@@ -591,6 +593,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
         ih: window.innerHeight,
         x: q(rect.left), y: q(rect.top), w: q(rect.width), h: q(rect.height), r: q(radius),
         drop,
+        box: boxRef.current,
       };
       // ISLAND_LIQUID: для свёрнутой пилюли шлём весь силуэт многоугольником — клиент режет окно
       // по нему (CreatePolygonRgn), поэтому низ может быть волнистым и тянуться к курсору.
@@ -786,6 +789,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
         d += ` A ${Rb} ${Rb} 0 0 1 ${P(left, bottomY - Rb)} L ${P(left, top + R)} Z`;
         path.setAttribute('d', d);
       }
+      const beadBottom = dropState.current.impulse > 0 ? bottomY + 70 : bottomY + amp + bulgeDepth + sag + 2;
+      boxRef.current = { x: left - 2, y: top - 2, w: W + 4, h: beadBottom - top + 4 };
 
       // BEAD: «капля отрывается», когда агент закончил — падает от нижней кромки и тает.
       const ds = dropState.current;
