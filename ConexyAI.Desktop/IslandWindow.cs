@@ -82,8 +82,16 @@ internal static class IslandWindow
     private static Process? _browser;
     private static IntPtr _hwnd;
     private static Action? _quit;
-    private static int _regionApplied;
     private static WindowMapping? _mapping;
+
+    // ISLAND_MIRROR: кадр геометрии страницы и состояние покадрового зеркала.
+    private readonly record struct IslandGeometry(double Dpr, int Iw, int Ih, double BoxX, double BoxY, double BoxW, double BoxH);
+    private static IslandGeometry? _geom;
+    private static readonly object GeomSync = new();
+    private static volatile bool _dragging;
+    private static IntPtr _dibPixels;
+    private const int WsExLayered = 0x00080000;
+    private const uint UlwAlpha = 0x00000002;
 
     // CURSOR_FEED: пока окно островка обрезано по пилюле, ОС присылает мышь только когда курсор
     // физически над островком. Раньше (в полноэкранном окне визуального десктопа) страница получала
@@ -494,24 +502,25 @@ internal static class IslandWindow
         var watcher = WatchWindowAsync(watchCts.Token);
         // CURSOR_FEED: возвращаем динамику островка — пересылаем странице реальную позицию курсора.
         var cursorFeed = FeedCursorAsync(cdp, watchCts.Token);
+        // ISLAND_MIRROR: покадровое зеркало страницы в layered-окно — попиксельная альфа,
+        // идеально ровные антиалиасированные края вместо 1-битного региона.
+        var mirror = MirrorAsync(cdp, watchCts.Token);
+        var closed = cdp.StartPump(message => HandleMessage(message, runCts));
         try
         {
-            while (!runToken.IsCancellationRequested)
-            {
-                var message = await cdp.ReceiveAsync(runToken);
-                if (message is null)
-                {
-                    Log("страница островка закрылась");
-                    break;
-                }
-
-                HandleMessage(message, runCts);
-            }
+            await closed.WaitAsync(runToken);
+            Log("страница островка закрылась");
+        }
+        catch (OperationCanceledException) when (runToken.IsCancellationRequested)
+        {
+            // штатный выход
         }
         finally
         {
             watchCts.Cancel();
             try { await cursorFeed; }
+            catch (OperationCanceledException) { }
+            try { await mirror; }
             catch (OperationCanceledException) { }
             try { await watcher; }
             catch (OperationCanceledException) { }
@@ -676,6 +685,7 @@ internal static class IslandWindow
                     ApplyGeometry(payload);
                     break;
                 case "drag":
+                    _dragging = true;
                     StartWindowDrag();
                     break;
                 case "off":
@@ -699,10 +709,9 @@ internal static class IslandWindow
     }
 
     /// <summary>
-    /// Обрезает окно по форме островка (в физических пикселях окна). Страница присылает координаты
-    /// в CSS-пикселях, свой DPR и размер области страницы: Chromium рисует свою полосу заголовка
-    /// ВНУТРИ клиентской области, поэтому страница начинается не в её начале, а с отступом.
-    /// Без учёта этого отступа окно обрезалось на 30 px выше островка и от контента оставалась полоска.
+    /// ISLAND_MIRROR: запоминает кадр геометрии страницы. Окно больше НЕ режется регионом
+    /// (1-битная маска давала пиксельные края): layered-окно показывает покадровое зеркало
+    /// страницы с попиксельной альфой, а размер/позиция окна берутся из bounding box силуэта.
     /// </summary>
     private static void ApplyGeometry(JsonElement payload)
     {
@@ -714,107 +723,35 @@ internal static class IslandWindow
             var dpr = payload.TryGetProperty("dpr", out var d) ? d.GetDouble() : 1;
             if (dpr <= 0)
                 dpr = 1;
-            var (originX, originY, clientWidth, clientHeight) = ClientMetrics();
+            var iw = (int)Math.Round(GetDouble(payload, "iw"));
+            var ih = (int)Math.Round(GetDouble(payload, "ih"));
+            double bx = 0, by = 0, bw = 0, bh = 0;
+            if (payload.TryGetProperty("box", out var box) && box.ValueKind == JsonValueKind.Object)
+            {
+                bx = GetDouble(box, "x");
+                by = GetDouble(box, "y");
+                bw = GetDouble(box, "w");
+                bh = GetDouble(box, "h");
+            }
+            if (bw <= 0 || bh <= 0)
+            {
+                bx = GetDouble(payload, "x");
+                by = GetDouble(payload, "y");
+                bw = GetDouble(payload, "w");
+                bh = GetDouble(payload, "h");
+            }
+            if (bw <= 0 || bh <= 0 || iw <= 0 || ih <= 0)
+                return;
 
-            // Где внутри окна начинается область страницы: по горизонтали Chromium центрирует её в
-            // клиентской области, по вертикали — своя полоса интерфейса сверху, страница занимает остаток.
-            var pageWidth = (int)Math.Round(GetDouble(payload, "iw") * dpr);
-            var pageHeight = (int)Math.Round(GetDouble(payload, "ih") * dpr);
-            var chromeLeft = pageWidth > 0 ? Math.Max(0, (clientWidth - pageWidth) / 2) : 0;
-            var chromeTop = pageHeight > 0 ? Math.Max(0, clientHeight - pageHeight) : 0;
+            lock (GeomSync)
+                _geom = new IslandGeometry(dpr, iw, ih, bx, by, bw, bh);
 
-            // CURSOR_FEED: запоминаем, как перевести координаты курсора в координаты страницы.
+            // CURSOR_FEED: viewport layered-окна совпадает с клиентской областью без отступов.
             if (GetWindowRect(_hwnd, out var windowRect))
             {
                 lock (MapSync)
-                {
-                    _mapping = new WindowMapping(windowRect.Left, windowRect.Top, originX + chromeLeft, originY + chromeTop,
-                        dpr, Math.Max(0, (int)Math.Round(GetDouble(payload, "iw"))),
-                        Math.Max(0, (int)Math.Round(GetDouble(payload, "ih"))));
-                }
+                    _mapping = new WindowMapping(windowRect.Left, windowRect.Top, 0, 0, dpr, iw, ih);
             }
-
-            var x = originX + chromeLeft + (int)Math.Round(GetDouble(payload, "x") * dpr);
-            var y = originY + chromeTop + (int)Math.Round(GetDouble(payload, "y") * dpr);
-            var w = (int)Math.Round(GetDouble(payload, "w") * dpr);
-            var h = (int)Math.Round(GetDouble(payload, "h") * dpr);
-            var radius = (int)Math.Round(GetDouble(payload, "r") * dpr);
-            var offsetX = originX + chromeLeft;
-            var offsetY = originY + chromeTop;
-
-            // ISLAND_LIQUID: страница присылает силуэт многоугольником (жидкая нижняя кромка).
-            // Режем окно именно по нему — тогда волнистый/тянущийся низ реально виден.
-            var region = IntPtr.Zero;
-            if (payload.TryGetProperty("outline", out var outline)
-                && outline.ValueKind == JsonValueKind.Array
-                && outline.GetArrayLength() >= 24
-                && outline.GetArrayLength() <= 8192
-                && outline.GetArrayLength() % 2 == 0)
-            {
-                var count = outline.GetArrayLength() / 2;
-                var points = new Point[count];
-                var index = 0;
-                var valid = true;
-                foreach (var value in outline.EnumerateArray())
-                {
-                    if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number))
-                    {
-                        valid = false;
-                        break;
-                    }
-
-                    var target = index / 2;
-                    if (index % 2 == 0)
-                        points[target].X = offsetX + (int)Math.Round(number * dpr);
-                    else
-                        points[target].Y = offsetY + (int)Math.Round(number * dpr);
-                    index++;
-                }
-
-                if (valid)
-                {
-                    region = CreatePolygonRgn(points, count, RgnWinding);
-                    if (region == IntPtr.Zero)
-                        Log("не удалось построить жидкий регион — падаю на прямоугольник");
-                }
-            }
-
-            if (region == IntPtr.Zero)
-            {
-                if (w <= 0 || h <= 0)
-                    return;
-                region = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1,
-                    Math.Max(1, radius * 2), Math.Max(1, radius * 2));
-            }
-
-            if (region == IntPtr.Zero)
-                return;
-
-            // Капля-бусина под пилюлей — тоже часть формы окна.
-            if (payload.TryGetProperty("drop", out var drop) && drop.ValueKind == JsonValueKind.Object)
-            {
-                var dx = offsetX + (int)Math.Round(GetDouble(drop, "x") * dpr);
-                var dy = offsetY + (int)Math.Round(GetDouble(drop, "y") * dpr);
-                var dw = (int)Math.Round(GetDouble(drop, "w") * dpr);
-                var dh = (int)Math.Round(GetDouble(drop, "h") * dpr);
-                var dr = (int)Math.Round(GetDouble(drop, "r") * dpr);
-                if (dw > 0 && dh > 0)
-                {
-                    var dropRegion = CreateRoundRectRgn(dx, dy, dx + dw + 1, dy + dh + 1,
-                        Math.Max(1, dr * 2), Math.Max(1, dr * 2));
-                    if (dropRegion != IntPtr.Zero)
-                    {
-                        CombineRgn(region, region, dropRegion, RgnOr);
-                        DeleteObject(dropRegion);
-                    }
-                }
-            }
-
-            // ISLAND_SMOOTH: redraw=false — принудительная перерисовка всего окна на каждый кадр
-            // формы давала мерцание; Chromium сам перерисовывает содержимое, регион лишь режет его.
-            SetWindowRgn(_hwnd, region, false);
-            if (Interlocked.Exchange(ref _regionApplied, 1) == 0)
-                Log("форма островка применена");
         }
         catch (Exception ex) when (ex is InvalidOperationException or KeyNotFoundException)
         {
@@ -822,23 +759,184 @@ internal static class IslandWindow
         }
     }
 
+    /// <summary>
+    /// ISLAND_MIRROR: покадровый захват страницы (CDP Page.captureScreenshot) и вывод в layered-окно
+    /// через UpdateLayeredWindow с попиксельной альфой. Края силуэта антиалиасированы самой страницей,
+    /// поэтому волна, тяга к курсору и капля выглядят ровно так же, как в браузере и в exuupery/island.
+    /// Прозрачные пиксели окна пропускают клики мимо — рабочий стол под островком живой.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static async Task MirrorAsync(CdpClient cdp, CancellationToken ct)
+    {
+        var id = 300000;
+        var screenDc = GetDC(IntPtr.Zero);
+        var memDc = CreateCompatibleDC(screenDc);
+        IntPtr dib = IntPtr.Zero;
+        var dibW = 0;
+        var dibH = 0;
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                IslandGeometry g;
+                lock (GeomSync)
+                {
+                    if (_geom is not { } current)
+                    {
+                        Monitor.Wait(GeomSync, 50);
+                        continue;
+                    }
+                    g = current;
+                }
+
+                var hwnd = _hwnd;
+                if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+                    return;
+
+                // Перетаскивание: окно двигает Windows — позицию не перебиваем, пока кнопка держится.
+                if (_dragging && (GetAsyncKeyState(VkLeftButton) & 0x8000) == 0)
+                    _dragging = false;
+
+                var w = (int)Math.Round(g.BoxW * g.Dpr);
+                var h = (int)Math.Round(g.BoxH * g.Dpr);
+                var x = (GetSystemMetrics(0) - w) / 2;
+                var y = (int)Math.Round(10 - g.BoxY * g.Dpr);
+                if (!_dragging && GetWindowRect(hwnd, out var cur)
+                    && (cur.Left != x || cur.Top != y || cur.Right - cur.Left != w || cur.Bottom - cur.Top != h))
+                {
+                    SetWindowPos(hwnd, HwndTopmost, x, y, w, h, SwpNoActivate);
+                    lock (MapSync)
+                        _mapping = new WindowMapping(x, y, 0, 0, g.Dpr, g.Iw, g.Ih);
+                }
+
+                if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
+                {
+                    await Task.Delay(30, ct);
+                    continue;
+                }
+
+                var json = string.Create(CultureInfo.InvariantCulture,
+                    $"{{\"id\":{id++},\"method\":\"Page.captureScreenshot\",\"params\":{{\"format\":\"png\",\"fromSurface\":true,\"clip\":{{\"x\":0,\"y\":0,\"width\":{g.Iw},\"height\":{g.Ih},\"scale\":{g.Dpr:0.##}}}}}}}");
+                string? response;
+                try
+                {
+                    response = await cdp.CallAsync(json, id - 1, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                if (response is null)
+                    return;
+
+                byte[] png;
+                try
+                {
+                    using var doc = JsonDocument.Parse(response);
+                    var data = doc.RootElement.GetProperty("result").GetProperty("data").GetString();
+                    if (data is null)
+                    {
+                        await Task.Delay(30, ct);
+                        continue;
+                    }
+                    png = Convert.FromBase64String(data);
+                }
+                catch (Exception ex) when (ex is JsonException or KeyNotFoundException or FormatException)
+                {
+                    await Task.Delay(30, ct);
+                    continue;
+                }
+
+                // PNG → 32bpp premultiplied BGRA для UpdateLayeredWindow.
+                using var bitmap = new System.Drawing.Bitmap(new MemoryStream(png));
+                var pw = bitmap.Width;
+                var ph = bitmap.Height;
+                if (pw <= 0 || ph <= 0)
+                {
+                    await Task.Delay(30, ct);
+                    continue;
+                }
+                var rect = new System.Drawing.Rectangle(0, 0, pw, ph);
+                var bits = bitmap.LockBits(rect, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                try
+                {
+                    if (dib == IntPtr.Zero || dibW != pw || dibH != ph)
+                    {
+                        if (dib != IntPtr.Zero)
+                        {
+                            SelectObject(memDc, IntPtr.Zero);
+                            DeleteObject(dib);
+                        }
+                        var info = new BitmapInfoHeader
+                        {
+                            biSize = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+                            biWidth = pw,
+                            biHeight = -ph, // top-down
+                            biPlanes = 1,
+                            biBitCount = 32,
+                            biCompression = 0,
+                        };
+                        dib = CreateDIBSection(screenDc, ref info, 0, out var pixels, IntPtr.Zero, 0);
+                        if (dib == IntPtr.Zero)
+                            return;
+                        SelectObject(memDc, dib);
+                        dibW = pw;
+                        dibH = ph;
+                        _dibPixels = pixels;
+                    }
+                    var stride = pw * 4;
+                    var src = new byte[stride * ph];
+                    Marshal.Copy(bits.Scan0, src, 0, src.Length);
+                    // GDI+ отдаёт straight alpha; layered-окну нужна premultiplied.
+                    for (var i = 0; i < src.Length; i += 4)
+                    {
+                        var a = src[i + 3];
+                        src[i] = (byte)(src[i] * a / 255);
+                        src[i + 1] = (byte)(src[i + 1] * a / 255);
+                        src[i + 2] = (byte)(src[i + 2] * a / 255);
+                    }
+                    Marshal.Copy(src, 0, _dibPixels, src.Length);
+                }
+                finally
+                {
+                    bitmap.UnlockBits(bits);
+                }
+
+                GetWindowRect(hwnd, out var dst);
+                var dstPoint = new Point { X = dst.Left, Y = dst.Top };
+                var size = new Size { cx = pw, cy = ph };
+                var srcPoint = new Point { X = 0, Y = 0 };
+                var blend = new BlendFunction { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
+                UpdateLayeredWindow(hwnd, screenDc, ref dstPoint, ref size, memDc, ref srcPoint, 0, ref blend, UlwAlpha);
+
+                // Захват сам по себе задаёт темп (~кадр страницы); маленькая пауза против спина.
+                await Task.Delay(1, ct);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // штатный выход
+        }
+        catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException or System.ComponentModel.Win32Exception)
+        {
+            Log("зеркало островка: " + ex.GetType().Name);
+        }
+        finally
+        {
+            if (dib != IntPtr.Zero)
+            {
+                SelectObject(memDc, IntPtr.Zero);
+                DeleteObject(dib);
+            }
+            DeleteDC(memDc);
+            ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
     private static double GetDouble(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.TryGetDouble(out var number) ? number : 0;
 
-    /// <summary>
-    /// Где в окне начинается клиентская область и какого она размера (физические пиксели).
-    /// Вызывается на каждый кадр формы, поэтому без лишних запросов: только GetWindowRect +
-    /// GetClientRect + ClientToScreen.
-    /// </summary>
-    private static (int X, int Y, int Width, int Height) ClientMetrics()
-    {
-        if (!GetWindowRect(_hwnd, out var windowRect) || !GetClientRect(_hwnd, out var clientRect))
-            return (0, 0, 0, 0);
-        var origin = new Point { X = 0, Y = 0 };
-        if (!ClientToScreen(_hwnd, ref origin))
-            return (0, 0, clientRect.Right, clientRect.Bottom);
-        return (origin.X - windowRect.Left, origin.Y - windowRect.Top, clientRect.Right, clientRect.Bottom);
-    }
+
 
     /// <summary>Перетаскивание за свёрнутую пилюлю: двигать окно начинает сама Windows.</summary>
     private static void StartWindowDrag()
@@ -859,15 +957,12 @@ internal static class IslandWindow
         var style = GetWindowLongPtr(hwnd, GwlStyle).ToInt64();
         style &= ~(WsCaption | WsThickFrame | WsSysMenu | WsMinimizeBox | WsMaximizeBox);
         SetWindowLongPtr(hwnd, GwlStyle, new IntPtr(style));
-        var exStyle = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64() | WsExToolWindow;
+        // ISLAND_MIRROR: layered-окно с попиксельной альфой; регион больше не нужен.
+        var exStyle = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64() | WsExToolWindow | WsExLayered;
         SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(exStyle));
         DisableDwmFrame(hwnd);
-        SetWindowPos(hwnd, HwndTopmost, 0, 0, width, height,
+        SetWindowPos(hwnd, HwndTopmost, (width - 1) / 2, 0, 1, 1,
             SwpNoActivate | SwpFrameChanged | SwpShowWindow);
-
-        var empty = CreateRectRgn(0, 0, 0, 0);
-        if (empty != IntPtr.Zero)
-            SetWindowRgn(hwnd, empty, true);
     }
 
     /// <summary>
@@ -1133,7 +1228,8 @@ internal static class IslandWindow
     private static void ClearWindow()
     {
         _hwnd = IntPtr.Zero;
-        Interlocked.Exchange(ref _regionApplied, 0);
+        lock (GeomSync)
+            _geom = null;
     }
 
     private static void ReleaseMutex()
@@ -1268,6 +1364,63 @@ internal static class IslandWindow
             }
         }
 
+        // ISLAND_MIRROR: один приёмник на сокет: ответы на запросы (id) уходят в CallAsync,
+        // события страницы — в обработчик команд. Раньше цикл управления читал сокет сам,
+        // и параллельный покадровый захват экрана не мог получать свои ответы.
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, TaskCompletionSource<string?>> _pending = new();
+
+        public Task StartPump(Action<string> onEvent)
+        {
+            return Task.Run(async () =>
+            {
+                while (true)
+                {
+                    var message = await ReceiveAsync(CancellationToken.None);
+                    if (message is null)
+                        break;
+                    var id = TryReadId(message);
+                    if (id is { } key && _pending.TryRemove(key, out var tcs))
+                    {
+                        tcs.TrySetResult(message);
+                        continue;
+                    }
+                    onEvent(message);
+                }
+                foreach (var pair in _pending)
+                    pair.Value.TrySetResult(null);
+                _pending.Clear();
+            });
+        }
+
+        private static int? TryReadId(string message)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(message);
+                return doc.RootElement.TryGetProperty("id", out var id) && id.TryGetInt32(out var value) ? value : null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
+        public async Task<string?> CallAsync(string json, int id, CancellationToken ct)
+        {
+            var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pending[id] = tcs;
+            try
+            {
+                await SendAsync(json, ct);
+                return await tcs.Task.WaitAsync(ct);
+            }
+            catch (OperationCanceledException)
+            {
+                _pending.TryRemove(id, out _);
+                throw;
+            }
+        }
+
         /// <summary>Ждёт следующее сообщение; null — соединение закрыто или отменено.</summary>
         public async Task<string?> ReceiveAsync(CancellationToken ct)
         {
@@ -1336,7 +1489,6 @@ internal static class IslandWindow
     [DllImport("user32.dll", SetLastError = true)] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int command);
-    [DllImport("user32.dll", SetLastError = true)] private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
@@ -1352,9 +1504,44 @@ internal static class IslandWindow
     [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
-    [DllImport("gdi32.dll")] private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int ellipseWidth, int ellipseHeight);
-    [DllImport("gdi32.dll")] private static extern IntPtr CreatePolygonRgn(Point[] points, int count, int mode);
-    [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
-    [DllImport("gdi32.dll")] private static extern int CombineRgn(IntPtr destination, IntPtr source1, IntPtr source2, int mode);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr handle);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr handle);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BitmapInfoHeader info, uint usage, out IntPtr pixels, IntPtr section, uint offset);
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+    [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref Point pptDst, ref Size psize, IntPtr hdcSrc, ref Point pptSrc, uint crKey, ref BlendFunction blend, uint flags);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Size
+    {
+        public int cx;
+        public int cy;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfoHeader
+    {
+        public uint biSize;
+        public int biWidth;
+        public int biHeight;
+        public ushort biPlanes;
+        public ushort biBitCount;
+        public uint biCompression;
+        public uint biSizeImage;
+        public int biXPelsPerMeter;
+        public int biYPelsPerMeter;
+        public uint biClrUsed;
+        public uint biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BlendFunction
+    {
+        public byte BlendOp;
+        public byte BlendFlags;
+        public byte SourceConstantAlpha;
+        public byte AlphaFormat;
+    }
 }

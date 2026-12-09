@@ -500,7 +500,6 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   const rootRef = useRef<HTMLDivElement>(null);
   const shapeRef = useRef<HTMLDivElement>(null);
-  const dropRef = useRef<HTMLDivElement>(null);
   const cloudRef = useRef<SVGGElement>(null);
   const eyesRef = useRef<SVGGElement>(null);
   const pointerRef = useRef({ x: -9999, y: -9999 });
@@ -508,6 +507,11 @@ export function ConexyIsland(props: ConexyIslandProps) {
   // режет окно ровно по нему (region). Поэтому волнистая/тянущаяся к курсору кромка реально
   // видна — как феррофлюид в exuupery/island.
   const outlineRef = useRef<number[] | null>(null);
+  // ISLAND_AA: видимый жидкий силуэт — SVG-путь с антиалиасингом; box — его bounding box для демона.
+  const liquidSvgRef = useRef<SVGSVGElement>(null);
+  const liquidPathRef = useRef<SVGPathElement>(null);
+  const beadRef = useRef<SVGCircleElement>(null);
+  const boxRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
   // ISLAND_SMOOTH: сглаженные «тяга» кромки и точка капля (пружина в rAF ниже).
   const liquidRef = useRef({ pull: 0, bx: 0 });
   const dropState = useRef({ x: 0, y: 0, r: 0, impulse: 0 });
@@ -552,11 +556,11 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   useEffect(() => {
     if (!standalone) return;
-    // Подложка страницы того же цвета, что и сам остров: окно обрезается по прямоугольнику, и в
-    // его углах не должно проглядывать чужое.
-    document.documentElement.style.background = palette.bg;
-    document.body.style.background = palette.bg;
-  }, [standalone, palette.bg]);
+    // ISLAND_AA: подложка страницы прозрачная — layered-окно демона показывает только сам остров
+    // с попиксельной альфой, вокруг него видно рабочий стол, края идеально ровные.
+    document.documentElement.style.background = 'transparent';
+    document.body.style.background = 'transparent';
+  }, [standalone]);
 
   useEffect(() => {
     if (!standalone) return;
@@ -569,24 +573,15 @@ export function ConexyIsland(props: ConexyIslandProps) {
       if (!shape) return;
       const rect = shape.getBoundingClientRect();
       const radius = parseFloat(getComputedStyle(shape).borderTopLeftRadius) || 0;
-      const dropEl = dropRef.current;
-      let drop: { x: number; y: number; w: number; h: number; r: number } | null = null;
-      // Жидкая капля у нижней кромки рисуется вне пилюли — её тоже включаем в форму окна.
-      if (dropEl && (parseFloat(getComputedStyle(dropEl).opacity) || 0) > 0.02) {
-        const dr = dropEl.getBoundingClientRect();
-        if (dr.width > 0 && dr.height > 0) {
-          drop = { x: q(dr.left), y: q(dr.top), w: q(dr.width), h: q(dr.height), r: q(Math.min(dr.width, dr.height) / 2) };
-        }
-      }
       const payload: Record<string, unknown> = {
         t: 'geometry',
         dpr: window.devicePixelRatio || 1,
-        // Размер области страницы внутри окна: Chromium рисует свою полосу заголовка в клиентской
-        // области, и клиент по этим числам вычисляет, где именно на окне начинается страница.
+        // Размер области страницы внутри окна: клиент ставит layered-окно ровно по viewport.
         iw: window.innerWidth,
         ih: window.innerHeight,
         x: q(rect.left), y: q(rect.top), w: q(rect.width), h: q(rect.height), r: q(radius),
-        drop,
+        // Bounding box жидкого силуэта с каплей: по нему демон задаёт размер и позицию окна.
+        box: boxRef.current,
       };
       // ISLAND_LIQUID: для свёрнутой пилюли шлём весь силуэт многоугольником — клиент режет окно
       // по нему (CreatePolygonRgn), поэтому низ может быть волнистым и тянуться к курсору.
@@ -724,15 +719,19 @@ export function ConexyIsland(props: ConexyIslandProps) {
       const bulgeWidth = 34 + 44 * pull;
       const sag = (1 - pull) * 1.4 * unit;
 
+      // ISLAND_AA: нижняя кромка — одна непрерывная кривая на ВСЮ ширину пилюли. Огибающая
+      // sin(pi*u) гасит волну и каплю у самых краёв, поэтому тяга к курсору у края плавно сходит
+      // на нет, а не обрывается прямой ступенькой (как было с clamp между скруглениями).
+      const Rb = Math.min(R, 10);
       const liquidY = (x: number): number => {
         if (expandedNow) return bottomY;
-        const span = Math.max(1, W - 2 * R);
-        const u = Math.max(0, Math.min(1, (x - (left + R)) / span));
+        const span = Math.max(1, W - 2 * Rb);
+        const u = Math.max(0, Math.min(1, (x - (left + Rb)) / span));
         const env = Math.sin(Math.PI * u);
         const wave =
           amp * env * Math.sin((2 * Math.PI * (x - left)) / waveLen + wavePhase) +
           0.42 * amp * env * Math.sin((4 * Math.PI * (x - left)) / waveLen - wavePhase * 1.3);
-        const bump = bulgeDepth * Math.exp(-Math.pow((x - bulgeX) / bulgeWidth, 2));
+        const bump = bulgeDepth * env * Math.exp(-Math.pow((x - bulgeX) / bulgeWidth, 2));
         return bottomY + wave + bump + sag * env;
       };
 
@@ -749,36 +748,56 @@ export function ConexyIsland(props: ConexyIslandProps) {
         }
       };
 
-      // Верх и боковые скругления — обычный rounded-rect; низ — жидкость.
+      // Верх и боковые скругления — обычный rounded-rect; низ — жидкость на всю ширину.
       arc(left + R, top + R, Math.PI, Math.PI * 1.5);
       arc(right - R, top + R, -Math.PI / 2, 0);
-      arc(right - R, bottomY - R, 0, Math.PI / 2);
-      const bottomSamples = Math.max(48, Math.round((W - 2 * R) / 2));
+      arc(right - R, bottomY - Rb, 0, Math.PI / 2);
+      const bottomSamples = Math.max(48, Math.round((W - 2 * Rb) / 2));
       for (let i = 1; i < bottomSamples; i++) {
-        const x = right - R - ((W - 2 * R) * i) / bottomSamples;
+        const x = right - Rb - ((W - 2 * Rb) * i) / bottomSamples;
         push(x, liquidY(x));
       }
-      arc(left + R, bottomY - R, Math.PI / 2, Math.PI);
+      arc(left + Rb, bottomY - Rb, Math.PI / 2, Math.PI);
 
-      // Многоугольник для region: только свёрнутая пилюля (у раскрытой панели — обычный прямоугольник).
+      // Многоугольник силуэта (демон использует его bounding box; сам край рисует SVG ниже).
       outlineRef.current = !expandedNow && localW <= 320 && pts.length >= 24 ? pts : null;
 
-      // BEAD: «капля отрывается», когда агент закончил — падает от нижней кромки и тает.
-      const ds = dropState.current;
-      const drop = dropRef.current;
-      if (ds.impulse > 0) {
-        ds.impulse = Math.max(0, ds.impulse - dt / 650);
-        const k = 1 - ds.impulse;
-        const fall = 4 + 62 * k * k;
-        const scl = Math.max(0.001, 0.95 - k * 0.45);
-        if (drop) {
-          drop.style.opacity = '1';
-          drop.style.transform = `translate(0px, ${fall.toFixed(1)}px) scale(${scl.toFixed(3)})`;
+      // ISLAND_AA: видимый жидкий силуэт — антиалиасированный SVG-путь, а не маска окна.
+      // Координаты пути — относительно svg-слоя (root, расширенный полями под каплю и волну).
+      const svg = liquidSvgRef.current;
+      const path = liquidPathRef.current;
+      if (svg && path) {
+        const ox = left - 60;
+        const oy = top - 20;
+        const P = (x: number, y: number) => `${(x - ox).toFixed(2)} ${(y - oy).toFixed(2)}`;
+        let d = `M ${P(left, top + R)} A ${R} ${R} 0 0 1 ${P(left + R, top)} L ${P(right - R, top)} A ${R} ${R} 0 0 1 ${P(right, top + R)} L ${P(right, bottomY - Rb)} A ${Rb} ${Rb} 0 0 1 ${P(right - Rb, bottomY)}`;
+        for (let i = 1; i < bottomSamples; i++) {
+          const x = right - Rb - ((W - 2 * Rb) * i) / bottomSamples;
+          d += ` L ${P(x, liquidY(x))}`;
         }
-      } else if (drop) {
-        drop.style.opacity = '0';
-        drop.style.transform = 'translate(0px, 0px) scale(0.001)';
+        d += ` A ${Rb} ${Rb} 0 0 1 ${P(left, bottomY - Rb)} L ${P(left, top + R)} Z`;
+        path.setAttribute('d', d);
       }
+      const bead = beadRef.current;
+      if (bead) {
+        const ds2 = dropState.current;
+        if (ds2.impulse > 0) {
+          const k = 1 - ds2.impulse;
+          bead.setAttribute('cx', (cx - (left - 60)).toFixed(2));
+          bead.setAttribute('cy', (bottomY + 4 + 62 * k * k - (top - 20)).toFixed(2));
+          bead.setAttribute('r', Math.max(0.01, 13 * (0.95 - k * 0.45)).toFixed(2));
+          bead.setAttribute('opacity', '1');
+        } else {
+          bead.setAttribute('opacity', '0');
+        }
+      }
+      // Bounding box силуэта с каплей — по нему демон ставит layered-окно.
+      const beadBottom = dropState.current.impulse > 0 ? bottomY + 70 : bottomY + amp + bulgeDepth + sag + 2;
+      boxRef.current = { x: left - 2, y: top - 2, w: W + 4, h: beadBottom - top + 4 };
+
+      // BEAD: капля-бусина рисуется в SVG выше; здесь только затухание импульса.
+      const ds = dropState.current;
+      if (ds.impulse > 0) ds.impulse = Math.max(0, ds.impulse - dt / 650);
 
       const cloud = cloudRef.current;
       const eyes = eyesRef.current;
@@ -1217,19 +1236,13 @@ export function ConexyIsland(props: ConexyIslandProps) {
           onClick={() => { open('pin'); setTab('home'); }}
         />
       )}
-      <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true">
-        <defs>
-          <filter id="island-goo">
-            <feGaussianBlur in="SourceGraphic" stdDeviation="7" result="blur" />
-            <feColorMatrix in="blur" mode="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 22 -10" result="goo" />
-            <feComposite in="SourceGraphic" in2="goo" operator="atop" />
-          </filter>
-        </defs>
+      {/* ISLAND_AA: жидкий силуэт — антиалиасированный SVG-путь (волна, тяга к курсору, капля).
+          Невидимый shape-div ниже остаётся только как измерительный прямоугольник для геометрии. */}
+      <svg ref={liquidSvgRef} className="island__liquid" aria-hidden="true">
+        <path ref={liquidPathRef} fill="var(--island-bg)" />
+        <circle ref={beadRef} fill="var(--island-bg)" opacity="0" />
       </svg>
-      <div className="island__goo" style={{ filter: 'url(#island-goo)' }}>
-        <div ref={shapeRef} className="island__shape" style={{ width: pillWidth, height: pillHeight, borderRadius: expanded ? 24 : 20 }} />
-        <div ref={dropRef} className="island__drop" />
-      </div>
+      <div ref={shapeRef} className="island__shape" style={{ width: pillWidth, height: pillHeight, borderRadius: expanded ? 24 : 20 }} />
 
       <div
         className="island__content"
