@@ -508,6 +508,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
   // режет окно ровно по нему (region). Поэтому волнистая/тянущаяся к курсору кромка реально
   // видна — как феррофлюид в exuupery/island.
   const outlineRef = useRef<number[] | null>(null);
+  // ISLAND_SMOOTH: сглаженные «тяга» кромки и точка капля (пружина в rAF ниже).
+  const liquidRef = useRef({ pull: 0, bx: 0 });
   const dropState = useRef({ x: 0, y: 0, r: 0, impulse: 0 });
   const hoverTimer = useRef<number | null>(null);
   const leaveTimer = useRef<number | null>(null);
@@ -702,14 +704,22 @@ export function ConexyIsland(props: ConexyIslandProps) {
       const dxp = p.x - cx;
       const dyp = p.y - bottomY;
       const dist = Math.hypot(dxp, dyp);
-      const pull = expandedNow ? 0 : Math.max(0, Math.min(1, 1 - dist / 280));
+      const pullTarget = expandedNow ? 0 : Math.max(0, Math.min(1, 1 - dist / 280));
+      // ISLAND_SMOOTH: «тяга» и точка капля идут через пружину, а не напрямую за курсором.
+      // Курсор в окно-компаньон приходит дискретными кадрами (CDP-кормилка), и без сглаживания
+      // кромка дёргалась ступеньками. Пружина даёт ту же инерцию жидкости, что в exuupery/island.
+      const liq = liquidRef.current;
+      const kPull = 1 - Math.pow(0.00004, dt / 1000);   // ~90 мс до цели
+      const kBulge = 1 - Math.pow(0.000001, dt / 1000); // ~60 мс до цели
+      liq.pull += (pullTarget - liq.pull) * kPull;
+      const bulgeTarget = Math.max(left + R + 2, Math.min(right - R - 2, p.x));
+      liq.bx += (bulgeTarget - liq.bx) * kBulge;
+      const pull = liq.pull;
       const unit = H / 44;
-      const bulgeX = Math.max(left + R + 2, Math.min(right - R - 2, p.x));
-      // Когда курсор далеко — кромка «дышит» редко (меньше сообщений демону), когда рядом — плавно.
-      const nowQ = pull > 0.02 ? t : Math.floor(t / 130) * 130;
+      const bulgeX = liq.bx;
       const amp = (1.0 + 2.0 * pull) * unit;
       const waveLen = Math.max(26, W / 5.5);
-      const wavePhase = (nowQ / 1000) * (1.3 + 1.5 * pull);
+      const wavePhase = (t / 1000) * (1.3 + 1.5 * pull);
       const bulgeDepth = pull * (10 + 16 * pull) * unit;
       const bulgeWidth = 34 + 44 * pull;
       const sag = (1 - pull) * 1.4 * unit;
@@ -726,10 +736,13 @@ export function ConexyIsland(props: ConexyIslandProps) {
         return bottomY + wave + bump + sag * env;
       };
 
-      const q = (v: number) => Math.round(v * 2) / 2;
+      // ISLAND_SMOOTH: силуэт режется Win32-регионом без антиалиасинга, поэтому кривые должны
+      // быть плотными: дуги по 16 сегментов, жидкий низ — шаг ~2 px, координаты с точностью 0.25 px.
+      // Редкий многоугольник (шаг 12 px) давал «пиксельные» зубцы на кромке, особенно в светлой теме.
+      const q = (v: number) => Math.round(v * 4) / 4;
       const pts: number[] = [];
       const push = (x: number, y: number) => { pts.push(q(x), q(y)); };
-      const arc = (cxp: number, cyp: number, a0: number, a1: number, steps = 7) => {
+      const arc = (cxp: number, cyp: number, a0: number, a1: number, steps = 16) => {
         for (let i = 0; i <= steps; i++) {
           const a = a0 + ((a1 - a0) * i) / steps;
           push(cxp + R * Math.cos(a), cyp + R * Math.sin(a));
@@ -740,7 +753,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
       arc(left + R, top + R, Math.PI, Math.PI * 1.5);
       arc(right - R, top + R, -Math.PI / 2, 0);
       arc(right - R, bottomY - R, 0, Math.PI / 2);
-      const bottomSamples = Math.max(16, Math.round((W - 2 * R) / 12));
+      const bottomSamples = Math.max(48, Math.round((W - 2 * R) / 2));
       for (let i = 1; i < bottomSamples; i++) {
         const x = right - R - ((W - 2 * R) * i) / bottomSamples;
         push(x, liquidY(x));

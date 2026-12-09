@@ -535,7 +535,9 @@ internal static class IslandWindow
         {
             while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(40, ct);
+                // ISLAND_SMOOTH: 100 Гц вместо 25 Гц — жидкая кромка тянется за курсором плавно,
+                // а не ступеньками раз в 40 мс. Страница дополнительно сглаживает тягу пружиной.
+                await Task.Delay(10, ct);
                 if (!GetCursorPos(out var cursor))
                     continue;
 
@@ -549,7 +551,7 @@ internal static class IslandWindow
                     continue;
                 }
 
-                if (Math.Abs(cursor.X - lastX) < 2 && Math.Abs(cursor.Y - lastY) < 2)
+                if (Math.Abs(cursor.X - lastX) < 1 && Math.Abs(cursor.Y - lastY) < 1)
                     continue;
                 lastX = cursor.X;
                 lastY = cursor.Y;
@@ -746,7 +748,7 @@ internal static class IslandWindow
             if (payload.TryGetProperty("outline", out var outline)
                 && outline.ValueKind == JsonValueKind.Array
                 && outline.GetArrayLength() >= 24
-                && outline.GetArrayLength() <= 1024
+                && outline.GetArrayLength() <= 8192
                 && outline.GetArrayLength() % 2 == 0)
             {
                 var count = outline.GetArrayLength() / 2;
@@ -808,7 +810,9 @@ internal static class IslandWindow
                 }
             }
 
-            SetWindowRgn(_hwnd, region, true);
+            // ISLAND_SMOOTH: redraw=false — принудительная перерисовка всего окна на каждый кадр
+            // формы давала мерцание; Chromium сам перерисовывает содержимое, регион лишь режет его.
+            SetWindowRgn(_hwnd, region, false);
             if (Interlocked.Exchange(ref _regionApplied, 1) == 0)
                 Log("форма островка применена");
         }
