@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -8,11 +8,11 @@
         <AssemblyName>conexy</AssemblyName>
         <RootNamespace>ConexyAI.Desktop</RootNamespace>
         <InvariantGlobalization>true</InvariantGlobalization>
-        <Version>0.9.85</Version>
+        <Version>0.9.86</Version>
         <ApplicationIcon>conexy.ico</ApplicationIcon>
         <Company>ConexyAI</Company>
         <Product>ConexyAI Desktop</Product>
-        <Description>ConexyAI Desktop — AI-агент для кода в терминале</Description>
+        <Description>ConexyAI Desktop вЂ” AI-Р°РіРµРЅС‚ РґР»СЏ РєРѕРґР° РІ С‚РµСЂРјРёРЅР°Р»Рµ</Description>
         <Copyright>ConexyAI</Copyright>
         <FileVersion>$(Version).0</FileVersion>
     </PropertyGroup>

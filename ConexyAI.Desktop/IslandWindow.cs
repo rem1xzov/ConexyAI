@@ -55,6 +55,9 @@ internal static class IslandWindow
     private const uint SwpShowWindow = 0x0040;
     private const int SwShowNoActivate = 4;
     private const int RgnOr = 2;
+    private const int RgnWinding = 2;
+    private const int VkLeftButton = 0x01;
+    private const int VkRightButton = 0x02;
     private const int WmApp = 0x8000;
     private static readonly IntPtr HwndTopmost = new(-1);
 
@@ -535,6 +538,17 @@ internal static class IslandWindow
                 await Task.Delay(40, ct);
                 if (!GetCursorPos(out var cursor))
                     continue;
+
+                // CURSOR_FEED_DRAG: пока пользователь держит кнопку мыши (тащит ползунок/файл/
+                // перетаскивает окно), синтетические pointermove извне мешают Chromium вести drag:
+                // ползунок размера «прыгал» и островок мерцал. На время drag кормилку выключаем.
+                if ((GetAsyncKeyState(VkLeftButton) & 0x8000) != 0 || (GetAsyncKeyState(VkRightButton) & 0x8000) != 0)
+                {
+                    lastX = cursor.X;
+                    lastY = cursor.Y;
+                    continue;
+                }
+
                 if (Math.Abs(cursor.X - lastX) < 2 && Math.Abs(cursor.Y - lastY) < 2)
                     continue;
                 lastX = cursor.X;
@@ -723,19 +737,62 @@ internal static class IslandWindow
             var w = (int)Math.Round(GetDouble(payload, "w") * dpr);
             var h = (int)Math.Round(GetDouble(payload, "h") * dpr);
             var radius = (int)Math.Round(GetDouble(payload, "r") * dpr);
-            if (w <= 0 || h <= 0)
-                return;
+            var offsetX = originX + chromeLeft;
+            var offsetY = originY + chromeTop;
 
-            var region = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1,
-                Math.Max(1, radius * 2), Math.Max(1, radius * 2));
+            // ISLAND_LIQUID: страница присылает силуэт многоугольником (жидкая нижняя кромка).
+            // Режем окно именно по нему — тогда волнистый/тянущийся низ реально виден.
+            var region = IntPtr.Zero;
+            if (payload.TryGetProperty("outline", out var outline)
+                && outline.ValueKind == JsonValueKind.Array
+                && outline.GetArrayLength() >= 24
+                && outline.GetArrayLength() <= 1024
+                && outline.GetArrayLength() % 2 == 0)
+            {
+                var count = outline.GetArrayLength() / 2;
+                var points = new Point[count];
+                var index = 0;
+                var valid = true;
+                foreach (var value in outline.EnumerateArray())
+                {
+                    if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out var number))
+                    {
+                        valid = false;
+                        break;
+                    }
+
+                    var target = index / 2;
+                    if (index % 2 == 0)
+                        points[target].X = offsetX + (int)Math.Round(number * dpr);
+                    else
+                        points[target].Y = offsetY + (int)Math.Round(number * dpr);
+                    index++;
+                }
+
+                if (valid)
+                {
+                    region = CreatePolygonRgn(points, count, RgnWinding);
+                    if (region == IntPtr.Zero)
+                        Log("не удалось построить жидкий регион — падаю на прямоугольник");
+                }
+            }
+
+            if (region == IntPtr.Zero)
+            {
+                if (w <= 0 || h <= 0)
+                    return;
+                region = CreateRoundRectRgn(x, y, x + w + 1, y + h + 1,
+                    Math.Max(1, radius * 2), Math.Max(1, radius * 2));
+            }
+
             if (region == IntPtr.Zero)
                 return;
 
-            // Жидкая капля под пилюлей — тоже часть формы окна.
+            // Капля-бусина под пилюлей — тоже часть формы окна.
             if (payload.TryGetProperty("drop", out var drop) && drop.ValueKind == JsonValueKind.Object)
             {
-                var dx = originX + chromeLeft + (int)Math.Round(GetDouble(drop, "x") * dpr);
-                var dy = originY + chromeTop + (int)Math.Round(GetDouble(drop, "y") * dpr);
+                var dx = offsetX + (int)Math.Round(GetDouble(drop, "x") * dpr);
+                var dy = offsetY + (int)Math.Round(GetDouble(drop, "y") * dpr);
                 var dw = (int)Math.Round(GetDouble(drop, "w") * dpr);
                 var dh = (int)Math.Round(GetDouble(drop, "h") * dpr);
                 var dr = (int)Math.Round(GetDouble(drop, "r") * dpr);
@@ -1287,10 +1344,12 @@ internal static class IslandWindow
     [DllImport("user32.dll", EntryPoint = "PostMessageW")] private static extern bool PostMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int virtualKey);
     [DllImport("user32.dll")] private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int ellipseWidth, int ellipseHeight);
+    [DllImport("gdi32.dll")] private static extern IntPtr CreatePolygonRgn(Point[] points, int count, int mode);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
     [DllImport("gdi32.dll")] private static extern int CombineRgn(IntPtr destination, IntPtr source1, IntPtr source2, int mode);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr handle);

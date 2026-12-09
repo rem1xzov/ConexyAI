@@ -1,6 +1,6 @@
-/* ISLAND: визуальный язык exuupery/island — чёрная пилюля, поверхности #151517/#1a1a1c,
-   активная вкладка-пилюля с иконкой и подписью, остальные только иконки, плитки «иконка+текст»,
-   строки «иконка-квадрат + две строки», микро-подсказка одной строкой, карточки с линией жизни. */
+﻿/* ISLAND: РІРёР·СѓР°Р»СЊРЅС‹Р№ СЏР·С‹Рє exuupery/island вЂ” С‡С‘СЂРЅР°СЏ РїРёР»СЋР»СЏ, РїРѕРІРµСЂС…РЅРѕСЃС‚Рё #151517/#1a1a1c,
+   Р°РєС‚РёРІРЅР°СЏ РІРєР»Р°РґРєР°-РїРёР»СЋР»СЏ СЃ РёРєРѕРЅРєРѕР№ Рё РїРѕРґРїРёСЃСЊСЋ, РѕСЃС‚Р°Р»СЊРЅС‹Рµ С‚РѕР»СЊРєРѕ РёРєРѕРЅРєРё, РїР»РёС‚РєРё В«РёРєРѕРЅРєР°+С‚РµРєСЃС‚В»,
+   СЃС‚СЂРѕРєРё В«РёРєРѕРЅРєР°-РєРІР°РґСЂР°С‚ + РґРІРµ СЃС‚СЂРѕРєРёВ», РјРёРєСЂРѕ-РїРѕРґСЃРєР°Р·РєР° РѕРґРЅРѕР№ СЃС‚СЂРѕРєРѕР№, РєР°СЂС‚РѕС‡РєРё СЃ Р»РёРЅРёРµР№ Р¶РёР·РЅРё. */
 
 .island {
   --island-bg: #000;
@@ -18,12 +18,12 @@
   position: fixed;
   top: 10px;
   left: 50%;
-  /* Центрируем по фактической ширине пилюли/панели, а не по константе. */
+  /* Р¦РµРЅС‚СЂРёСЂСѓРµРј РїРѕ С„Р°РєС‚РёС‡РµСЃРєРѕР№ С€РёСЂРёРЅРµ РїРёР»СЋР»Рё/РїР°РЅРµР»Рё, Р° РЅРµ РїРѕ РєРѕРЅСЃС‚Р°РЅС‚Рµ. */
   translate: -50% 0;
   z-index: 9000;
   scale: var(--island-scale, 1);
   transform-origin: top center;
-  transition: transform 420ms var(--island-spring), opacity 300ms ease;
+  transition: transform 420ms var(--island-spring), scale 140ms ease-out, opacity 300ms ease;
   font-family: inherit;
 }
 
@@ -44,9 +44,9 @@
 }
 
 .island--pass .island__content { pointer-events: none; }
-/* Карточки событий (в т.ч. подтверждения) кликабельны даже в сквозном режиме. */
+/* РљР°СЂС‚РѕС‡РєРё СЃРѕР±С‹С‚РёР№ (РІ С‚.С‡. РїРѕРґС‚РІРµСЂР¶РґРµРЅРёСЏ) РєР»РёРєР°Р±РµР»СЊРЅС‹ РґР°Р¶Рµ РІ СЃРєРІРѕР·РЅРѕРј СЂРµР¶РёРјРµ. */
 
-/* Кромка-будильник сквозного режима: невидимая полоса над пилюлей, наведение будит остров. */
+/* РљСЂРѕРјРєР°-Р±СѓРґРёР»СЊРЅРёРє СЃРєРІРѕР·РЅРѕРіРѕ СЂРµР¶РёРјР°: РЅРµРІРёРґРёРјР°СЏ РїРѕР»РѕСЃР° РЅР°Рґ РїРёР»СЋР»РµР№, РЅР°РІРµРґРµРЅРёРµ Р±СѓРґРёС‚ РѕСЃС‚СЂРѕРІ. */
 .island__wake {
   position: absolute;
   top: -6px;
@@ -59,15 +59,28 @@
 
 .island__goo { position: absolute; inset: 0; pointer-events: none; }
 
+/* ISLAND_LIQUID: сама «жидкая» форма рисуется отдельным SVG в координатах вьюпорта (см.
+   ConexyIsland.tsx) — так её силуэт совпадает с region окна один в один, а здесь остаётся только
+   невидимая измерительная коробка с анимацией размера. */
 .island__shape {
   position: absolute;
   top: 0;
   left: 50%;
   translate: -50% 0;
-  background: var(--island-bg);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  background: transparent;
+  box-shadow: none;
   transition: width 480ms var(--island-spring), height 480ms var(--island-spring),
     border-radius 480ms var(--island-spring), background 520ms ease;
+}
+
+.island-liquid-fixed {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 8999;
+  overflow: visible;
 }
 
 .island__drop {
@@ -91,7 +104,7 @@
   user-select: none;
 }
 
-/* ISLAND_TINT: смена цвета плавно переливает все поверхности и текст острова. */
+/* ISLAND_TINT: СЃРјРµРЅР° С†РІРµС‚Р° РїР»Р°РІРЅРѕ РїРµСЂРµР»РёРІР°РµС‚ РІСЃРµ РїРѕРІРµСЂС…РЅРѕСЃС‚Рё Рё С‚РµРєСЃС‚ РѕСЃС‚СЂРѕРІР°. */
 .island-cardblock,
 .island-tile,
 .island-field,
@@ -109,7 +122,7 @@
   transition: background 520ms ease, color 520ms ease, border-color 520ms ease;
 }
 
-/* ── Свёрнутая пилюля ── */
+/* в”Ђв”Ђ РЎРІС‘СЂРЅСѓС‚Р°СЏ РїРёР»СЋР»СЏ в”Ђв”Ђ */
 .island-pill {
   display: flex;
   align-items: center;
@@ -209,11 +222,11 @@
   50% { opacity: 1; transform: scale(1.12); }
 }
 
-/* Виджет-фаворит в пилюле: имя + живое значение/таймер. */
+/* Р’РёРґР¶РµС‚-С„Р°РІРѕСЂРёС‚ РІ РїРёР»СЋР»Рµ: РёРјСЏ + Р¶РёРІРѕРµ Р·РЅР°С‡РµРЅРёРµ/С‚Р°Р№РјРµСЂ. */
 .island-pill__widget { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .island-pill__widget-name { font-size: 12px; color: var(--island-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ── Раскрытая панель ── */
+/* в”Ђв”Ђ Р Р°СЃРєСЂС‹С‚Р°СЏ РїР°РЅРµР»СЊ в”Ђв”Ђ */
 .island-panel {
   display: flex;
   flex-direction: column;
@@ -281,7 +294,7 @@
 
 .island-panel__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; display: flex; flex-direction: column; }
 
-/* ── Общие поверхности: поле, строка, плитка, кнопки ── */
+/* в”Ђв”Ђ РћР±С‰РёРµ РїРѕРІРµСЂС…РЅРѕСЃС‚Рё: РїРѕР»Рµ, СЃС‚СЂРѕРєР°, РїР»РёС‚РєР°, РєРЅРѕРїРєРё в”Ђв”Ђ */
 .island-field {
   display: flex;
   align-items: center;
@@ -431,16 +444,16 @@
 
 .island-foot { margin-top: auto; padding-top: 10px; font-size: 10.5px; color: var(--island-muted); }
 
-/* ── Командная строка ── */
+/* в”Ђв”Ђ РљРѕРјР°РЅРґРЅР°СЏ СЃС‚СЂРѕРєР° в”Ђв”Ђ */
 .island-cmd { padding-bottom: 8px; display: flex; flex-direction: column; gap: 4px; }
 .island-cmd__list { display: flex; flex-direction: column; }
 
-/* ── Главная ── */
+/* в”Ђв”Ђ Р“Р»Р°РІРЅР°СЏ в”Ђв”Ђ */
 .island-home { display: flex; flex-direction: column; gap: 10px; height: 100%; }
 
 .island-home__status { display: flex; align-items: center; gap: 9px; font-size: 12.5px; padding: 15px 12px; }
 
-/* Статус фазы — иконка, а не пульсирующий кружок. */
+/* РЎС‚Р°С‚СѓСЃ С„Р°Р·С‹ вЂ” РёРєРѕРЅРєР°, Р° РЅРµ РїСѓР»СЊСЃРёСЂСѓСЋС‰РёР№ РєСЂСѓР¶РѕРє. */
 .island-home__phase-icon { display: inline-flex; color: var(--island-accent); flex: 0 0 auto; }
 
 .island-home__phase { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -448,7 +461,7 @@
 
 .island-home__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
-/* ── Чат ── */
+/* в”Ђв”Ђ Р§Р°С‚ в”Ђв”Ђ */
 .island-chat { display: flex; flex-direction: column; height: 100%; gap: 8px; }
 
 .island-chat__feed {
@@ -474,7 +487,7 @@
 .island-chat__msg--user { align-self: flex-end; background: var(--island-fg); color: var(--island-bg); }
 .island-chat__msg--agent { align-self: flex-start; background: var(--island-block); color: var(--island-fg); }
 
-/* Ход агента в островке: те же компоненты и анимации, что в визуальном десктопе. */
+/* РҐРѕРґ Р°РіРµРЅС‚Р° РІ РѕСЃС‚СЂРѕРІРєРµ: С‚Рµ Р¶Рµ РєРѕРјРїРѕРЅРµРЅС‚С‹ Рё Р°РЅРёРјР°С†РёРё, С‡С‚Рѕ РІ РІРёР·СѓР°Р»СЊРЅРѕРј РґРµСЃРєС‚РѕРїРµ. */
 .island-chat__turn { display: flex; flex-direction: column; gap: 6px; align-self: stretch; min-width: 0; }
 .island-chat__turn .markdown { font-size: 12.5px; }
 .island-chat__turn .oc-thought__body { max-height: 120px; }
@@ -497,11 +510,11 @@
 .island-chat__composer { display: flex; gap: 8px; align-items: center; }
 .island-chat__field { flex: 1 1 auto; }
 
-/* ── Списки (полка, буфер) ── */
+/* в”Ђв”Ђ РЎРїРёСЃРєРё (РїРѕР»РєР°, Р±СѓС„РµСЂ) в”Ђв”Ђ */
 .island-list { display: flex; flex-direction: column; gap: 2px; height: 100%; }
 .island-list .island-field { margin-bottom: 6px; }
 
-/* ── Настройки ── */
+/* в”Ђв”Ђ РќР°СЃС‚СЂРѕР№РєРё в”Ђв”Ђ */
 .island-settings { display: flex; flex-direction: column; gap: 10px; }
 
 .island-settings__row {
@@ -538,7 +551,7 @@
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  /* Контраст к треку: на светлом акценте тумблер тёмный, на тёмном — светлый. */
+  /* РљРѕРЅС‚СЂР°СЃС‚ Рє С‚СЂРµРєСѓ: РЅР° СЃРІРµС‚Р»РѕРј Р°РєС†РµРЅС‚Рµ С‚СѓРјР±Р»РµСЂ С‚С‘РјРЅС‹Р№, РЅР° С‚С‘РјРЅРѕРј вЂ” СЃРІРµС‚Р»С‹Р№. */
   background: var(--island-on-accent, #fff);
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
   transition: transform 200ms var(--island-spring);
@@ -549,7 +562,7 @@
 
 .island-range { width: 130px; accent-color: var(--island-fg); }
 
-/* ── Карточки событий ── */
+/* в”Ђв”Ђ РљР°СЂС‚РѕС‡РєРё СЃРѕР±С‹С‚РёР№ в”Ђв”Ђ */
 .island-cards {
   position: absolute;
   top: calc(100% + 10px);
@@ -620,7 +633,7 @@
 
 .island-card__x:hover { color: var(--island-fg); background: var(--island-tile); }
 
-/* Линия жизни: карточка сама свернётся, когда линия дойдёт до нуля (как у референса). */
+/* Р›РёРЅРёСЏ Р¶РёР·РЅРё: РєР°СЂС‚РѕС‡РєР° СЃР°РјР° СЃРІРµСЂРЅС‘С‚СЃСЏ, РєРѕРіРґР° Р»РёРЅРёСЏ РґРѕР№РґС‘С‚ РґРѕ РЅСѓР»СЏ (РєР°Рє Сѓ СЂРµС„РµСЂРµРЅСЃР°). */
 .island-card__life {
   position: absolute;
   left: 14px;
@@ -642,13 +655,13 @@
   to { transform: scaleX(0); }
 }
 
-/* ── Мастерская: промпт, превью, JSON-редактор ── */
+/* в”Ђв”Ђ РњР°СЃС‚РµСЂСЃРєР°СЏ: РїСЂРѕРјРїС‚, РїСЂРµРІСЊСЋ, JSON-СЂРµРґР°РєС‚РѕСЂ в”Ђв”Ђ */
 .island-studio { display: flex; flex-direction: column; gap: 8px; }
 
 .island-studio__prompt { height: 40px; gap: 8px; flex: 0 0 auto; }
 .island-studio__prompt .island-pill-btn { flex: 0 0 auto; }
 
-/* Превью не сжимается и не наезжает на редактор: текст никогда не «едет». */
+/* РџСЂРµРІСЊСЋ РЅРµ СЃР¶РёРјР°РµС‚СЃСЏ Рё РЅРµ РЅР°РµР·Р¶Р°РµС‚ РЅР° СЂРµРґР°РєС‚РѕСЂ: С‚РµРєСЃС‚ РЅРёРєРѕРіРґР° РЅРµ В«РµРґРµС‚В». */
 .island-studio__preview { background: var(--island-block); border-radius: 14px; padding: 10px; flex: 0 0 auto; overflow: hidden; }
 .island-studio__preview .island-widget { height: auto; }
 .island-studio__preview .island-foot { margin-top: 6px; }
@@ -675,7 +688,7 @@
 .island-studio__editor:focus { border-color: var(--island-muted); }
 .island-studio__error { color: var(--island-err); font-size: 11px; }
 
-/* ── Виджеты: прогресс, тело, кнопка правки ── */
+/* в”Ђв”Ђ Р’РёРґР¶РµС‚С‹: РїСЂРѕРіСЂРµСЃСЃ, С‚РµР»Рѕ, РєРЅРѕРїРєР° РїСЂР°РІРєРё в”Ђв”Ђ */
 .island-widget { display: flex; flex-direction: column; gap: 6px; height: 100%; }
 
 .island-widget__progress { padding: 4px 2px 2px; }
@@ -689,7 +702,7 @@
 .island-row--btn:disabled { cursor: default; }
 .island-row--btn:disabled:hover { background: transparent; }
 
-/* ── Лимиты: модель Coder/Cowork и квота аккаунта ── */
+/* в”Ђв”Ђ Р›РёРјРёС‚С‹: РјРѕРґРµР»СЊ Coder/Cowork Рё РєРІРѕС‚Р° Р°РєРєР°СѓРЅС‚Р° в”Ђв”Ђ */
 .island-seg { display: inline-flex; background: var(--island-tile); border-radius: 999px; padding: 2px; gap: 2px; }
 
 .island-seg__btn {
@@ -712,7 +725,7 @@
 .island-quota { display: block; height: 4px; border-radius: 2px; background: var(--island-tile); overflow: hidden; }
 .island-quota span { display: block; height: 100%; background: var(--island-accent); border-radius: 2px; transition: width 400ms var(--island-spring); }
 
-/* ── Кастомизация цвета: свотчи + свой цвет ── */
+/* в”Ђв”Ђ РљР°СЃС‚РѕРјРёР·Р°С†РёСЏ С†РІРµС‚Р°: СЃРІРѕС‚С‡Рё + СЃРІРѕР№ С†РІРµС‚ в”Ђв”Ђ */
 .island-settings__row--color { align-items: center; }
 
 .island-swatches { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
@@ -741,8 +754,8 @@
   .island *::before,
   .island *::after { animation: none !important; transition: none !important; }
 }
-/* ISLAND_WINDOW: �������� ����-���������� ������ (`/island`) � ������ �������� ��� ������.
-   ����� ������ �������� �� ��������: ������� ���� ����/������ ����� � ����������� ������ �� ����. */
+/* ISLAND_WINDOW: страница окна-компаньона демона (`/island`) — только подложка под пилюлю.
+   Стиль самого островка не меняется: убираем лишь поля/скролл сайта и растягиваем корень на окно. */
 html[data-island-window],
 html[data-island-window] body {
   margin: 0;
@@ -754,8 +767,8 @@ html[data-island-window] body {
   inset: 0;
 }
 
-/* ISLAND_HOVER: � �������� ������ ��� �������������� ����-��������, ������� ���� ���� ����� �
-   ���� ������ �����, ������ ����; ����������� ������ ����� ��� �����������, � �� �����������. */
+/* ISLAND_HOVER: у островка больше нет полноэкранного окна-родителя, поэтому ведём себя мягче —
+   пока курсор рядом, панель живёт; выключенная кнопка видна как выключенная, а не «сломанная». */
 .island-pill-btn:disabled {
   opacity: 0.45;
   cursor: default;
