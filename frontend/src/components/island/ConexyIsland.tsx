@@ -1,20 +1,19 @@
-﻿// ISLAND: РґРѕР±Р°РІР»РµРЅРѕ 2026-12-08 вЂ” РґРёРЅР°РјРёС‡РµСЃРєРёР№ РѕСЃС‚СЂРѕРІРѕРє РІРјРµСЃС‚Рѕ РєСЂСѓРіР»РѕРіРѕ РїСѓР·С‹СЂСЊРєР° (FLOAT_BUBBLE).
-// Р’РёР·СѓР°Р»СЊРЅС‹Р№ СЏР·С‹Рє Рё РїРѕРІРµРґРµРЅРёРµ СЃРєРѕРїРёСЂРѕРІР°РЅС‹ СЃ exuupery/island: Р°РєС‚РёРІРЅР°СЏ РІРєР»Р°РґРєР° вЂ” РїРёР»СЋР»СЏ СЃ РёРєРѕРЅРєРѕР№ Рё
-// РїРѕРґРїРёСЃСЊСЋ, РѕСЃС‚Р°Р»СЊРЅС‹Рµ вЂ” С‚РѕР»СЊРєРѕ РёРєРѕРЅРєРё; РїР»РёС‚РєРё В«РёРєРѕРЅРєР° + С‚РµРєСЃС‚В»; СЃС‚СЂРѕРєРё В«РёРєРѕРЅРєР°-РєРІР°РґСЂР°С‚ + РґРІРµ СЃС‚СЂРѕРєРёВ»;
-// РїРѕРґСЃРєР°Р·РєРё вЂ” РѕРґРЅР° РјРёРєСЂРѕ-СЃС‚СЂРѕРєР° РІРЅРёР·Сѓ; РєР°СЂС‚РѕС‡РєРё СЃРѕР±С‹С‚РёР№ СЃ С‚РѕРЅРєРѕР№ Р»РёРЅРёРµР№ Р¶РёР·РЅРё. РќРёРєР°РєРёС… СЌРјРѕРґР·Рё Рё
-// РЅРёРєР°РєРёС… В«РЅРµР№СЂРѕСЃР»РѕРїРЅС‹С…В» Р·РµР»С‘РЅС‹С… РєСЂСѓР¶РєРѕРІ-РёРЅРґРёРєР°С‚РѕСЂРѕРІ.
-// ISLAND_CUSTOM: РєР°СЃС‚РѕРјРёР·Р°С†РёСЏ РєР°Рє РІ СЂРµС„РµСЂРµРЅСЃРµ вЂ” С‚РµРјР°, Р»СЋР±РѕР№ Р°РєС†РµРЅС‚РЅС‹Р№ С†РІРµС‚, РїСЂРѕР·СЂР°С‡РЅРѕСЃС‚СЊ СЃРІС‘СЂРЅСѓС‚РѕРіРѕ
-// Рё СЂР°СЃРєСЂС‹С‚РѕРіРѕ РѕСЃС‚СЂРѕРІР° РѕС‚РґРµР»СЊРЅРѕ, СЂР°Р·РјРµСЂ 80вЂ“200%.
-// ISLAND_STUDIO: В«РњР°СЃС‚РµСЂСЃРєР°СЏВ» вЂ” РІР°Р№Р±-РєРѕРґРёРЅРі island-РІРёРґР¶РµС‚РѕРІ (РєР°Рє GenAI Apps РЅР° Р·Р°РґРЅРµРј СЌРєСЂР°РЅРµ
-// Xiaomi 18 Pro Max): СЋР·РµСЂ РѕРїРёСЃС‹РІР°РµС‚ РІРёРґР¶РµС‚ СЃР»РѕРІР°РјРё, ConexyAI РіРµРЅРµСЂРёСЂСѓРµС‚ СЃРїРµРєСѓ, РІРёРґР¶РµС‚ Р¶РёРІС‘С‚ РІ
-// РїРёР»СЋР»Рµ Рё СЃРІРѕРµР№ РІРєР»Р°РґРєРµ; СЃРїРµРєСѓ РјРѕР¶РЅРѕ РїСЂР°РІРёС‚СЊ СЂСѓРєР°РјРё (JSON) Рё РїРµСЂРµРґРµР»С‹РІР°С‚СЊ РїСЂРѕРјРїС‚РѕРј. Р­РєС€РµРЅС‹
-// РІРёРґР¶РµС‚РѕРІ С…РѕРґСЏС‚ РІ РєРѕРјР°РЅРґС‹ РѕСЃС‚СЂРѕРІР° Рё РІ Р°РіРµРЅС‚Р° ConexyAI. РљРѕРЅС‚СЂР°РєС‚ onGenerateWidget РїРѕР·РІРѕР»СЏРµС‚
-// РїСЂРёР»РѕР¶РµРЅРёСЋ Р·Р°РјРµРЅРёС‚СЊ Р»РѕРєР°Р»СЊРЅС‹Р№ РіРµРЅРµСЂР°С‚РѕСЂ РЅР°СЃС‚РѕСЏС‰РёРј РІС‹Р·РѕРІРѕРј РјРѕРґРµР»Рё.
-// Р¤СѓРЅРєС†РёРѕРЅР°Р» СЃС‚Р°СЂРѕРіРѕ РїСѓР·С‹СЂСЊРєР° РїРµСЂРµРЅРµСЃС‘РЅ С†РµР»РёРєРѕРј: РєР»РёРє РѕС‚РєСЂС‹РІР°РµС‚ Conexy Рё РіР°СЃРёС‚ Р·РЅР°С‡РєРё, РїРµСЂРµС‚Р°СЃРєРёРІР°РЅРёРµ
-// РўРћР›Р¬РљРћ Р·Р° СЃРІС‘СЂРЅСѓС‚СѓСЋ РїРёР»СЋР»СЋ, Р±СЂРѕС€РµРЅРЅС‹Рµ С„Р°Р№Р»С‹ в†’ РїРѕР»РєР°, СЏРЅС‚Р°СЂРЅС‹Р№ Р·РЅР°С‡РѕРє РїРѕРґС‚РІРµСЂР¶РґРµРЅРёСЏ, РїРѕРєР°Р· РїСЂРё
-// Р°РєС‚РёРІРЅРѕРј РґРµРјРѕРЅРµ, В«РћС‚РєСЂС‹С‚СЊ/Р—Р°РєСЂС‹С‚СЊ ConexyВ» РІ РЅР°СЃС‚СЂРѕР№РєР°С….
+// ISLAND: добавлено 2026-12-08 — динамический островок вместо круглого пузырька (FLOAT_BUBBLE).
+// Визуальный язык и поведение скопированы с exuupery/island: активная вкладка — пилюля с иконкой и
+// подписью, остальные — только иконки; плитки «иконка + текст»; строки «иконка-квадрат + две строки»;
+// подсказки — одна микро-строка внизу; карточки событий с тонкой линией жизни. Никаких эмодзи и
+// никаких «нейрослопных» зелёных кружков-индикаторов.
+// ISLAND_CUSTOM: кастомизация как в референсе — тема, любой акцентный цвет, прозрачность свёрнутого
+// и раскрытого острова отдельно, размер 80–200%.
+// ISLAND_STUDIO: «Мастерская» — вайб-кодинг island-виджетов (как GenAI Apps на заднем экране
+// Xiaomi 18 Pro Max): юзер описывает виджет словами, ConexyAI генерирует спеку, виджет живёт в
+// пилюле и своей вкладке; спеку можно править руками (JSON) и переделывать промптом. Экшены
+// виджетов ходят в команды острова и в агента ConexyAI. Контракт onGenerateWidget позволяет
+// приложению заменить локальный генератор настоящим вызовом модели.
+// Функционал старого пузырька перенесён целиком: клик открывает Conexy и гасит значки, перетаскивание
+// ТОЛЬКО за свёрнутую пилюлю, брошенные файлы → полка, янтарный значок подтверждения, показ при
+// активном демоне, «Открыть/Закрыть Conexy» в настройках.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { createPortal } from 'react-dom';
 import { AssistantContent } from '../artifacts/AssistantContent';
 import { ThinkingStep } from '../ThinkingStep';
 import { StatusLane } from '../motion/StatusLane';
@@ -40,9 +39,9 @@ export interface IslandMessage {
   id: number | string;
   role: 'user' | 'agent';
   text: string;
-  /** Reasoning-С‚РµРєСЃС‚: СЂРёСЃСѓРµС‚СЃСЏ С‚РµРј Р¶Рµ ThinkingStep, С‡С‚Рѕ Рё РІ РІРёР·СѓР°Р»СЊРЅРѕРј РґРµСЃРєС‚РѕРїРµ. */
+  /** Reasoning-текст: рисуется тем же ThinkingStep, что и в визуальном десктопе. */
   thinking?: string;
-  /** РћС‚РІРµС‚ РµС‰С‘ СЃС‚СЂРёРјРёС‚СЃСЏ: AssistantContent СЃРіР»Р°Р¶РёРІР°РµС‚ РµРіРѕ РєР°Рє РІ РѕСЃРЅРѕРІРЅРѕРј РїСЂРёР»РѕР¶РµРЅРёРё. */
+  /** Ответ ещё стримится: AssistantContent сглаживает его как в основном приложении. */
   streaming?: boolean;
   createdAt?: number;
 }
@@ -61,7 +60,7 @@ export interface IslandClip {
   at: number;
 }
 
-/* в”Ђв”Ђ Р’РёРґР¶РµС‚С‹ РњР°СЃС‚РµСЂСЃРєРѕР№: РґРµРєР»Р°СЂР°С‚РёРІРЅР°СЏ СЃРїРµРєР°, Р±РµР·РѕРїР°СЃРЅР°СЏ РґР»СЏ СЂРµРЅРґРµСЂР° Рё РґР»СЏ AI-РіРµРЅРµСЂР°С†РёРё. в”Ђв”Ђ */
+/* ── Виджеты Мастерской: декларативная спека, безопасная для рендера и для AI-генерации. ── */
 export type WidgetAction =
   | { kind: 'command'; command: string }
   | { kind: 'agent'; prompt: string }
@@ -75,14 +74,14 @@ export interface WidgetSpec {
   icon: string;
   accent?: string;
   enabled?: boolean;
-  /** Р§С‚Рѕ РІРёРґРЅРѕ РІ СЃРІС‘СЂРЅСѓС‚РѕР№ РїРёР»СЋР»Рµ, РєРѕРіРґР° Р°РіРµРЅС‚ СЃРІРѕР±РѕРґРµРЅ. */
+  /** Что видно в свёрнутой пилюле, когда агент свободен. */
   pill?: { text?: string; value?: string; progress?: number; timer?: number };
   rows?: { icon?: string; title: string; sub?: string; action?: WidgetAction }[];
   tiles?: { icon?: string; label: string; action?: WidgetAction }[];
   progress?: { label: string; value: number };
   input?: { placeholder: string; action: WidgetAction };
   note?: string;
-  /** РџСЂРѕРјРїС‚, РёР· РєРѕС‚РѕСЂРѕРіРѕ РІРёРґР¶РµС‚ СЃРѕР·РґР°РЅ вЂ” РґР»СЏ В«РїРµСЂРµРґРµР»Р°Р№В». */
+  /** Промпт, из которого виджет создан — для «переделай». */
   source?: string;
 }
 
@@ -113,26 +112,26 @@ export interface ConexyIslandProps {
   onDaemonChange?: (on: boolean) => void;
   onAck?: () => void;
   onFilesDropped?: (files: File[]) => void;
-  /** РќР°СЃС‚РѕСЏС‰РёР№ ConexyAI: РїСЂРёР»РѕР¶РµРЅРёРµ РіРµРЅРµСЂРёСЂСѓРµС‚ РІРёРґР¶РµС‚С‹ РјРѕРґРµР»СЊСЋ, Р° РЅРµ Р»РѕРєР°Р»СЊРЅС‹Рј РіРµРЅРµСЂР°С‚РѕСЂРѕРј. */
+  /** Настоящий ConexyAI: приложение генерирует виджеты моделью, а не локальным генератором. */
   onGenerateWidget?: (prompt: string, current?: WidgetSpec, model?: IslandModel) => Promise<WidgetSpec>;
-  /** Р­РєС€РµРЅ РІРёРґР¶РµС‚Р°, РєРѕС‚РѕСЂС‹Р№ РїСЂРёР»РѕР¶РµРЅРёРµ С…РѕС‡РµС‚ РѕР±СЂР°Р±РѕС‚Р°С‚СЊ СЃР°РјРѕ (РЅР°РїСЂРёРјРµСЂ, СЃРІРѕР№ СЃС†РµРЅР°СЂРёР№). */
+  /** Экшен виджета, который приложение хочет обработать само (например, свой сценарий). */
   onWidgetAction?: (widget: WidgetSpec, action: WidgetAction, value?: string) => boolean | void;
-  /** ISLAND_LIMITS: РІ РѕСЃС‚СЂРѕРІРµ СЂР°Р±РѕС‚Р°СЋС‚ С‚РѕР»СЊРєРѕ Coder/Cowork; РїРµСЂРµРєР»СЋС‡Р°СЋС‚СЃСЏ РІ РЅР°СЃС‚СЂРѕР№РєР°С…. */
+  /** ISLAND_LIMITS: в острове работают только Coder/Cowork; переключаются в настройках. */
   islandModel?: IslandModel;
   onIslandModelChange?: (model: IslandModel) => void;
-  /** РљРІРѕС‚Р° Р°РєРєР°СѓРЅС‚Р°: РѕСЃС‚СЂРѕРІ СЃРїРёСЃС‹РІР°РµС‚ РµС‘ РєР°Рє РѕР±С‹С‡РЅС‹Р№ РІР°Р№Р±-РєРѕРґРёРЅРі РІ РґРµСЃРєС‚РѕРїРµ/РІРµР±Рµ. */
+  /** Квота аккаунта: остров списывает её как обычный вайб-кодинг в десктопе/вебе. */
   quota?: { used: number; limit: number };
-  /** РџСЂРёР»РѕР¶РµРЅРёРµ СЃРїРёСЃС‹РІР°РµС‚ РєРІРѕС‚Сѓ Р°РєРєР°СѓРЅС‚Р° Р·Р° AI-РѕРїРµСЂР°С†РёСЋ РѕСЃС‚СЂРѕРІР° (РіРµРЅРµСЂР°С†РёСЏ, С…РѕРґ Р°РіРµРЅС‚Р°). */
+  /** Приложение списывает квоту аккаунта за AI-операцию острова (генерация, ход агента). */
   onQuotaUse?: (units: number) => void;
-  /** ISLAND_CHATS: РёСЃС‚РѕСЂРёСЏ С‡Р°С‚РѕРІ РѕСЃС‚СЂРѕРІР° вЂ” С‚Рµ Р¶Рµ СЃРµСЃСЃРёРё, С‡С‚Рѕ РІ РѕСЃРЅРѕРІРЅРѕРј РїСЂРёР»РѕР¶РµРЅРёРё. */
+  /** ISLAND_CHATS: история чатов острова — те же сессии, что в основном приложении. */
   chats?: IslandChatInfo[];
-  /** РћС‚РєСЂС‹С‚СЊ С‡Р°С‚ РІРЅСѓС‚СЂРё РѕСЃС‚СЂРѕРІРєР°. */
+  /** Открыть чат внутри островка. */
   onOpenChatInIsland?: (id: string) => void;
-  /** РћС‚РєСЂС‹С‚СЊ С‡Р°С‚ РІ РѕСЃРЅРѕРІРЅРѕРј РїСЂРёР»РѕР¶РµРЅРёРё (СЃРѕС…СЂР°РЅС‘РЅРЅР°СЏ СЃРµСЃСЃРёСЏ). */
+  /** Открыть чат в основном приложении (сохранённая сессия). */
   onOpenChatInApp?: (id: string) => void;
-  /** Р–РёРІР°СЏ РїРѕРґРїРёСЃСЊ РґРµР№СЃС‚РІРёСЏ РїРѕСЃР»РµРґРЅРµРіРѕ С…РѕРґР° вЂ” РїРѕР»РѕСЃР° СЃС‚Р°С‚СѓСЃР° РєР°Рє РІ РґРµСЃРєС‚РѕРїРµ. */
+  /** Живая подпись действия последнего хода — полоса статуса как в десктопе. */
   actionLabel?: string | null;
-  /** ISLAND_WINDOW: РѕСЃС‚СЂРѕРІРѕРє Р¶РёРІС‘С‚ РІ РѕС‚РґРµР»СЊРЅРѕРј РѕРєРЅРµ-РєРѕРјРїР°РЅСЊРѕРЅРµ РґРµРјРѕРЅР° (РїРѕРІРµСЂС… РІСЃРµС… РїСЂРёР»РѕР¶РµРЅРёР№). */
+  /** ISLAND_WINDOW: островок живёт в отдельном окне-компаньоне демона (поверх всех приложений). */
   standalone?: boolean;
 }
 
@@ -183,13 +182,13 @@ const IC: Record<string, string> = {
 const iconOf = (key?: string) => IC[key ?? ''] ?? IC.bolt;
 
 const TABS: { id: BuiltinTab; title: string; icon: string }[] = [
-  { id: 'home', title: 'Р“Р»Р°РІРЅР°СЏ', icon: IC.home },
-  { id: 'chat', title: 'Р§Р°С‚', icon: IC.chat },
-  { id: 'chats', title: 'РСЃС‚РѕСЂРёСЏ', icon: IC.list },
-  { id: 'shelf', title: 'РџРѕР»РєР°', icon: IC.shelf },
-  { id: 'clips', title: 'Р‘СѓС„РµСЂ', icon: IC.clips },
-  { id: 'studio', title: 'РњР°СЃС‚РµСЂСЃРєР°СЏ', icon: IC.wand },
-  { id: 'settings', title: 'РћСЃС‚СЂРѕРІ', icon: IC.sliders },
+  { id: 'home', title: 'Главная', icon: IC.home },
+  { id: 'chat', title: 'Чат', icon: IC.chat },
+  { id: 'chats', title: 'История', icon: IC.list },
+  { id: 'shelf', title: 'Полка', icon: IC.shelf },
+  { id: 'clips', title: 'Буфер', icon: IC.clips },
+  { id: 'studio', title: 'Мастерская', icon: IC.wand },
+  { id: 'settings', title: 'Остров', icon: IC.sliders },
 ];
 
 const POS_KEY = 'conexy-island-pos';
@@ -213,7 +212,7 @@ function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (raw) return { ...base, ...JSON.parse(raw) };
-  } catch { /* РїСЂРёРІР°С‚РЅС‹Р№ СЂРµР¶РёРј */ }
+  } catch { /* приватный режим */ }
   return base;
 }
 
@@ -239,8 +238,8 @@ function loadWidgets(): WidgetSpec[] {
   return [];
 }
 
-/* в”Ђв”Ђ РљРѕРЅС‚СЂР°СЃС‚РЅРѕ-Р±РµР·РѕРїР°СЃРЅС‹Р№ Р°РєС†РµРЅС‚: С†РІРµС‚ РєСЂР°СЃРёС‚ С‚РѕР»СЊРєРѕ РґРµРєРѕСЂ Рё СЃР°Рј РїРѕРґСЃС‚СЂР°РёРІР°РµС‚СЃСЏ РїРѕРґ С„РѕРЅ,
-   С‡С‚РѕР±С‹ С‚РµРєСЃС‚ Рё РїРѕРІРµСЂС…РЅРѕСЃС‚Рё РѕСЃС‚СЂРѕРІР° РЅРёРєРѕРіРґР° РЅРµ С‚РµСЂСЏР»Рё С‡РёС‚Р°РµРјРѕСЃС‚СЊ. в”Ђв”Ђ */
+/* ── Контрастно-безопасный акцент: цвет красит только декор и сам подстраивается под фон,
+   чтобы текст и поверхности острова никогда не теряли читаемость. ── */
 function hexRgb(hex: string): [number, number, number] {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
   if (!m) return [10, 132, 255];
@@ -269,7 +268,7 @@ function mixHex(a: string, b: string, t: number): string {
   return `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }
 
-/** РђРєС†РµРЅС‚, РєРѕС‚РѕСЂС‹Р№ РІРёРґРЅРѕ РЅР° С„РѕРЅРµ С‚РµРєСѓС‰РµР№ С‚РµРјС‹: СЃР»РёС€РєРѕРј С‚С‘РјРЅС‹Р№/СЃРІРµС‚Р»С‹Р№ РїРѕРґС‚СЏРіРёРІР°РµРј Рє РєРѕРЅС‚СЂР°СЃС‚Сѓ. */
+/** Акцент, который видно на фоне текущей темы: слишком тёмный/светлый подтягиваем к контрасту. */
 function safeAccent(accent: string, light: boolean): string {
   const bg = light ? '#fbfbfd' : '#000000';
   let a = /^#[0-9a-f]{6}$/i.test(accent) ? accent : '#0a84ff';
@@ -279,9 +278,9 @@ function safeAccent(accent: string, light: boolean): string {
 }
 
 /**
- * ISLAND_TINT: РІС‹Р±СЂР°РЅРЅС‹Р№ С†РІРµС‚ РєСЂР°СЃРёС‚ Р’Р•РЎР¬ РѕСЃС‚СЂРѕРІ вЂ” РїРѕРІРµСЂС…РЅРѕСЃС‚Рё СЃС‚Р°РЅРѕРІСЏС‚СЃСЏ РѕС‚С‚РµРЅРєР°РјРё С†РІРµС‚Р° Рё
- * РїР»Р°РІРЅРѕ РїРµСЂРµР»РёРІР°СЋС‚СЃСЏ РїСЂРё СЃРјРµРЅРµ. Р§РёС‚Р°РµРјРѕСЃС‚СЊ РіР°СЂР°РЅС‚РёСЂРѕРІР°РЅР°: С‚РµРєСЃС‚ Рё РїСЂРёРіР»СѓС€С‘РЅРЅС‹Р№ С‚РµРєСЃС‚
- * РґРѕРІРѕРґСЏС‚СЃСЏ РґРѕ РєРѕРЅС‚СЂР°СЃС‚Р° Рє С„РѕРЅСѓ Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРё, РєР°РєРѕР№ Р±С‹ С†РІРµС‚ СЋР·РµСЂ РЅРё РІС‹Р±СЂР°Р».
+ * ISLAND_TINT: выбранный цвет красит ВЕСЬ остров — поверхности становятся оттенками цвета и
+ * плавно переливаются при смене. Читаемость гарантирована: текст и приглушённый текст
+ * доводятся до контраста к фону автоматически, какой бы цвет юзер ни выбрал.
  */
 function buildPalette(accent: string, light: boolean) {
   const a = /^#[0-9a-f]{6}$/i.test(accent) ? accent : '#0a84ff';
@@ -299,9 +298,9 @@ function buildPalette(accent: string, light: boolean) {
 }
 
 function fmtSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} Р‘`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} РљР‘`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} РњР‘`;
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} КБ`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} МБ`;
 }
 
 function fmtClock(d: Date): string {
@@ -313,87 +312,87 @@ function fmtElapsed(ms: number): string {
   return `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`;
 }
 
-/** Р›РѕРєР°Р»СЊРЅС‹Р№ РіРµРЅРµСЂР°С‚РѕСЂ РњР°СЃС‚РµСЂСЃРєРѕР№ (РґРµРјРѕ/РѕС„Р»Р°Р№РЅ). РџСЂРёР»РѕР¶РµРЅРёРµ РїРѕРґРјРµРЅСЏРµС‚ РµРіРѕ РІС‹Р·РѕРІРѕРј ConexyAI. */
+/** Локальный генератор Мастерской (демо/офлайн). Приложение подменяет его вызовом ConexyAI. */
 export function generateWidgetLocally(prompt: string, current?: WidgetSpec): WidgetSpec {
   const p = prompt.toLowerCase();
   const id = current?.id ?? `w${Date.now().toString(36)}`;
   const base = { id, source: prompt, enabled: true };
-  if (/С‚Р°Р№РјРµСЂ|РїРѕРјРёРґРѕСЂ|pomodoro|дё“жіЁ/.test(p)) {
+  if (/таймер|помидор|pomodoro|专注/.test(p)) {
     return {
-      ...base, name: 'РџРѕРјРёРґРѕСЂ', icon: 'timer',
-      pill: { timer: 0, text: 'РџРѕРјРёРґРѕСЂ' },
-      progress: { label: 'Р¤РѕРєСѓСЃ', value: -1 },
+      ...base, name: 'Помидор', icon: 'timer',
+      pill: { timer: 0, text: 'Помидор' },
+      progress: { label: 'Фокус', value: -1 },
       tiles: [
-        // now+<ms>: РѕС‚СЃС‡С‘С‚ РѕС‚ РјРѕРјРµРЅС‚Р° РќРђР–РђРўРРЇ, Р° РЅРµ РѕС‚ РјРѕРјРµРЅС‚Р° РіРµРЅРµСЂР°С†РёРё РІРёРґР¶РµС‚Р°.
-        { icon: 'play', label: 'РЎС‚Р°СЂС‚ 25 РјРёРЅ', action: { kind: 'set', path: 'ends', value: 'now+1500000' } },
-        { icon: 'refresh', label: 'РЎР±СЂРѕСЃ', action: { kind: 'set', path: 'ends', value: 0 } },
+        // now+<ms>: отсчёт от момента НАЖАТИЯ, а не от момента генерации виджета.
+        { icon: 'play', label: 'Старт 25 мин', action: { kind: 'set', path: 'ends', value: 'now+1500000' } },
+        { icon: 'refresh', label: 'Сброс', action: { kind: 'set', path: 'ends', value: 0 } },
       ],
-      note: 'РўР°Р№РјРµСЂ РІРёРґРµРЅ РІ РїРёР»СЋР»Рµ, РїРѕРєР° РёРґС‘С‚. Р—РЅР°С‡РµРЅРёСЏ live вЂ” РјРѕР¶РЅРѕ РїСЂР°РІРёС‚СЊ РІ JSON.',
+      note: 'Таймер виден в пилюле, пока идёт. Значения live — можно править в JSON.',
     };
   }
-  if (/РїРѕРіРѕРґ|weather|РґРѕР¶Рґ|С‚РµРјРїРµСЂР°С‚СѓСЂ/.test(p)) {
+  if (/погод|weather|дожд|температур/.test(p)) {
     return {
-      ...base, name: 'РџРѕРіРѕРґР°', icon: 'cloud',
-      pill: { text: 'РџРѕРіРѕРґР°', value: '+17В°' },
+      ...base, name: 'Погода', icon: 'cloud',
+      pill: { text: 'Погода', value: '+17°' },
       rows: [
-        { icon: 'cloud', title: 'РЎРµР№С‡Р°СЃ: +17В°, РѕР±Р»Р°С‡РЅРѕ', sub: 'РћС‰СѓС‰Р°РµС‚СЃСЏ РєР°Рє +15В°' },
-        { icon: 'timer', title: 'Р”РѕР¶РґСЊ С‡РµСЂРµР· ~40 РјРёРЅ', sub: 'Р’РѕР·СЊРјРё Р·РѕРЅС‚' },
+        { icon: 'cloud', title: 'Сейчас: +17°, облачно', sub: 'Ощущается как +15°' },
+        { icon: 'timer', title: 'Дождь через ~40 мин', sub: 'Возьми зонт' },
       ],
-      note: 'Р”РµРјРѕ-РґР°РЅРЅС‹Рµ. Р’ РїСЂРѕРґРµ СЃС‚СЂРѕРєРё РѕР±РЅРѕРІР»СЏРµС‚ Р°РіРµРЅС‚ РёР»Рё С‚РІРѕР№ РёСЃС‚РѕС‡РЅРёРє.',
+      note: 'Демо-данные. В проде строки обновляет агент или твой источник.',
     };
   }
-  if (/РєСѓСЂСЃ|Р±РёС‚РєРѕРёРЅ|btc|РєСЂРёРїС‚|С†РµРЅ/.test(p)) {
+  if (/курс|биткоин|btc|крипт|цен/.test(p)) {
     return {
-      ...base, name: 'РљСѓСЂСЃ', icon: 'coin',
+      ...base, name: 'Курс', icon: 'coin',
       pill: { text: 'BTC', value: '$67 420' },
       rows: [
-        { icon: 'coin', title: 'BTC В· $67 420', sub: '+2.4% Р·Р° СЃСѓС‚РєРё' },
-        { icon: 'coin', title: 'ETH В· $3 512', sub: '+1.1% Р·Р° СЃСѓС‚РєРё' },
+        { icon: 'coin', title: 'BTC · $67 420', sub: '+2.4% за сутки' },
+        { icon: 'coin', title: 'ETH · $3 512', sub: '+1.1% за сутки' },
       ],
-      tiles: [{ icon: 'refresh', label: 'РЎРїСЂРѕСЃРёС‚СЊ Р°РіРµРЅС‚Р°', action: { kind: 'agent', prompt: 'РћР±РЅРѕРІРё РєСѓСЂСЃС‹ BTC Рё ETH Рё РІРµСЂРЅРё РІРёРґР¶РµС‚Сѓ РЅРѕРІС‹Рµ Р·РЅР°С‡РµРЅРёСЏ' } }],
+      tiles: [{ icon: 'refresh', label: 'Спросить агента', action: { kind: 'agent', prompt: 'Обнови курсы BTC и ETH и верни виджету новые значения' } }],
     };
   }
-  if (/Р·Р°РґР°С‡|СЃРїРёСЃРѕРє|todo|РґРµР»/.test(p)) {
+  if (/задач|список|todo|дел/.test(p)) {
     return {
-      ...base, name: 'Р—Р°РґР°С‡Рё', icon: 'list',
-      pill: { text: 'Р—Р°РґР°С‡Рё', value: '2/4' },
+      ...base, name: 'Задачи', icon: 'list',
+      pill: { text: 'Задачи', value: '2/4' },
       rows: [
-        { icon: 'check', title: 'РЎРґРµР»Р°С‚СЊ СЃС‚СЂРёРјРёРЅРі РїР»Р°РІРЅС‹Рј', sub: 'РіРѕС‚РѕРІРѕ' },
-        { icon: 'check', title: 'РџРѕС‡РёРЅРёС‚СЊ drag РѕСЃС‚СЂРѕРІРєР°', sub: 'РіРѕС‚РѕРІРѕ' },
-        { icon: 'list', title: 'Р’С‹РєР°С‚РёС‚СЊ РѕСЃС‚СЂРѕРІРѕРє РЅР° РїСЂРѕРґ', sub: 'Р¶РґС‘С‚ СЂРµС€РµРЅРёСЏ', action: { kind: 'toast', text: 'Р РµС€РµРЅРёРµ Р·Р° С‚РѕР±РѕР№: РІС‹РєР°С‚С‹РІР°С‚СЊ РёР»Рё РЅРµС‚' } },
-        { icon: 'list', title: 'РЎРѕР±СЂР°С‚СЊ APK СЃ РѕСЃС‚СЂРѕРІРєРѕРј', sub: 'РІ РѕС‡РµСЂРµРґРё' },
+        { icon: 'check', title: 'Сделать стриминг плавным', sub: 'готово' },
+        { icon: 'check', title: 'Починить drag островка', sub: 'готово' },
+        { icon: 'list', title: 'Выкатить островок на прод', sub: 'ждёт решения', action: { kind: 'toast', text: 'Решение за тобой: выкатывать или нет' } },
+        { icon: 'list', title: 'Собрать APK с островком', sub: 'в очереди' },
       ],
     };
   }
-  if (/РєРЅРѕРїРє|СЃС†РµРЅР°СЂ|Р·Р°РїСѓСЃРє|РєРѕРјР°РЅРґ/.test(p)) {
+  if (/кнопк|сценар|запуск|команд/.test(p)) {
     return {
-      ...base, name: 'РњРѕРё РєРЅРѕРїРєРё', icon: 'bolt',
+      ...base, name: 'Мои кнопки', icon: 'bolt',
       tiles: [
-        { icon: 'chat', label: 'РќРѕРІС‹Р№ С‡Р°С‚', action: { kind: 'command', command: 'new' } },
-        { icon: 'stop', label: 'РЎС‚РѕРї С…РѕРґР°', action: { kind: 'command', command: 'stop' } },
-        { icon: 'bolt', label: 'РЎРїСЂРѕСЃРёС‚СЊ Р°РіРµРЅС‚Р°', action: { kind: 'agent', prompt: 'Р§С‚Рѕ РјРЅРµ СЃРґРµР»Р°С‚СЊ РґР°Р»СЊС€Рµ РїРѕ РїР»Р°РЅСѓ?' } },
-        { icon: 'code', label: 'РћС‚РєСЂС‹С‚СЊ СЂРµРїРѕР·РёС‚РѕСЂРёР№', action: { kind: 'url', url: 'https://github.com/rem1xzov/ConexyAI' } },
+        { icon: 'chat', label: 'Новый чат', action: { kind: 'command', command: 'new' } },
+        { icon: 'stop', label: 'Стоп хода', action: { kind: 'command', command: 'stop' } },
+        { icon: 'bolt', label: 'Спросить агента', action: { kind: 'agent', prompt: 'Что мне сделать дальше по плану?' } },
+        { icon: 'code', label: 'Открыть репозиторий', action: { kind: 'url', url: 'https://github.com/rem1xzov/ConexyAI' } },
       ],
     };
   }
-  // РЎРІРѕР±РѕРґРЅР°СЏ С„РѕСЂРјР°: РїСЂРѕРјРїС‚ СЃР°Рј РїРѕ СЃРµР±Рµ РјРѕР¶РµС‚ Р±С‹С‚СЊ JSON-СЃРїРµРєРѕР№ вЂ” РїРѕР»РЅР°СЏ СЃРІРѕР±РѕРґР° Р±РµР· С€Р°Р±Р»РѕРЅРѕРІ.
+  // Свободная форма: промпт сам по себе может быть JSON-спекой — полная свобода без шаблонов.
   if (prompt.trim().startsWith('{')) {
     try {
       const spec = JSON.parse(prompt.trim()) as WidgetSpec;
       if (spec && spec.name) return { ...spec, id: spec.id ?? id, source: prompt, enabled: true };
-    } catch { /* РЅРµ JSON вЂ” СЂР°Р·Р±РёСЂР°РµРј СЃР»РѕРІР°РјРё РЅРёР¶Рµ */ }
+    } catch { /* не JSON — разбираем словами ниже */ }
   }
 
-  // РљРѕРјРїРѕР·РёС†РёСЏ РёР· Р»СЋР±РѕРіРѕ РїСЂРѕРјРїС‚Р°: С‡РёСЃР»Р°, СЃРїРёСЃРєРё, СЃСЃС‹Р»РєРё, РіР»Р°РіРѕР»С‹-РєРЅРѕРїРєРё, РїСЂРѕРіСЂРµСЃСЃ.
-  const words = prompt.replace(/[В«В»"']/g, '').split(/\s+/).filter(Boolean);
-  const name = (current?.name ?? (words.slice(0, 3).join(' ').slice(0, 24) || 'РњРѕР№ РІРёРґР¶РµС‚')).replace(/^./, (c) => c.toUpperCase());
-  const minutes = /(\d+)\s*(?:РјРёРЅ|min)/i.exec(prompt);
-  const hours = /(\d+)\s*(?:С‡Р°СЃ|h\b)/i.exec(prompt);
-  const seconds = /(\d+)\s*(?:СЃРµРє|sec)/i.exec(prompt);
+  // Композиция из любого промпта: числа, списки, ссылки, глаголы-кнопки, прогресс.
+  const words = prompt.replace(/[«»"']/g, '').split(/\s+/).filter(Boolean);
+  const name = (current?.name ?? (words.slice(0, 3).join(' ').slice(0, 24) || 'Мой виджет')).replace(/^./, (c) => c.toUpperCase());
+  const minutes = /(\d+)\s*(?:мин|min)/i.exec(prompt);
+  const hours = /(\d+)\s*(?:час|h\b)/i.exec(prompt);
+  const seconds = /(\d+)\s*(?:сек|sec)/i.exec(prompt);
   const pct = /(\d+)\s*%/.exec(prompt);
-  const money = /([$в‚¬в‚Ѕ]\s?[\d][\d\s.,]*)/.exec(prompt);
+  const money = /([$€₽]\s?[\d][\d\s.,]*)/.exec(prompt);
   const urls = prompt.match(/https?:\/\/\S+/g) ?? [];
-  const parts = prompt.split(/[,;\n]|\sРё\s/).map((s) => s.trim()).filter((s) => s.length > 2);
+  const parts = prompt.split(/[,;\n]|\sи\s/).map((s) => s.trim()).filter((s) => s.length > 2);
   const durationMs = minutes ? +minutes[1] * 60_000 : hours ? +hours[1] * 3_600_000 : seconds ? +seconds[1] * 1000 : 0;
 
   const spec: WidgetSpec = {
@@ -401,22 +400,22 @@ export function generateWidgetLocally(prompt: string, current?: WidgetSpec): Wid
     pill: {
       text: name,
       value: money ? money[1].trim() : pct ? `${pct[1]}%` : undefined,
-      // РўР°Р№РјРµСЂ Р¶РёРІС‘С‚ С‚РѕР»СЊРєРѕ РІ values.ends (СЃС‚Р°РІРёС‚СЃСЏ РєРЅРѕРїРєРѕР№ В«РЎС‚Р°СЂС‚В»), РЅРµ РІ СЃРїРµРєРµ.
+      // Таймер живёт только в values.ends (ставится кнопкой «Старт»), не в спеке.
     },
     rows: parts.length > 1
-      ? parts.slice(0, 6).map((p) => ({ icon: 'list', title: p.slice(0, 60), sub: 'РёР· РїСЂРѕРјРїС‚Р°' }))
-      : [{ icon: 'wand', title: prompt.slice(0, 60), sub: 'СЃРѕР·РґР°РЅ РІ РњР°СЃС‚РµСЂСЃРєРѕР№' }],
+      ? parts.slice(0, 6).map((p) => ({ icon: 'list', title: p.slice(0, 60), sub: 'из промпта' }))
+      : [{ icon: 'wand', title: prompt.slice(0, 60), sub: 'создан в Мастерской' }],
     tiles: [
-      ...(urls.slice(0, 2).map((u) => ({ icon: 'bolt', label: 'РћС‚РєСЂС‹С‚СЊ СЃСЃС‹Р»РєСѓ', action: { kind: 'url', url: u } as WidgetAction }))),
+      ...(urls.slice(0, 2).map((u) => ({ icon: 'bolt', label: 'Открыть ссылку', action: { kind: 'url', url: u } as WidgetAction }))),
       ...(durationMs ? [
-        { icon: 'play', label: `РЎС‚Р°СЂС‚ ${minutes ? `${minutes[1]} РјРёРЅ` : hours ? `${hours[1]} С‡` : `${seconds![1]} СЃРµРє`}`, action: { kind: 'set', path: 'ends', value: `now+${durationMs}` } as WidgetAction },
-        { icon: 'refresh', label: 'РЎР±СЂРѕСЃ', action: { kind: 'set', path: 'ends', value: 0 } as WidgetAction },
+        { icon: 'play', label: `Старт ${minutes ? `${minutes[1]} мин` : hours ? `${hours[1]} ч` : `${seconds![1]} сек`}`, action: { kind: 'set', path: 'ends', value: `now+${durationMs}` } as WidgetAction },
+        { icon: 'refresh', label: 'Сброс', action: { kind: 'set', path: 'ends', value: 0 } as WidgetAction },
       ] : []),
-      { icon: 'chat', label: 'РЎРїСЂРѕСЃРёС‚СЊ Р°РіРµРЅС‚Р°', action: { kind: 'agent', prompt: `РџСЂРѕРґРѕР»Р¶Рё РІРёРґР¶РµС‚ В«${name}В»: ${prompt}` } as WidgetAction },
+      { icon: 'chat', label: 'Спросить агента', action: { kind: 'agent', prompt: `Продолжи виджет «${name}»: ${prompt}` } as WidgetAction },
     ],
     progress: pct ? { label: name, value: +pct[1] } : durationMs ? { label: name, value: -1 } : undefined,
-    input: { placeholder: 'РЎРїСЂРѕСЃРёС‚СЊ Р°РіРµРЅС‚Р°вЂ¦', action: { kind: 'agent', prompt: '{value}' } },
-    note: 'РЎРѕР±СЂР°РЅРѕ РёР· РїСЂРѕРјРїС‚Р°. РЈС‚РѕС‡РЅРё СЃР»РѕРІР°РјРё РёР»Рё РїСЂР°РІСЊ JSON СЂСѓРєР°РјРё вЂ” РїРѕР»РЅР°СЏ СЃРІРѕР±РѕРґР°.',
+    input: { placeholder: 'Спросить агента…', action: { kind: 'agent', prompt: '{value}' } },
+    note: 'Собрано из промпта. Уточни словами или правь JSON руками — полная свобода.',
   };
   return spec;
 }
@@ -472,11 +471,11 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const [tab, setTab] = useState<string>('home');
   const [cards, setCards] = useState<IslandCard[]>([]);
   const [settings, setSettings] = useState<Settings>(loadSettings);
-  // ISLAND_WINDOW: РІ РѕС‚РґРµР»СЊРЅРѕРј РѕРєРЅРµ РїРѕР·РёС†РёСЋ Р·Р°РґР°С‘С‚ СЃР°РјР° Windows вЂ” СЃРѕС…СЂР°РЅС‘РЅРЅРѕРµ СЃРјРµС‰РµРЅРёРµ РІРЅСѓС‚СЂРё
-  // СЃС‚СЂР°РЅРёС†С‹ Р·РґРµСЃСЊ РЅРµ РЅСѓР¶РЅРѕ (РёРЅР°С‡Рµ РѕСЃС‚СЂРѕРІРѕРє Р±С‹Р» Р±С‹ СЃРґРІРёРЅСѓС‚ РѕС‚ С†РµРЅС‚СЂР°).
+  // ISLAND_WINDOW: в отдельном окне позицию задаёт сама Windows — сохранённое смещение внутри
+  // страницы здесь не нужно (иначе островок был бы сдвинут от центра).
   const [pos, setPos] = useState<{ x: number; y: number } | null>(() => (standalone ? null : loadPos()));
   const [autoHidden, setAutoHidden] = useState(false);
-  // РЎРєРІРѕР·РЅРѕР№ СЂРµР¶РёРј РЅРµ Р·Р°РїРёСЂР°РµС‚ СЋР·РµСЂР°: РєСЂРѕРјРєР° СЃРІРµСЂС…Сѓ Р±СѓРґРёС‚ РѕСЃС‚СЂРѕРІ, РїРѕРєР° РєСѓСЂСЃРѕСЂ РЅР° РЅРµР№.
+  // Сквозной режим не запирает юзера: кромка сверху будит остров, пока курсор на ней.
   const [passSuspended, setPassSuspended] = useState(false);
   const wakeTimer = useRef<number | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -487,7 +486,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const [elapsed, setElapsed] = useState(0);
   const [now, setNow] = useState(() => Date.now());
 
-  // РњР°СЃС‚РµСЂСЃРєР°СЏ
+  // Мастерская
   const [widgets, setWidgets] = useState<WidgetSpec[]>(loadWidgets);
   const [widgetValues, setWidgetValues] = useState<Record<string, Record<string, string | number>>>({});
   const [studioPrompt, setStudioPrompt] = useState('');
@@ -502,15 +501,13 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const shapeRef = useRef<HTMLDivElement>(null);
   const dropRef = useRef<HTMLDivElement>(null);
-  // ISLAND_LIQUID: В«Р¶РёРґРєР°СЏВ» С„РѕСЂРјР° РѕСЃС‚СЂРѕРІРєР° СЂРёСЃСѓРµС‚СЃСЏ РѕС‚РґРµР»СЊРЅС‹Рј SVG РІ РєРѕРѕСЂРґРёРЅР°С‚Р°С… РІСЊСЋРїРѕСЂС‚Р° (РїРѕСЂС‚Р°Р» РІ
-  // body). РўР°Рє РµС‘ СЃРёР»СѓСЌС‚ СЃРѕРІРїР°РґР°РµС‚ РѕРґРёРЅ-РІ-РѕРґРёРЅ СЃ region РѕРєРЅР°, Рё РЅРёР· РїРёР»СЋР»Рё РјРѕР¶РµС‚ РїРѕ-РЅР°СЃС‚РѕСЏС‰РµРјСѓ
-  // РєРѕР»С‹С…Р°С‚СЊСЃСЏ/С‚СЏРЅСѓС‚СЊСЃСЏ Рє РєСѓСЂСЃРѕСЂСѓ вЂ” РєР°Рє С„РµСЂСЂРѕС„Р»СЋРёРґ РІ exuupery/island.
-  const liquidSvgRef = useRef<SVGSVGElement>(null);
-  const liquidPathRef = useRef<SVGPathElement>(null);
-  const outlineRef = useRef<number[] | null>(null);
   const cloudRef = useRef<SVGGElement>(null);
   const eyesRef = useRef<SVGGElement>(null);
   const pointerRef = useRef({ x: -9999, y: -9999 });
+  // ISLAND_LIQUID: силуэт свёрнутой пилюли с жидким низом уходит демону многоугольником, и он
+  // режет окно ровно по нему (region). Поэтому волнистая/тянущаяся к курсору кромка реально
+  // видна — как феррофлюид в exuupery/island.
+  const outlineRef = useRef<number[] | null>(null);
   const dropState = useRef({ x: 0, y: 0, r: 0, impulse: 0 });
   const hoverTimer = useRef<number | null>(null);
   const leaveTimer = useRef<number | null>(null);
@@ -525,7 +522,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const running = phase === 'thinking' || phase === 'working' || phase === 'answering';
   const badge = (approvals > 0 || attention) && !clientFocused;
   const featured = widgets.find((w) => w.enabled !== false);
-  // РўР°Р№РјРµСЂ РІ РїРёР»СЋР»Рµ Р¶РёРІС‘С‚ С‚РѕР»СЊРєРѕ РїРѕРєР° РёРґС‘С‚: РІС‹РєР»СЋС‡РµРЅРЅС‹Р№ РІРёРґР¶РµС‚ Рё РёСЃС‚С‘РєС€РµРµ РІСЂРµРјСЏ РЅРµ РїРѕРєР°Р·С‹РІР°СЋС‚СЃСЏ.
+  // Таймер в пилюле живёт только пока идёт: выключенный виджет и истёкшее время не показываются.
   const featuredEnds = featured ? Number(widgetValues[featured.id]?.ends ?? featured.pill?.timer ?? 0) : 0;
   const featuredLeft = featuredEnds > 0 ? Math.max(0, featuredEnds - now) : 0;
   const showFeatured = Boolean(featured) && (featuredEnds === 0 || featuredLeft > 0);
@@ -533,7 +530,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
   useEffect(() => {
     if (!featured || featuredEnds <= 0 || featuredLeft > 0 || finishedNotified.current.has(featured.id)) return;
     finishedNotified.current.add(featured.id);
-    setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'done', title: `${featured.name}: РІСЂРµРјСЏ РІС‹С€Р»Рѕ` }]);
+    setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'done', title: `${featured.name}: время вышло` }]);
   }, [featured, featuredEnds, featuredLeft]);
   const accent = useMemo(() => safeAccent(settings.accent, settings.light), [settings.accent, settings.light]);
   const onAccent = luminance(accent) > 0.45 ? '#000000' : '#ffffff';
@@ -542,10 +539,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const quotaLeft = quota ? Math.max(0, quota.limit - quota.used) : null;
   const quotaExhausted = quotaLeft !== null && quotaLeft <= 0;
 
-  // ISLAND_WINDOW: РѕРєРЅРѕ-РєРѕРјРїР°РЅСЊРѕРЅ РґРµРјРѕРЅР°. РЎС‚РёР»СЊ РѕСЃС‚СЂРѕРІРєР° РЅРµ РјРµРЅСЏРµС‚СЃСЏ вЂ” РґРµРјРѕРЅСѓ СЃРѕРѕР±С‰Р°РµС‚СЃСЏ С‚РѕР»СЊРєРѕ
-  // Р Р•РђР›Р¬РќРђРЇ С„РѕСЂРјР° РїРёР»СЋР»Рё (РїСЂСЏРјРѕСѓРіРѕР»СЊРЅРёРє + СЂР°РґРёСѓСЃ), С‡С‚РѕР±С‹ РѕРЅ РѕР±СЂРµР·Р°Р» РѕРєРЅРѕ СЂРѕРІРЅРѕ РїРѕ РЅРµР№: РІРѕРєСЂСѓРі
-  // РїРёР»СЋР»Рё РїСЂРѕР·СЂР°С‡РЅРѕ, РєР»РёРєРё СѓС…РѕРґСЏС‚ РІ РїСЂРёР»РѕР¶РµРЅРёСЏ РїРѕРґ РЅРµР№. РљР°РЅР°Р» вЂ” console.log: РґРµРјРѕРЅ СЃР»СѓС€Р°РµС‚ РµРіРѕ
-  // С‡РµСЂРµР· remote-debugging РїРѕСЂС‚ Chromium-РѕРєРЅР°, РєРѕС‚РѕСЂС‹Р№ СЃР°Рј Р¶Рµ Рё Р·Р°РїСѓСЃС‚РёР» (Р±РµР· WebView2 Рё СЂР°СЃС€РёСЂРµРЅРёР№).
+  // ISLAND_WINDOW: окно-компаньон демона. Стиль островка не меняется — демону сообщается только
+  // РЕАЛЬНАЯ форма пилюли (прямоугольник + радиус), чтобы он обрезал окно ровно по ней: вокруг
+  // пилюли прозрачно, клики уходят в приложения под ней. Канал — console.log: демон слушает его
+  // через remote-debugging порт Chromium-окна, который сам же и запустил (без WebView2 и расширений).
   const postHost = useCallback((payload: Record<string, unknown>) => {
     if (!standalone) return;
     try { console.log('@@island ' + JSON.stringify(payload)); } catch { /* ignore */ }
@@ -553,8 +550,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   useEffect(() => {
     if (!standalone) return;
-    // РџРѕРґР»РѕР¶РєР° СЃС‚СЂР°РЅРёС†С‹ С‚РѕРіРѕ Р¶Рµ С†РІРµС‚Р°, С‡С‚Рѕ Рё СЃР°Рј РѕСЃС‚СЂРѕРІ: РѕРєРЅРѕ РѕР±СЂРµР·Р°РµС‚СЃСЏ РїРѕ РїСЂСЏРјРѕСѓРіРѕР»СЊРЅРёРєСѓ, Рё РІ
-    // РµРіРѕ СѓРіР»Р°С… РЅРµ РґРѕР»Р¶РЅРѕ РїСЂРѕРіР»СЏРґС‹РІР°С‚СЊ С‡СѓР¶РѕРµ.
+    // Подложка страницы того же цвета, что и сам остров: окно обрезается по прямоугольнику, и в
+    // его углах не должно проглядывать чужое.
     document.documentElement.style.background = palette.bg;
     document.body.style.background = palette.bg;
   }, [standalone, palette.bg]);
@@ -572,7 +569,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
       const radius = parseFloat(getComputedStyle(shape).borderTopLeftRadius) || 0;
       const dropEl = dropRef.current;
       let drop: { x: number; y: number; w: number; h: number; r: number } | null = null;
-      // Р–РёРґРєР°СЏ РєР°РїР»СЏ Сѓ РЅРёР¶РЅРµР№ РєСЂРѕРјРєРё СЂРёСЃСѓРµС‚СЃСЏ РІРЅРµ РїРёР»СЋР»Рё вЂ” РµС‘ С‚РѕР¶Рµ РІРєР»СЋС‡Р°РµРј РІ С„РѕСЂРјСѓ РѕРєРЅР°.
+      // Жидкая капля у нижней кромки рисуется вне пилюли — её тоже включаем в форму окна.
       if (dropEl && (parseFloat(getComputedStyle(dropEl).opacity) || 0) > 0.02) {
         const dr = dropEl.getBoundingClientRect();
         if (dr.width > 0 && dr.height > 0) {
@@ -582,16 +579,16 @@ export function ConexyIsland(props: ConexyIslandProps) {
       const payload: Record<string, unknown> = {
         t: 'geometry',
         dpr: window.devicePixelRatio || 1,
-        // Р Р°Р·РјРµСЂ РѕР±Р»Р°СЃС‚Рё СЃС‚СЂР°РЅРёС†С‹ РІРЅСѓС‚СЂРё РѕРєРЅР°: Chromium СЂРёСЃСѓРµС‚ СЃРІРѕСЋ РїРѕР»РѕСЃСѓ Р·Р°РіРѕР»РѕРІРєР° РІ РєР»РёРµРЅС‚СЃРєРѕР№
-        // РѕР±Р»Р°СЃС‚Рё, Рё РєР»РёРµРЅС‚ РїРѕ СЌС‚РёРј С‡РёСЃР»Р°Рј РІС‹С‡РёСЃР»СЏРµС‚, РіРґРµ РёРјРµРЅРЅРѕ РЅР° РѕРєРЅРµ РЅР°С‡РёРЅР°РµС‚СЃСЏ СЃС‚СЂР°РЅРёС†Р°.
+        // Размер области страницы внутри окна: Chromium рисует свою полосу заголовка в клиентской
+        // области, и клиент по этим числам вычисляет, где именно на окне начинается страница.
         iw: window.innerWidth,
         ih: window.innerHeight,
         x: q(rect.left), y: q(rect.top), w: q(rect.width), h: q(rect.height), r: q(radius),
         drop,
       };
-      // ISLAND_LIQUID: РґР»СЏ СЃРІС‘СЂРЅСѓС‚РѕР№ РїРёР»СЋР»Рё С€Р»С‘Рј РІРµСЃСЊ СЃРёР»СѓСЌС‚ РјРЅРѕРіРѕСѓРіРѕР»СЊРЅРёРєРѕРј вЂ” РєР»РёРµРЅС‚ СЂРµР¶РµС‚ РѕРєРЅРѕ
-      // РїРѕ РЅРµРјСѓ (CreatePolygonRgn), РїРѕСЌС‚РѕРјСѓ РЅРёР· РјРѕР¶РµС‚ Р±С‹С‚СЊ РІРѕР»РЅРёСЃС‚С‹Рј Рё С‚СЏРЅСѓС‚СЊСЃСЏ Рє РєСѓСЂСЃРѕСЂСѓ.
-      // Р”Р»СЏ СЂР°СЃРєСЂС‹С‚РѕР№ РїР°РЅРµР»Рё РґРѕСЃС‚Р°С‚РѕС‡РЅРѕ РїСЂСЏРјРѕСѓРіРѕР»СЊРЅРёРєР° СЃРѕ СЃРєСЂСѓРіР»РµРЅРёРµРј.
+      // ISLAND_LIQUID: для свёрнутой пилюли шлём весь силуэт многоугольником — клиент режет окно
+      // по нему (CreatePolygonRgn), поэтому низ может быть волнистым и тянуться к курсору.
+      // Для раскрытой панели достаточно прямоугольника со скруглением.
       const outline = outlineRef.current;
       if (outline && outline.length >= 24)
         payload.outline = outline;
@@ -606,7 +603,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   function spendQuota(): boolean {
     if (quotaExhausted) {
-      setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'error', title: 'Р›РёРјРёС‚ Р°РєРєР°СѓРЅС‚Р° РёСЃС‡РµСЂРїР°РЅ', body: 'РћСЃС‚СЂРѕРІ СЂР°Р±РѕС‚Р°РµС‚ РЅР° РєРІРѕС‚Рµ Coder/Cowork вЂ” РїРѕРїРѕР»РЅРёС‚Рµ С‚Р°СЂРёС„' }]);
+      setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'error', title: 'Лимит аккаунта исчерпан', body: 'Остров работает на квоте Coder/Cowork — пополните тариф' }]);
       return false;
     }
     onQuotaUse?.(1);
@@ -666,13 +663,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
     return () => { if (hideTimer.current) window.clearTimeout(hideTimer.current); };
   }, [settings.autoHide]);
 
-  // ISLAND_LIQUID: В«С„РµСЂСЂРѕС„Р»СЋРёРґРЅС‹Р№В» РЅРёР· РїРёР»СЋР»Рё РєР°Рє РІ exuupery/island: РєСЂРѕРјРєР° РјРµРґР»РµРЅРЅРѕ РєРѕР»С‹С€РµС‚СЃСЏ,
-  // РєРѕРіРґР° РєСѓСЂСЃРѕСЂ СЂСЏРґРѕРј вЂ” С‚СЏРЅРµС‚СЃСЏ Рє РЅРµРјСѓ РєР°РїР»РµР№-СЏР·С‹РєРѕРј, РїСЂРё СЃРѕР±С‹С‚РёРё В«РіРѕС‚РѕРІРѕВ» РѕС‚СЂС‹РІР°РµС‚СЃСЏ РєР°РїР»СЏ-Р±СѓСЃРёРЅР°.
-  // РЎРёР»СѓСЌС‚ СЃС‚СЂРѕРёС‚СЃСЏ РІ РєРѕРѕСЂРґРёРЅР°С‚Р°С… РІСЊСЋРїРѕСЂС‚Р° Рё СѓС…РѕРґРёС‚ РґРµРјРѕРЅСѓ РјРЅРѕРіРѕСѓРіРѕР»СЊРЅРёРєРѕРј (region РѕРєРЅР°), РїРѕСЌС‚РѕРјСѓ
-  // РІРѕР»РЅРёСЃС‚Р°СЏ РєСЂРѕРјРєР° СЂРµР°Р»СЊРЅРѕ РІРёРґРЅР°, Р° РЅРµ СЃСЂРµР·Р°РµС‚СЃСЏ РїСЂСЏРјРѕСѓРіРѕР»СЊРЅРёРєРѕРј.
-  const paletteRef = useRef(palette);
-  paletteRef.current = palette;
-
+  // ISLAND_LIQUID: «феррофлюидный» низ пилюли как в exuupery/island: кромка медленно колышется,
+  // когда курсор рядом — тянется к нему каплей-языком, при событии «готово» отрывается капля-бусина.
+  // Силуэт строится в координатах вьюпорта и уходит демону многоугольником (region окна), поэтому
+  // волнистая кромка реально видна, а не срезается прямоугольником.
   useEffect(() => {
     let raf = 0;
     let phaseAcc = 0;
@@ -704,14 +698,14 @@ export function ConexyIsland(props: ConexyIslandProps) {
       const p = pointerRef.current;
       const expandedNow = expandedRef.current;
 
-      // РќР°СЃРєРѕР»СЊРєРѕ РєСѓСЂСЃРѕСЂ В«С‚СЏРЅРµС‚В» РЅРёР¶РЅСЋСЋ РєСЂРѕРјРєСѓ: С‡РµРј Р±Р»РёР¶Рµ Рє РїРёР»СЋР»Рµ, С‚РµРј СЃРёР»СЊРЅРµРµ.
+      // Насколько курсор «тянет» нижнюю кромку: чем ближе к пилюле, тем сильнее.
       const dxp = p.x - cx;
       const dyp = p.y - bottomY;
       const dist = Math.hypot(dxp, dyp);
       const pull = expandedNow ? 0 : Math.max(0, Math.min(1, 1 - dist / 280));
       const unit = H / 44;
       const bulgeX = Math.max(left + R + 2, Math.min(right - R - 2, p.x));
-      // РљРѕРіРґР° РєСѓСЂСЃРѕСЂ РґР°Р»РµРєРѕ вЂ” РєСЂРѕРјРєР° В«РґС‹С€РёС‚В» СЂРµРґРєРѕ (РјРµРЅСЊС€Рµ СЃРѕРѕР±С‰РµРЅРёР№ РґРµРјРѕРЅСѓ), РєРѕРіРґР° СЂСЏРґРѕРј вЂ” РїР»Р°РІРЅРѕ.
+      // Когда курсор далеко — кромка «дышит» редко (меньше сообщений демону), когда рядом — плавно.
       const nowQ = pull > 0.02 ? t : Math.floor(t / 130) * 130;
       const amp = (1.0 + 2.0 * pull) * unit;
       const waveLen = Math.max(26, W / 5.5);
@@ -742,7 +736,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
         }
       };
 
-      // Р’РµСЂС… Рё Р±РѕРєРѕРІС‹Рµ СЃРєСЂСѓРіР»РµРЅРёСЏ вЂ” РѕР±С‹С‡РЅС‹Р№ rounded-rect; РЅРёР· вЂ” Р¶РёРґРєРѕСЃС‚СЊ.
+      // Верх и боковые скругления — обычный rounded-rect; низ — жидкость.
       arc(left + R, top + R, Math.PI, Math.PI * 1.5);
       arc(right - R, top + R, -Math.PI / 2, 0);
       arc(right - R, bottomY - R, 0, Math.PI / 2);
@@ -753,38 +747,20 @@ export function ConexyIsland(props: ConexyIslandProps) {
       }
       arc(left + R, bottomY - R, Math.PI / 2, Math.PI);
 
-      let d = '';
-      for (let i = 0; i < pts.length; i += 2)
-        d += (i === 0 ? 'M' : 'L') + pts[i].toFixed(1) + ' ' + pts[i + 1].toFixed(1);
-      d += 'Z';
-
-      const svg = liquidSvgRef.current;
-      const path = liquidPathRef.current;
-      if (svg && path) {
-        const vb = `0 0 ${window.innerWidth} ${window.innerHeight}`;
-        if (svg.getAttribute('viewBox') !== vb) svg.setAttribute('viewBox', vb);
-        path.setAttribute('d', d);
-        path.setAttribute('fill', paletteRef.current.bg);
-        const root = rootRef.current;
-        const opacity = root ? parseFloat(getComputedStyle(root).opacity) || 0 : 1;
-        svg.style.opacity = opacity.toFixed(3);
-        svg.style.visibility = opacity > 0.01 ? 'visible' : 'hidden';
-      }
-
-      // РњРЅРѕРіРѕСѓРіРѕР»СЊРЅРёРє РґР»СЏ region: С‚РѕР»СЊРєРѕ СЃРІС‘СЂРЅСѓС‚Р°СЏ РїРёР»СЋР»СЏ (Сѓ СЂР°СЃРєСЂС‹С‚РѕР№ РїР°РЅРµР»Рё вЂ” РѕР±С‹С‡РЅС‹Р№ РїСЂСЏРјРѕСѓРіРѕР»СЊРЅРёРє).
+      // Многоугольник для region: только свёрнутая пилюля (у раскрытой панели — обычный прямоугольник).
       outlineRef.current = !expandedNow && localW <= 320 && pts.length >= 24 ? pts : null;
 
-      // BEAD: В«РєР°РїР»СЏ РѕС‚СЂС‹РІР°РµС‚СЃСЏВ», РєРѕРіРґР° Р°РіРµРЅС‚ Р·Р°РєРѕРЅС‡РёР» вЂ” РїР°РґР°РµС‚ РѕС‚ РЅРёР¶РЅРµР№ РєСЂРѕРјРєРё Рё С‚Р°РµС‚.
+      // BEAD: «капля отрывается», когда агент закончил — падает от нижней кромки и тает.
       const ds = dropState.current;
       const drop = dropRef.current;
       if (ds.impulse > 0) {
         ds.impulse = Math.max(0, ds.impulse - dt / 650);
         const k = 1 - ds.impulse;
         const fall = 4 + 62 * k * k;
-        const s = Math.max(0.001, 0.95 - k * 0.45);
+        const scl = Math.max(0.001, 0.95 - k * 0.45);
         if (drop) {
           drop.style.opacity = '1';
-          drop.style.transform = `translate(0px, ${fall.toFixed(1)}px) scale(${s.toFixed(3)})`;
+          drop.style.transform = `translate(0px, ${fall.toFixed(1)}px) scale(${scl.toFixed(3)})`;
         }
       } else if (drop) {
         drop.style.opacity = '0';
@@ -829,9 +805,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
   const scheduleClose = useCallback(() => {
     if (pinned) return;
     if (leaveTimer.current) window.clearTimeout(leaveTimer.current);
-    // ISLAND_HOVER: РЅРµ СЃРІРѕСЂР°С‡РёРІР°РµРј РјРіРЅРѕРІРµРЅРЅРѕ вЂ” С‡РµР»РѕРІРµРєСѓ РЅСѓР¶РЅРѕ СѓСЃРїРµС‚СЊ РґРѕС‚СЏРЅСѓС‚СЊСЃСЏ РґРѕ РџСЂРѕРІРѕРґРЅРёРєР°
-    // (РїРµСЂРµС‚Р°С‰РёС‚СЊ С„Р°Р№Р» РЅР° РїРѕР»РєСѓ) РёР»Рё РІРµСЂРЅСѓС‚СЊ РєСѓСЂСЃРѕСЂ. 0.7 СЃ вЂ” РєРѕРјРїСЂРѕРјРёСЃСЃ: РЅРµ В«РїСЂРёР»РёРїР°РµС‚В», РЅРѕ Рё
-    // РЅРµ РёСЃС‡РµР·Р°РµС‚ РёР·-РїРѕРґ СЂСѓРєРё.
+    // ISLAND_HOVER: не сворачиваем мгновенно — человеку нужно успеть дотянуться до Проводника
+    // (перетащить файл на полку) или вернуть курсор. 0.7 с — компромисс: не «прилипает», но и
+    // не исчезает из-под руки.
     leaveTimer.current = window.setTimeout(() => {
       setExpanded(false);
       setCmdOpen(false);
@@ -853,8 +829,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
     if (e.button !== 0 || expandedRef.current) return;
     const t = e.target as Element;
     if (t.closest('button, input, a, select, textarea, label')) return;
-    // ISLAND_WINDOW: РІ РѕС‚РґРµР»СЊРЅРѕРј РѕРєРЅРµ РѕСЃС‚СЂРѕРІРѕРє РїРµСЂРµС‚Р°СЃРєРёРІР°РµС‚СЃСЏ РєР°Рє РѕР±С‹С‡РЅРѕРµ РѕРєРЅРѕ вЂ” РїРµСЂРµРјРµС‰РµРЅРёРµ
-    // РЅР°С‡РёРЅР°РµС‚ СЃР°РјР° Windows (РґРµРјРѕРЅ РїРѕР»СѓС‡Р°РµС‚ @@island drag), Р° СЃС‚СЂР°РЅРёС†Р° РїРѕР·РёС†РёСЋ РЅРµ СЃРґРІРёРіР°РµС‚.
+    // ISLAND_WINDOW: в отдельном окне островок перетаскивается как обычное окно — перемещение
+    // начинает сама Windows (демон получает @@island drag), а страница позицию не сдвигает.
     const base = standalone ? { x: 0, y: 0 } : (pos ?? { x: 0, y: 0 });
     dragRef.current = { startX: e.clientX, startY: e.clientY, baseX: base.x, baseY: base.y, moved: false };
   }
@@ -903,15 +879,15 @@ export function ConexyIsland(props: ConexyIslandProps) {
     const list = Array.from(e.dataTransfer.files ?? []);
     if (list.length === 0) return;
     onFilesDropped?.(list);
-    // ISLAND_DROP: С„Р°Р№Р» РїСЂРёРЅРµСЃР»Рё РёР· РџСЂРѕРІРѕРґРЅРёРєР° вЂ” РїРѕРєР°Р·С‹РІР°РµРј В«РџРѕР»РєСѓВ» Рё РґРµСЂР¶РёРј РѕСЃС‚СЂРѕРІРѕРє РѕС‚РєСЂС‹С‚С‹Рј,
-    // С‡С‚РѕР±С‹ Р±С‹Р»Рѕ РІРёРґРЅРѕ, С‡С‚Рѕ С„Р°Р№Р» РґРѕР»РµС‚РµР».
+    // ISLAND_DROP: файл принесли из Проводника — показываем «Полку» и держим островок открытым,
+    // чтобы было видно, что файл долетел.
     setTab('shelf');
     open('pin');
   }
 
   function onFileDragEnter(e: React.DragEvent) {
-    // Р¤Р°Р№Р» С‚СЏРЅСѓС‚ РЅР°Рґ РѕСЃС‚СЂРѕРІРєРѕРј: СЂР°СЃРєСЂС‹РІР°РµРј Рё Р·Р°РєСЂРµРїР»СЏРµРј, РёРЅР°С‡Рµ РїР°РЅРµР»СЊ СЃРІРµСЂРЅС‘С‚СЃСЏ, РїРѕРєР° С‡РµР»РѕРІРµРє
-    // РІРµРґС‘С‚ РєСѓСЂСЃРѕСЂ РѕС‚ РџСЂРѕРІРѕРґРЅРёРєР°, Рё Р±СЂРѕСЃРёС‚СЊ С„Р°Р№Р» Р±СѓРґРµС‚ РЅРµРєСѓРґР°.
+    // Файл тянут над островком: раскрываем и закрепляем, иначе панель свернётся, пока человек
+    // ведёт курсор от Проводника, и бросить файл будет некуда.
     if (Array.from(e.dataTransfer.types ?? []).includes('Files')) {
       open('pin');
       if (!tab.startsWith('shelf')) setTab('shelf');
@@ -931,18 +907,18 @@ export function ConexyIsland(props: ConexyIslandProps) {
         const enabling = !settings.passThrough;
         setSettings((s) => ({ ...s, passThrough: !s.passThrough }));
         if (enabling) {
-          setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'info', title: 'РЎРєРІРѕР·РЅРѕР№ СЂРµР¶РёРј РІРєР»СЋС‡С‘РЅ', body: 'РљР»РёРє РїСЂРѕС…РѕРґРёС‚ СЃРєРІРѕР·СЊ РѕСЃС‚СЂРѕРІ. Р Р°Р·Р±СѓРґРёС‚СЊ: РєСЂРѕРјРєР° СЃРІРµСЂС…Сѓ РёР»Рё Alt+Space' }]);
+          setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'info', title: 'Сквозной режим включён', body: 'Клик проходит сквозь остров. Разбудить: кромка сверху или Alt+Space' }]);
         }
         break;
       }
       case 'hide': setSettings((s) => ({ ...s, autoHide: !s.autoHide })); break;
       case 'reset': setPos(null); try { localStorage.removeItem(POS_KEY); } catch { /* ignore */ } break;
       case 'quit': onQuit?.(); break;
-      default: setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'info', title: 'РќРµРёР·РІРµСЃС‚РЅР°СЏ РєРѕРјР°РЅРґР°', body: command }]);
+      default: setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'info', title: 'Неизвестная команда', body: command }]);
     }
   }, [onOpenChat, onNewChat, onStop, onQuit, settings.passThrough]);
 
-  // РЎРєРІРѕР·РЅРѕР№ СЂРµР¶РёРј: РїРѕСЃР»Рµ СЃРІРѕСЂР°С‡РёРІР°РЅРёСЏ РѕСЃС‚СЂРѕРІ СЃРЅРѕРІР° Р·Р°СЃС‹РїР°РµС‚, РµСЃР»Рё РєСѓСЂСЃРѕСЂ СѓС€С‘Р».
+  // Сквозной режим: после сворачивания остров снова засыпает, если курсор ушёл.
   useEffect(() => {
     if (expanded || !settings.passThrough) return;
     const id = window.setTimeout(() => setPassSuspended(false), 1200);
@@ -973,29 +949,29 @@ export function ConexyIsland(props: ConexyIslandProps) {
   }, [messages, streaming, tab]);
 
   const commands = useMemo(() => [
-    { id: 'chat', title: 'РћС‚РєСЂС‹С‚СЊ С‡Р°С‚', run: () => runCommand('chat') },
-    { id: 'new', title: 'РќРѕРІС‹Р№ С‡Р°С‚', run: () => runCommand('new') },
-    { id: 'stop', title: 'РћСЃС‚Р°РЅРѕРІРёС‚СЊ С…РѕРґ', run: () => runCommand('stop') },
-    { id: 'shelf', title: 'РџРѕР»РєР° С„Р°Р№Р»РѕРІ', run: () => runCommand('shelf') },
-    { id: 'clips', title: 'РСЃС‚РѕСЂРёСЏ Р±СѓС„РµСЂР°', run: () => runCommand('clips') },
-    { id: 'studio', title: 'РњР°СЃС‚РµСЂСЃРєР°СЏ РІРёРґР¶РµС‚РѕРІ', run: () => runCommand('studio') },
-    { id: 'theme', title: 'РўРµРјР° РѕСЃС‚СЂРѕРІР°: СЃРІРµС‚Р»Р°СЏ/С‚С‘РјРЅР°СЏ', run: () => runCommand('theme') },
-    { id: 'pass', title: 'РЎРєРІРѕР·РЅРѕР№ СЂРµР¶РёРј', run: () => runCommand('pass') },
-    { id: 'hide', title: 'РђРІС‚РѕСЃРєСЂС‹С‚РёРµ', run: () => runCommand('hide') },
-    { id: 'reset', title: 'Р’РµСЂРЅСѓС‚СЊ РѕСЃС‚СЂРѕРІ РїРѕ С†РµРЅС‚СЂСѓ', run: () => runCommand('reset') },
-    { id: 'quit', title: 'Р—Р°РєСЂС‹С‚СЊ Conexy', run: () => runCommand('quit') },
+    { id: 'chat', title: 'Открыть чат', run: () => runCommand('chat') },
+    { id: 'new', title: 'Новый чат', run: () => runCommand('new') },
+    { id: 'stop', title: 'Остановить ход', run: () => runCommand('stop') },
+    { id: 'shelf', title: 'Полка файлов', run: () => runCommand('shelf') },
+    { id: 'clips', title: 'История буфера', run: () => runCommand('clips') },
+    { id: 'studio', title: 'Мастерская виджетов', run: () => runCommand('studio') },
+    { id: 'theme', title: 'Тема острова: светлая/тёмная', run: () => runCommand('theme') },
+    { id: 'pass', title: 'Сквозной режим', run: () => runCommand('pass') },
+    { id: 'hide', title: 'Автоскрытие', run: () => runCommand('hide') },
+    { id: 'reset', title: 'Вернуть остров по центру', run: () => runCommand('reset') },
+    { id: 'quit', title: 'Закрыть Conexy', run: () => runCommand('quit') },
   ], [runCommand]);
 
   const filteredCommands = commands.filter((c) => c.title.toLowerCase().includes(cmdQuery.toLowerCase()));
   const filteredClips = clips.filter((c) => c.text.toLowerCase().includes(clipQuery.toLowerCase()));
 
-  // в”Ђв”Ђ РњР°СЃС‚РµСЂСЃРєР°СЏ: РіРµРЅРµСЂР°С†РёСЏ, РїСЂР°РІРєР°, РїСЂРёРјРµРЅРµРЅРёРµ. в”Ђв”Ђ
+  // ── Мастерская: генерация, правка, применение. ──
   async function generate() {
     const prompt = studioPrompt.trim();
-    // STUDIO_HINT: РєРЅРѕРїРєР° В«РЎРѕР·РґР°С‚СЊВ» Р±РѕР»СЊС€Рµ РЅРµ РІС‹РіР»СЏРґРёС‚ СЂР°Р±РѕС‡РµР№ РїСЂРё РїСѓСЃС‚РѕРј РїРѕР»Рµ Рё В«РЅРёС‡РµРіРѕ РЅРµ РґРµР»Р°РµС‚В»:
-    // РїРѕСЏСЃРЅСЏРµРј, С‡С‚Рѕ РЅСѓР¶РЅРѕ РѕРїРёСЃР°РЅРёРµ, Рё СЃСЂР°Р·Сѓ СЃС‚Р°РІРёРј С„РѕРєСѓСЃ РІ РїРѕР»Рµ.
+    // STUDIO_HINT: кнопка «Создать» больше не выглядит рабочей при пустом поле и «ничего не делает»:
+    // поясняем, что нужно описание, и сразу ставим фокус в поле.
     if (!prompt) {
-      setStudioHint('РЎРЅР°С‡Р°Р»Р° РѕРїРёС€Рё РІРёРґР¶РµС‚ СЃР»РѕРІР°РјРё вЂ” РЅР°РїСЂРёРјРµСЂ В«С‚Р°Р№РјРµСЂ-РїРѕРјРёРґРѕСЂВ» РёР»Рё В«РєСѓСЂСЃ BTCВ»');
+      setStudioHint('Сначала опиши виджет словами — например «таймер-помидор» или «курс BTC»');
       studioInputRef.current?.focus();
       return;
     }
@@ -1010,7 +986,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
         : await new Promise<WidgetSpec>((res) => window.setTimeout(() => res(generateWidgetLocally(prompt, draftWidget ?? undefined)), 700));
       setDraftWidget(spec);
       setEditorText(JSON.stringify(spec, null, 2));
-      // РџРѕРєР°Р·С‹РІР°РµРј СЂРµР·СѓР»СЊС‚Р°С‚, РґР°Р¶Рµ РµСЃР»Рё РїР°РЅРµР»СЊ РїСЂРѕРєСЂСѓС‡РµРЅР° РІРЅРёР·.
+      // Показываем результат, даже если панель прокручена вниз.
       window.setTimeout(() => {
         try { document.querySelector('.island-studio__preview')?.scrollIntoView({ block: 'nearest' }); } catch { /* ignore */ }
       }, 60);
@@ -1024,7 +1000,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
   function applyEditor() {
     try {
       const spec = JSON.parse(editorText) as WidgetSpec;
-      if (!spec.id || !spec.name) throw new Error('РЅСѓР¶РЅС‹ РїРѕР»СЏ id Рё name');
+      if (!spec.id || !spec.name) throw new Error('нужны поля id и name');
       setDraftWidget(spec);
       setEditorError('');
     } catch (err) {
@@ -1081,7 +1057,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
     }
   }
 
-  /** РўРµР»Рѕ РІРёРґР¶РµС‚Р°: СЃС‚СЂРѕРєРё, РїР»РёС‚РєРё, РїСЂРѕРіСЂРµСЃСЃ, РїРѕР»Рµ РІРІРѕРґР° вЂ” РІСЃС‘ РёР· СЃРїРµРєРё. */
+  /** Тело виджета: строки, плитки, прогресс, поле ввода — всё из спеки. */
   function renderWidget(w: WidgetSpec, preview = false): ReactNode {
     const values = widgetValues[w.id] ?? {};
     const ends = Number(values.ends ?? w.pill?.timer ?? 0);
@@ -1136,14 +1112,14 @@ export function ConexyIsland(props: ConexyIslandProps) {
             <div className="island-field island-chat__field">
               <input className="island-field__input" placeholder={w.input.placeholder} value={widgetInput} onChange={(e) => setWidgetInput(e.target.value)} />
             </div>
-            <button type="submit" className="island-round-btn" aria-label="РћС‚РїСЂР°РІРёС‚СЊ"><Icon d={IC.send} size={15} /></button>
+            <button type="submit" className="island-round-btn" aria-label="Отправить"><Icon d={IC.send} size={15} /></button>
           </form>
         )}
         {w.note && <div className="island-foot">{w.note}</div>}
         {!preview && (
           <div className="island-widget__edit">
             <button type="button" className="island-pill-btn" onClick={() => { setDraftWidget(w); setEditorText(JSON.stringify(w, null, 2)); setStudioPrompt(w.source ?? ''); setTab('studio'); }}>
-              РР·РјРµРЅРёС‚СЊ РІ РњР°СЃС‚РµСЂСЃРєРѕР№
+              Изменить в Мастерской
             </button>
           </div>
         )}
@@ -1151,14 +1127,14 @@ export function ConexyIsland(props: ConexyIslandProps) {
     );
   }
 
-  // в”Ђв”Ђ РџРёР»СЋР»СЏ: РІРёРґР¶РµС‚-С„Р°РІРѕСЂРёС‚ Р·Р°РЅРёРјР°РµС‚ РјРµСЃС‚Рѕ С‡Р°СЃРѕРІ, РїРѕРєР° Р°РіРµРЅС‚ СЃРІРѕР±РѕРґРµРЅ. в”Ђв”Ђ
+  // ── Пилюля: виджет-фаворит занимает место часов, пока агент свободен. ──
   let pillCenter: ReactNode;
   if (phase !== 'idle') {
-    if (phase === 'thinking') pillCenter = <span className="island-pill__verb island-shimmer">Р Р°Р·РјС‹С€Р»РµРЅРёРµ</span>;
-    else if (phase === 'approval') pillCenter = <span className="island-pill__verb island-pill__verb--warn">РќСѓР¶РЅРѕ РїРѕРґС‚РІРµСЂР¶РґРµРЅРёРµ</span>;
-    else if (phase === 'done') pillCenter = <span className="island-pill__verb island-pill__verb--ok">Р“РѕС‚РѕРІРѕ</span>;
-    else if (phase === 'error') pillCenter = <span className="island-pill__verb island-pill__verb--err">РћС€РёР±РєР°</span>;
-    else pillCenter = <span className="island-pill__verb">{label ?? (phase === 'answering' ? 'РћС‚РІРµС‡Р°СЋ' : 'Р Р°Р±РѕС‚Р°СЋ')}</span>;
+    if (phase === 'thinking') pillCenter = <span className="island-pill__verb island-shimmer">Размышление</span>;
+    else if (phase === 'approval') pillCenter = <span className="island-pill__verb island-pill__verb--warn">Нужно подтверждение</span>;
+    else if (phase === 'done') pillCenter = <span className="island-pill__verb island-pill__verb--ok">Готово</span>;
+    else if (phase === 'error') pillCenter = <span className="island-pill__verb island-pill__verb--err">Ошибка</span>;
+    else pillCenter = <span className="island-pill__verb">{label ?? (phase === 'answering' ? 'Отвечаю' : 'Работаю')}</span>;
   } else if (showFeatured && featured) {
     pillCenter = (
       <span className="island-pill__widget">
@@ -1206,27 +1182,18 @@ export function ConexyIsland(props: ConexyIslandProps) {
       onDragEnter={onFileDragEnter}
       onDrop={onDrop}
     >
-      {/* ISLAND_LIQUID: Р¶РёРґРєРёР№ СЃРёР»СѓСЌС‚ РІ РєРѕРѕСЂРґРёРЅР°С‚Р°С… РІСЊСЋРїРѕСЂС‚Р° вЂ” РµРіРѕ Р¶Рµ РєРѕРѕСЂРґРёРЅР°С‚С‹ СѓС…РѕРґСЏС‚ РґРµРјРѕРЅСѓ
-          РјРЅРѕРіРѕСѓРіРѕР»СЊРЅРёРєРѕРј РґР»СЏ region РѕРєРЅР°. РџРѕСЂС‚Р°Р» РІ body: SVG РЅРµ РґРѕР»Р¶РµРЅ РјР°СЃС€С‚Р°Р±РёСЂРѕРІР°С‚СЊСЃСЏ РІРјРµСЃС‚Рµ СЃ
-          РѕСЃС‚СЂРѕРІРєРѕРј (РёРЅР°С‡Рµ СЃРёР»СѓСЌС‚ СЂР°Р·СЉРµРґРµС‚СЃСЏ СЃ region). */}
-      {createPortal(
-        <svg ref={liquidSvgRef} className="island-liquid-fixed" aria-hidden="true">
-          <path ref={liquidPathRef} />
-        </svg>,
-        document.body,
-      )}
-      {/* РљСЂРѕРјРєР°-Р±СѓРґРёР»СЊРЅРёРє: РІ СЃРєРІРѕР·РЅРѕРј СЂРµР¶РёРјРµ РѕСЃС‚СЂРѕРІ РїСЂРѕРїСѓСЃРєР°РµС‚ РєР»РёРєРё, РЅРѕ РЅР°РІРµРґРµРЅРёРµ РЅР° РІРµСЂС…РЅСЋСЋ
-          РєСЂРѕРјРєСѓ РІРѕР·РІСЂР°С‰Р°РµС‚ РµРіРѕ Рє Р¶РёР·РЅРё вЂ” СЋР·РµСЂ РЅРёРєРѕРіРґР° РЅРµ Р·Р°РїРµСЂС‚ РІРЅРµ РЅР°СЃС‚СЂРѕРµРє. */}
+      {/* Кромка-будильник: в сквозном режиме остров пропускает клики, но наведение на верхнюю
+          кромку возвращает его к жизни — юзер никогда не заперт вне настроек. */}
       {settings.passThrough && !expanded && (
         <div
           className="island__wake"
           style={{ width: pillWidth }}
-          title="Р Р°Р·Р±СѓРґРёС‚СЊ РѕСЃС‚СЂРѕРІ"
+          title="Разбудить остров"
           onMouseEnter={() => {
             if (wakeTimer.current) window.clearTimeout(wakeTimer.current);
             setPassSuspended(true);
-            // РљСЂРѕРјРєР° РЅРµ РїСЂРѕСЃС‚Рѕ Р±СѓРґРёС‚, Р° СЂР°СЃРєСЂС‹РІР°РµС‚: РёРЅР°С‡Рµ РєСѓСЂСЃРѕСЂ СѓР¶Рµ РІРЅСѓС‚СЂРё РїРёР»СЋР»Рё Рё
-            // mouseenter РєРѕРЅС‚РµРЅС‚Р° РЅРµ СЃСЂР°Р±РѕС‚Р°РµС‚ РїРѕРІС‚РѕСЂРЅРѕ вЂ” РѕСЃС‚СЂРѕРІ РєР°Р·Р°Р»СЃСЏ Р±С‹ В«Р·Р°Р»РёРїС€РёРјВ».
+            // Кромка не просто будит, а раскрывает: иначе курсор уже внутри пилюли и
+            // mouseenter контента не сработает повторно — остров казался бы «залипшим».
             open('hover');
           }}
           onMouseLeave={() => {
@@ -1259,7 +1226,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
         onPointerDown={onPointerDown}
       >
         {!expanded && (
-          <div className="island-pill" role="button" tabIndex={0} aria-label="Conexy: РѕС‚РєСЂС‹С‚СЊ">
+          <div className="island-pill" role="button" tabIndex={0} aria-label="Conexy: открыть">
             <span className={`island-pill__companion island-pill__companion--${phase}`}>
               <Companion svgRef={cloudRef} eyesRef={eyesRef} size={28} />
             </span>
@@ -1268,7 +1235,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
               {running && <Equalizer />}
               {running && turnStartedAt ? <span className="island-pill__time">{fmtElapsed(elapsed)}</span> : null}
               {badge && (
-                <span className="island-pill__badge" title="РќСѓР¶РЅРѕ РїРѕРґС‚РІРµСЂР¶РґРµРЅРёРµ">
+                <span className="island-pill__badge" title="Нужно подтверждение">
                   {approvals > 0 ? approvals : <Icon d={IC.alert} size={10} />}
                 </span>
               )}
@@ -1310,10 +1277,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
                   </button>
                 ))}
               </div>
-              <button type="button" className="island-panel__icon-btn" title="РљРѕРјР°РЅРґРЅР°СЏ СЃС‚СЂРѕРєР° (Alt+Space)" onClick={() => { setCmdOpen((v) => !v); window.setTimeout(() => cmdInputRef.current?.focus(), 40); }}>
+              <button type="button" className="island-panel__icon-btn" title="Командная строка (Alt+Space)" onClick={() => { setCmdOpen((v) => !v); window.setTimeout(() => cmdInputRef.current?.focus(), 40); }}>
                 <Icon d={IC.cmd} size={15} />
               </button>
-              <button type="button" className="island-panel__icon-btn" title="РЎРІРµСЂРЅСѓС‚СЊ РѕСЃС‚СЂРѕРІ" onClick={() => { setPinned(false); setExpanded(false); }}>
+              <button type="button" className="island-panel__icon-btn" title="Свернуть остров" onClick={() => { setPinned(false); setExpanded(false); }}>
                 <Icon d={IC.collapse} size={15} />
               </button>
             </div>
@@ -1325,7 +1292,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
                   <input
                     ref={cmdInputRef}
                     className="island-field__input"
-                    placeholder="РљРѕРјР°РЅРґР°: РЅРѕРІС‹Р№ С‡Р°С‚, СЃС‚РѕРї, С‚РµРјР°, РјР°СЃС‚РµСЂСЃРєР°СЏвЂ¦"
+                    placeholder="Команда: новый чат, стоп, тема, мастерская…"
                     value={cmdQuery}
                     onChange={(e) => setCmdQuery(e.target.value)}
                     onKeyDown={(e) => {
@@ -1352,30 +1319,30 @@ export function ConexyIsland(props: ConexyIslandProps) {
                   <div className="island-cardblock island-home__status">
                     <span className="island-home__phase-icon"><Icon d={phase === 'approval' ? IC.alert : phase === 'done' ? IC.check : phase === 'error' ? IC.x : running ? IC.bolt : IC.home} size={15} /></span>
                     <span className="island-home__phase">
-                      {phase === 'idle' ? 'Р”РµРјРѕРЅ Р°РєС‚РёРІРµРЅ, Р°РіРµРЅС‚ СЃРІРѕР±РѕРґРµРЅ'
-                        : phase === 'thinking' ? 'РђРіРµРЅС‚ СЂР°Р·РјС‹С€Р»СЏРµС‚'
-                        : phase === 'approval' ? 'Р–РґС‘С‚ РІР°С€РµРіРѕ СЂРµС€РµРЅРёСЏ'
-                        : phase === 'done' ? 'РҐРѕРґ Р·Р°РІРµСЂС€С‘РЅ'
-                        : phase === 'error' ? 'РҐРѕРґ Р·Р°РІРµСЂС€РёР»СЃСЏ РѕС€РёР±РєРѕР№'
-                        : label ?? 'РђРіРµРЅС‚ СЂР°Р±РѕС‚Р°РµС‚'}
+                      {phase === 'idle' ? 'Демон активен, агент свободен'
+                        : phase === 'thinking' ? 'Агент размышляет'
+                        : phase === 'approval' ? 'Ждёт вашего решения'
+                        : phase === 'done' ? 'Ход завершён'
+                        : phase === 'error' ? 'Ход завершился ошибкой'
+                        : label ?? 'Агент работает'}
                     </span>
                     {model && <span className="island-home__model">{model}</span>}
                   </div>
                   <div className="island-home__grid">
                     <button type="button" className="island-tile" onClick={() => { setTab('chat'); onOpenChat?.(); }}>
-                      <Icon d={IC.chat} size={17} />РћС‚РєСЂС‹С‚СЊ С‡Р°С‚
+                      <Icon d={IC.chat} size={17} />Открыть чат
                     </button>
                     <button type="button" className="island-tile" onClick={() => onNewChat?.()}>
-                      <Icon d={IC.plus} size={17} />РќРѕРІС‹Р№ С‡Р°С‚
+                      <Icon d={IC.plus} size={17} />Новый чат
                     </button>
                     <button type="button" className="island-tile" disabled={!running} onClick={() => onStop?.()}>
-                      <Icon d={IC.stop} size={17} />РћСЃС‚Р°РЅРѕРІРёС‚СЊ
+                      <Icon d={IC.stop} size={17} />Остановить
                     </button>
                     <button type="button" className="island-tile" onClick={() => setTab('studio')}>
-                      <Icon d={IC.wand} size={17} />РњР°СЃС‚РµСЂСЃРєР°СЏ
+                      <Icon d={IC.wand} size={17} />Мастерская
                     </button>
                   </div>
-                  <div className="island-foot">РљР»РёРє РїРѕ РїРёР»СЋР»Рµ вЂ” С‡Р°С‚ В· drag РїРёР»СЋР»Рё вЂ” РїРѕР·РёС†РёСЏ В· Alt+Space вЂ” РєРѕРјР°РЅРґС‹</div>
+                  <div className="island-foot">Клик по пилюле — чат · drag пилюли — позиция · Alt+Space — команды</div>
                 </div>
               )}
 
@@ -1383,14 +1350,14 @@ export function ConexyIsland(props: ConexyIslandProps) {
                 <div className="island-chat">
                   <div className="island-chat__feed">
                     {messages.length === 0 && !streaming && (
-                      <div className="island-empty">РЎРїСЂРѕСЃРёС‚Рµ Р°РіРµРЅС‚Р° вЂ” РѕС‚РІРµС‚ РїРѕСЏРІРёС‚СЃСЏ Р·РґРµСЃСЊ Рё РІ Р±РѕР»СЊС€РѕРј С‡Р°С‚Рµ.</div>
+                      <div className="island-empty">Спросите агента — ответ появится здесь и в большом чате.</div>
                     )}
                     {messages.map((m) => m.role === 'user' ? (
                       <div key={m.id} className="island-chat__msg island-chat__msg--user">{m.text}</div>
                     ) : (
-                      // ISLAND_DESKTOP_MOTION: РѕС‚РІРµС‚ СЂРёСЃСѓРµС‚СЃСЏ РўР•РњР Р–Р• РєРѕРјРїРѕРЅРµРЅС‚Р°РјРё, С‡С‚Рѕ РІРёР·СѓР°Р»СЊРЅС‹Р№
-                      // РґРµСЃРєС‚РѕРї: ThinkingStep (С€РёРјРјРµСЂ СЂР°Р·РјС‹С€Р»РµРЅРёСЏ), AssistantContent (СЃРіР»Р°Р¶РµРЅРЅС‹Р№
-                      // СЃС‚СЂРёРј + Markdown), StatusLane (Р¶РёРІР°СЏ С„Р°Р·Р°). РђРЅРёРјР°С†РёРё РѕРґРёРЅ РІ РѕРґРёРЅ.
+                      // ISLAND_DESKTOP_MOTION: ответ рисуется ТЕМИ ЖЕ компонентами, что визуальный
+                      // десктоп: ThinkingStep (шиммер размышления), AssistantContent (сглаженный
+                      // стрим + Markdown), StatusLane (живая фаза). Анимации один в один.
                       <div key={m.id} className="island-chat__turn">
                         {m.thinking && (
                           <ThinkingStep text={m.thinking} running={Boolean(m.streaming) && !m.text} startedAt={m.createdAt} />
@@ -1419,9 +1386,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
                     }}
                   >
                     <div className="island-field island-chat__field">
-                      <input className="island-field__input" placeholder="РЎРѕРѕР±С‰РµРЅРёРµ Р°РіРµРЅС‚СѓвЂ¦" value={draft} onChange={(e) => setDraft(e.target.value)} />
+                      <input className="island-field__input" placeholder="Сообщение агенту…" value={draft} onChange={(e) => setDraft(e.target.value)} />
                     </div>
-                    <button type="submit" className="island-round-btn" aria-label="РћС‚РїСЂР°РІРёС‚СЊ">
+                    <button type="submit" className="island-round-btn" aria-label="Отправить">
                       <Icon d={IC.send} size={15} />
                     </button>
                   </form>
@@ -1431,7 +1398,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
               {tab === 'chats' && (
                 <div className="island-list">
                   {chats.length === 0 && (
-                    <div className="island-empty">Р§Р°С‚С‹ РѕСЃС‚СЂРѕРІРєР° СЃРѕС…СЂР°РЅСЏСЋС‚СЃСЏ РІ РѕСЃРЅРѕРІРЅРѕРј РїСЂРёР»РѕР¶РµРЅРёРё. Р—РґРµСЃСЊ РёС… РёСЃС‚РѕСЂРёСЏ вЂ” РєР»РёРє РѕС‚РєСЂС‹РІР°РµС‚ С‡Р°С‚ РІ РѕСЃС‚СЂРѕРІРєРµ.</div>
+                    <div className="island-empty">Чаты островка сохраняются в основном приложении. Здесь их история — клик открывает чат в островке.</div>
                   )}
                   {chats.map((c) => (
                     <div
@@ -1445,45 +1412,45 @@ export function ConexyIsland(props: ConexyIslandProps) {
                       <span className="island-row__icon"><Icon d={IC.chat} size={15} /></span>
                       <span className="island-row__text">
                         <span className="island-row__title">{c.title}</span>
-                        <span className="island-row__sub">{c.preview ? `${c.preview} В· ` : ''}{fmtClock(new Date(c.at))}</span>
+                        <span className="island-row__sub">{c.preview ? `${c.preview} · ` : ''}{fmtClock(new Date(c.at))}</span>
                       </span>
                       <button
                         type="button"
                         className="island-row__action"
-                        title="РћС‚РєСЂС‹С‚СЊ РІ РѕСЃРЅРѕРІРЅРѕРј РїСЂРёР»РѕР¶РµРЅРёРё"
+                        title="Открыть в основном приложении"
                         onClick={(e) => { e.stopPropagation(); onOpenChatInApp?.(c.id); }}
                       >
                         <Icon d={IC.home} size={14} />
                       </button>
                     </div>
                   ))}
-                  <div className="island-foot">РљР»РёРє вЂ” С‡Р°С‚ РІ РѕСЃС‚СЂРѕРІРєРµ В· РёРєРѕРЅРєР° РґРѕРјР° вЂ” С‚РѕС‚ Р¶Рµ С‡Р°С‚ РІ РѕСЃРЅРѕРІРЅРѕРј РїСЂРёР»РѕР¶РµРЅРёРё</div>
+                  <div className="island-foot">Клик — чат в островке · иконка дома — тот же чат в основном приложении</div>
                 </div>
               )}
 
               {tab === 'shelf' && (
                 <div className="island-list">
                   {files.length === 0 && (
-                    <div className="island-empty">Р‘СЂРѕСЃСЊС‚Рµ С„Р°Р№Р»С‹ РЅР° РѕСЃС‚СЂРѕРІ вЂ” РѕРЅРё РїРѕРґРѕР¶РґСѓС‚ Р·РґРµСЃСЊ, РїРѕРєР° РІС‹ РЅРµ РѕС‚РїСЂР°РІРёС‚Рµ РёС… Р°РіРµРЅС‚Сѓ.</div>
+                    <div className="island-empty">Бросьте файлы на остров — они подождут здесь, пока вы не отправите их агенту.</div>
                   )}
                   {files.map((f) => (
                     <div key={f.id} className="island-row">
                       <span className="island-row__icon"><Icon d={IC.file} size={15} /></span>
                       <span className="island-row__text">
                         <span className="island-row__title">{f.name}</span>
-                        <span className="island-row__sub">{fmtSize(f.size)} В· {fmtClock(new Date(f.at))}</span>
+                        <span className="island-row__sub">{fmtSize(f.size)} · {fmtClock(new Date(f.at))}</span>
                       </span>
-                      <button type="button" className="island-row__action" title="РЈР±СЂР°С‚СЊ СЃ РїРѕР»РєРё" onClick={() => onRemoveFile?.(f.id)}>
+                      <button type="button" className="island-row__action" title="Убрать с полки" onClick={() => onRemoveFile?.(f.id)}>
                         <Icon d={IC.trash} size={14} />
                       </button>
                     </div>
                   ))}
                   {files.length > 0 && (
                     <button type="button" className="island-wide-btn" onClick={() => onSendFiles?.()}>
-                      РћС‚РїСЂР°РІРёС‚СЊ РІСЃРµ РІ С‡Р°С‚ В· {files.length}
+                      Отправить все в чат · {files.length}
                     </button>
                   )}
-                  <div className="island-foot">Р¤Р°Р№Р»С‹ СЃ РїРѕР»РєРё СѓС…РѕРґСЏС‚ РІР»РѕР¶РµРЅРёСЏРјРё РЅРѕРІРѕРіРѕ СЃРѕРѕР±С‰РµРЅРёСЏ</div>
+                  <div className="island-foot">Файлы с полки уходят вложениями нового сообщения</div>
                 </div>
               )}
 
@@ -1491,9 +1458,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
                 <div className="island-list">
                   <div className="island-field">
                     <Icon d={IC.search} size={14} />
-                    <input className="island-field__input" placeholder="РџРѕРёСЃРє РїРѕ РёСЃС‚РѕСЂРёРё" value={clipQuery} onChange={(e) => setClipQuery(e.target.value)} />
+                    <input className="island-field__input" placeholder="Поиск по истории" value={clipQuery} onChange={(e) => setClipQuery(e.target.value)} />
                   </div>
-                  {filteredClips.length === 0 && <div className="island-empty">РЎРєРѕРїРёСЂРѕРІР°РЅРЅС‹Р№ С‚РµРєСЃС‚ РїРѕСЏРІРёС‚СЃСЏ Р·РґРµСЃСЊ.</div>}
+                  {filteredClips.length === 0 && <div className="island-empty">Скопированный текст появится здесь.</div>}
                   {filteredClips.map((c) => (
                     <button key={c.id} type="button" className="island-row island-row--btn" onClick={() => onCopyClip?.(c.id)}>
                       <span className="island-row__icon island-row__icon--text">T</span>
@@ -1504,7 +1471,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
                       <span className="island-row__action"><Icon d={IC.copy} size={14} /></span>
                     </button>
                   ))}
-                  <div className="island-foot">РљР»РёРє вЂ” РєРѕРїРёСЂРѕРІР°С‚СЊ Р·Р°РїРёСЃСЊ РІ Р±СѓС„РµСЂ</div>
+                  <div className="island-foot">Клик — копировать запись в буфер</div>
                 </div>
               )}
 
@@ -1517,46 +1484,46 @@ export function ConexyIsland(props: ConexyIslandProps) {
                         <input
                           ref={studioInputRef}
                           className="island-field__input"
-                          placeholder="РћРїРёС€Рё РІРёРґР¶РµС‚: В«С‚Р°Р№РјРµСЂ-РїРѕРјРёРґРѕСЂВ», В«РєСѓСЂСЃ BTCВ», В«РјРѕРё РєРЅРѕРїРєРёВ»вЂ¦"
+                          placeholder="Опиши виджет: «таймер-помидор», «курс BTC», «мои кнопки»…"
                           value={studioPrompt}
                           onChange={(e) => { setStudioPrompt(e.target.value); if (studioHint) setStudioHint(''); }}
                           onKeyDown={(e) => { if (e.key === 'Enter') void generate(); }}
                         />
                         <button type="button" className="island-pill-btn island-pill-btn--primary" disabled={generating || quotaExhausted} onClick={() => void generate()}>
-                          {generating ? 'Р”СѓРјР°СЋвЂ¦' : quotaExhausted ? 'Р›РёРјРёС‚' : 'РЎРѕР·РґР°С‚СЊ'}
+                          {generating ? 'Думаю…' : quotaExhausted ? 'Лимит' : 'Создать'}
                         </button>
                       </div>
                       {studioHint && <div className="island-studio__hint">{studioHint}</div>}
                       {widgets.length === 0 && (
-                        <div className="island-empty">РЎРІРѕРё РІРёРґР¶РµС‚С‹ Р¶РёРІСѓС‚ РІ РїРёР»СЋР»Рµ Рё РІРєР»Р°РґРєР°С…. РћРїРёС€Рё СЃР»РѕРІР°РјРё вЂ” ConexyAI СЃРѕР±РµСЂС‘С‚, РёР»Рё РїСЂР°РІСЊ JSON СЂСѓРєР°РјРё.</div>
+                        <div className="island-empty">Свои виджеты живут в пилюле и вкладках. Опиши словами — ConexyAI соберёт, или правь JSON руками.</div>
                       )}
                       {widgets.map((w) => (
                         <div key={w.id} className="island-row">
                           <span className="island-row__icon"><Icon d={iconOf(w.icon)} size={15} /></span>
                           <span className="island-row__text">
                             <span className="island-row__title">{w.name}</span>
-                            <span className="island-row__sub">{w.source ? `РёР· РїСЂРѕРјРїС‚Р°: ${w.source.slice(0, 40)}` : 'СЃРІРѕР№ РІРёРґР¶РµС‚'}</span>
+                            <span className="island-row__sub">{w.source ? `из промпта: ${w.source.slice(0, 40)}` : 'свой виджет'}</span>
                           </span>
                           <Switch checked={w.enabled !== false} onChange={(v) => setWidgets((prev) => prev.map((x) => (x.id === w.id ? { ...x, enabled: v } : x)))} />
-                          <button type="button" className="island-row__action" title="РџСЂР°РІРёС‚СЊ" onClick={() => { setDraftWidget(w); setEditorText(JSON.stringify(w, null, 2)); setStudioPrompt(w.source ?? ''); }}>
+                          <button type="button" className="island-row__action" title="Править" onClick={() => { setDraftWidget(w); setEditorText(JSON.stringify(w, null, 2)); setStudioPrompt(w.source ?? ''); }}>
                             <Icon d={IC.code} size={14} />
                           </button>
-                          <button type="button" className="island-row__action" title="РЈРґР°Р»РёС‚СЊ" onClick={() => setWidgets((prev) => prev.filter((x) => x.id !== w.id))}>
+                          <button type="button" className="island-row__action" title="Удалить" onClick={() => setWidgets((prev) => prev.filter((x) => x.id !== w.id))}>
                             <Icon d={IC.trash} size={14} />
                           </button>
                         </div>
                       ))}
                       <div className="island-foot">
                         {islandModel === 'coder' ? 'Coder' : 'Cowork'}
-                        {quotaLeft !== null ? ` В· РєРІРѕС‚Р° ${quotaLeft}/${quota!.limit}` : ''}
-                        {' В· РїСЂРѕРјРїС‚ в†’ СЃРїРµРєР° в†’ Р¶РёРІРѕР№ РѕСЃС‚СЂРѕРІРѕРє'}
+                        {quotaLeft !== null ? ` · квота ${quotaLeft}/${quota!.limit}` : ''}
+                        {' · промпт → спека → живой островок'}
                       </div>
                     </>
                   )}
                   {draftWidget && (
                     <>
                       <div className="island-studio__preview">
-                        <div className="island-studio__preview-title">РџСЂРµРІСЊСЋ В· {draftWidget.name}</div>
+                        <div className="island-studio__preview-title">Превью · {draftWidget.name}</div>
                         {renderWidget(draftWidget, true)}
                       </div>
                       <textarea
@@ -1567,11 +1534,11 @@ export function ConexyIsland(props: ConexyIslandProps) {
                       />
                       {editorError && <div className="island-studio__error">{editorError}</div>}
                       <div className="island-settings__actions">
-                        <button type="button" className="island-pill-btn" onClick={applyEditor}>РџСЂРёРјРµРЅРёС‚СЊ JSON</button>
-                        <button type="button" className="island-pill-btn island-pill-btn--primary" onClick={commitWidget}>РќР° РѕСЃС‚СЂРѕРІ</button>
-                        <button type="button" className="island-pill-btn" onClick={() => { setDraftWidget(null); setEditorText(''); setEditorError(''); }}>РћС‚РјРµРЅР°</button>
+                        <button type="button" className="island-pill-btn" onClick={applyEditor}>Применить JSON</button>
+                        <button type="button" className="island-pill-btn island-pill-btn--primary" onClick={commitWidget}>На остров</button>
+                        <button type="button" className="island-pill-btn" onClick={() => { setDraftWidget(null); setEditorText(''); setEditorError(''); }}>Отмена</button>
                       </div>
-                      <div className="island-foot">РџСЂР°РІСЊ СЃРїРµРєСѓ СЂСѓРєР°РјРё РёР»Рё РѕРїРёС€Рё РёР·РјРµРЅРµРЅРёСЏ РІС‹С€Рµ Рё СЃРѕР·РґР°Р№ Р·Р°РЅРѕРІРѕ вЂ” РїРѕР»РЅР°СЏ СЃРІРѕР±РѕРґР°</div>
+                      <div className="island-foot">Правь спеку руками или опиши изменения выше и создай заново — полная свобода</div>
                     </>
                   )}
                 </div>
@@ -1583,8 +1550,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
                 <div className="island-settings">
                   <div className="island-cardblock">
                     <div className="island-settings__row">
-                      <span>РњРѕРґРµР»СЊ РѕСЃС‚СЂРѕРІР°</span>
-                      <span className="island-seg" role="radiogroup" aria-label="РњРѕРґРµР»СЊ РѕСЃС‚СЂРѕРІР°">
+                      <span>Модель острова</span>
+                      <span className="island-seg" role="radiogroup" aria-label="Модель острова">
                         {(['coder', 'cowork'] as IslandModel[]).map((m) => (
                           <button
                             key={m}
@@ -1601,30 +1568,47 @@ export function ConexyIsland(props: ConexyIslandProps) {
                     </div>
                     {quota && (
                       <div className="island-settings__row island-settings__row--quota">
-                        <span>РљРІРѕС‚Р° Р°РєРєР°СѓРЅС‚Р° В· {quota.used}/{quota.limit}</span>
+                        <span>Квота аккаунта · {quota.used}/{quota.limit}</span>
                         <span className="island-quota"><span style={{ width: `${Math.min(100, (quota.used / Math.max(1, quota.limit)) * 100)}%` }} /></span>
                       </div>
                     )}
-                    <div className="island-settings__row"><span>Р”РµРјРѕРЅ Conexy</span><Switch checked={daemon} onChange={(v) => onDaemonChange?.(v)} /></div>
-                    <div className="island-settings__row"><span>РђРІС‚РѕСЃРєСЂС‹С‚РёРµ</span><Switch checked={settings.autoHide} onChange={(v) => setSettings((s) => ({ ...s, autoHide: v }))} /></div>
-                    <div className="island-settings__row"><span>РЎРєРІРѕР·РЅРѕР№ СЂРµР¶РёРј</span><Switch checked={settings.passThrough} onChange={(v) => runCommand('pass')} /></div>
-                    <div className="island-settings__row"><span>РЎРІРµС‚Р»Р°СЏ С‚РµРјР°</span><Switch checked={settings.light} onChange={(v) => setSettings((s) => ({ ...s, light: v }))} /></div>
+                    <div className="island-settings__row"><span>Демон Conexy</span><Switch checked={daemon} onChange={(v) => onDaemonChange?.(v)} /></div>
+                    <div className="island-settings__row"><span>Автоскрытие</span><Switch checked={settings.autoHide} onChange={(v) => setSettings((s) => ({ ...s, autoHide: v }))} /></div>
+                    <div className="island-settings__row"><span>Сквозной режим</span><Switch checked={settings.passThrough} onChange={(v) => runCommand('pass')} /></div>
+                    <div className="island-settings__row"><span>Светлая тема</span><Switch checked={settings.light} onChange={(v) => setSettings((s) => ({ ...s, light: v }))} /></div>
                     <div className="island-settings__row">
-                      <span>Р Р°Р·РјРµСЂ В· {Math.round(settings.scale * 100)}%</span>
-                      {/* ISLAND_SCALE_SMOOTH: С€Р°Рі 2% Рё РїР»Р°РІРЅС‹Р№ transition РЅР° scale вЂ” РѕСЃС‚СЂРѕРІРѕРє
-                          СЂР°СЃС‚С‘С‚/СѓРјРµРЅСЊС€Р°РµС‚СЃСЏ Р°РєРєСѓСЂР°С‚РЅРѕ, Р° РЅРµ РїСЂС‹РіР°РµС‚ СЃС‚СѓРїРµРЅСЏРјРё РїРѕ 10%. */}
-                      <input className="island-range" type="range" min={0.8} max={2} step={0.02} value={settings.scale} onChange={(e) => setSettings((s) => ({ ...s, scale: Number(e.target.value) }))} />
+                      <span>Размер · {Math.round(settings.scale * 100)}%</span>
+                      {/* ISLAND_SCALE_STEP: размер меняется кнопками «−/+», без ползунка. Тащить
+                          ползунок мышью внутри окна-островка — источник мерцания: кнопка мыши
+                          зажата, а регион окна меняется под курсором. Клик по кнопке меняет размер
+                          на 10% ровно и предсказуемо, с плавным transition. */}
+                      <span className="island-step">
+                        <button
+                          type="button"
+                          className="island-step__btn"
+                          title="Уменьшить"
+                          disabled={settings.scale <= 0.8}
+                          onClick={() => setSettings((s) => ({ ...s, scale: Math.max(0.8, Math.round((s.scale - 0.1) * 10) / 10) }))}
+                        >−</button>
+                        <button
+                          type="button"
+                          className="island-step__btn"
+                          title="Увеличить"
+                          disabled={settings.scale >= 2}
+                          onClick={() => setSettings((s) => ({ ...s, scale: Math.min(2, Math.round((s.scale + 0.1) * 10) / 10) }))}
+                        >+</button>
+                      </span>
                     </div>
                     <div className="island-settings__row">
-                      <span>РџСЂРѕР·СЂР°С‡РЅРѕСЃС‚СЊ СЃРІС‘СЂРЅСѓС‚РѕРіРѕ В· {Math.round(settings.opacityCollapsed * 100)}%</span>
+                      <span>Прозрачность свёрнутого · {Math.round(settings.opacityCollapsed * 100)}%</span>
                       <input className="island-range" type="range" min={0.3} max={1} step={0.05} value={settings.opacityCollapsed} onChange={(e) => setSettings((s) => ({ ...s, opacityCollapsed: Number(e.target.value) }))} />
                     </div>
                     <div className="island-settings__row">
-                      <span>РџСЂРѕР·СЂР°С‡РЅРѕСЃС‚СЊ СЂР°СЃРєСЂС‹С‚РѕРіРѕ В· {Math.round(settings.opacityExpanded * 100)}%</span>
+                      <span>Прозрачность раскрытого · {Math.round(settings.opacityExpanded * 100)}%</span>
                       <input className="island-range" type="range" min={0.3} max={1} step={0.05} value={settings.opacityExpanded} onChange={(e) => setSettings((s) => ({ ...s, opacityExpanded: Number(e.target.value) }))} />
                     </div>
                     <div className="island-settings__row island-settings__row--color">
-                      <span>Р¦РІРµС‚ РѕСЃС‚СЂРѕРІР°</span>
+                      <span>Цвет острова</span>
                       <span className="island-swatches">
                         {ACCENTS.map((c) => (
                           <button
@@ -1636,7 +1620,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
                             onClick={() => setSettings((s) => ({ ...s, accent: c }))}
                           />
                         ))}
-                        <label className="island-swatch island-swatch--custom" title="РЎРІРѕР№ С†РІРµС‚">
+                        <label className="island-swatch island-swatch--custom" title="Свой цвет">
                           <input type="color" value={settings.accent} onChange={(e) => setSettings((s) => ({ ...s, accent: e.target.value }))} />
                           <Icon d={IC.plus} size={12} />
                         </label>
@@ -1644,9 +1628,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
                     </div>
                   </div>
                   <div className="island-settings__actions">
-                    <button type="button" className="island-pill-btn" onClick={() => { setPos(null); try { localStorage.removeItem(POS_KEY); } catch { /* ignore */ } }}>РџРѕ С†РµРЅС‚СЂСѓ</button>
-                    <button type="button" className="island-pill-btn" onClick={() => { onAck?.(); onOpenChat?.(); setTab('chat'); }}>РћС‚РєСЂС‹С‚СЊ Conexy</button>
-                    <button type="button" className="island-pill-btn island-pill-btn--danger" onClick={() => onQuit?.()}>Р—Р°РєСЂС‹С‚СЊ Conexy</button>
+                    <button type="button" className="island-pill-btn" onClick={() => { setPos(null); try { localStorage.removeItem(POS_KEY); } catch { /* ignore */ } }}>По центру</button>
+                    <button type="button" className="island-pill-btn" onClick={() => { onAck?.(); onOpenChat?.(); setTab('chat'); }}>Открыть Conexy</button>
+                    <button type="button" className="island-pill-btn island-pill-btn--danger" onClick={() => onQuit?.()}>Закрыть Conexy</button>
                   </div>
                 </div>
               )}
@@ -1665,11 +1649,11 @@ export function ConexyIsland(props: ConexyIslandProps) {
             </span>
             {c.kind === 'approval' ? (
               <span className="island-card__actions">
-                <button type="button" className="island-pill-btn island-pill-btn--primary" onClick={() => { onCardDecision?.(c.id, true); setCards((p) => p.filter((x) => x.id !== c.id)); }}>Р Р°Р·СЂРµС€РёС‚СЊ</button>
-                <button type="button" className="island-pill-btn" onClick={() => { onCardDecision?.(c.id, false); setCards((p) => p.filter((x) => x.id !== c.id)); }}>Р—Р°РїСЂРµС‚РёС‚СЊ</button>
+                <button type="button" className="island-pill-btn island-pill-btn--primary" onClick={() => { onCardDecision?.(c.id, true); setCards((p) => p.filter((x) => x.id !== c.id)); }}>Разрешить</button>
+                <button type="button" className="island-pill-btn" onClick={() => { onCardDecision?.(c.id, false); setCards((p) => p.filter((x) => x.id !== c.id)); }}>Запретить</button>
               </span>
             ) : (
-              <button type="button" className="island-card__x" aria-label="РЎРєСЂС‹С‚СЊ" onClick={() => { setCards((p) => p.filter((x) => x.id !== c.id)); onCardClose?.(c.id); }}>
+              <button type="button" className="island-card__x" aria-label="Скрыть" onClick={() => { setCards((p) => p.filter((x) => x.id !== c.id)); onCardClose?.(c.id); }}>
                 <Icon d={IC.x} size={13} />
               </button>
             )}

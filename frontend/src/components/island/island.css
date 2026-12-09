@@ -1,4 +1,4 @@
-﻿/* ISLAND: РІРёР·СѓР°Р»СЊРЅС‹Р№ СЏР·С‹Рє exuupery/island вЂ” С‡С‘СЂРЅР°СЏ РїРёР»СЋР»СЏ, РїРѕРІРµСЂС…РЅРѕСЃС‚Рё #151517/#1a1a1c,
+/* ISLAND: РІРёР·СѓР°Р»СЊРЅС‹Р№ СЏР·С‹Рє exuupery/island вЂ” С‡С‘СЂРЅР°СЏ РїРёР»СЋР»СЏ, РїРѕРІРµСЂС…РЅРѕСЃС‚Рё #151517/#1a1a1c,
    Р°РєС‚РёРІРЅР°СЏ РІРєР»Р°РґРєР°-РїРёР»СЋР»СЏ СЃ РёРєРѕРЅРєРѕР№ Рё РїРѕРґРїРёСЃСЊСЋ, РѕСЃС‚Р°Р»СЊРЅС‹Рµ С‚РѕР»СЊРєРѕ РёРєРѕРЅРєРё, РїР»РёС‚РєРё В«РёРєРѕРЅРєР°+С‚РµРєСЃС‚В»,
    СЃС‚СЂРѕРєРё В«РёРєРѕРЅРєР°-РєРІР°РґСЂР°С‚ + РґРІРµ СЃС‚СЂРѕРєРёВ», РјРёРєСЂРѕ-РїРѕРґСЃРєР°Р·РєР° РѕРґРЅРѕР№ СЃС‚СЂРѕРєРѕР№, РєР°СЂС‚РѕС‡РєРё СЃ Р»РёРЅРёРµР№ Р¶РёР·РЅРё. */
 
@@ -23,7 +23,7 @@
   z-index: 9000;
   scale: var(--island-scale, 1);
   transform-origin: top center;
-  transition: transform 420ms var(--island-spring), scale 140ms ease-out, opacity 300ms ease;
+  transition: transform 420ms var(--island-spring), scale 170ms ease-out, opacity 300ms ease;
   font-family: inherit;
 }
 
@@ -59,28 +59,15 @@
 
 .island__goo { position: absolute; inset: 0; pointer-events: none; }
 
-/* ISLAND_LIQUID: сама «жидкая» форма рисуется отдельным SVG в координатах вьюпорта (см.
-   ConexyIsland.tsx) — так её силуэт совпадает с region окна один в один, а здесь остаётся только
-   невидимая измерительная коробка с анимацией размера. */
 .island__shape {
   position: absolute;
   top: 0;
   left: 50%;
   translate: -50% 0;
-  background: transparent;
-  box-shadow: none;
+  background: var(--island-bg);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   transition: width 480ms var(--island-spring), height 480ms var(--island-spring),
     border-radius 480ms var(--island-spring), background 520ms ease;
-}
-
-.island-liquid-fixed {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 8999;
-  overflow: visible;
 }
 
 .island__drop {
@@ -561,6 +548,29 @@
 .island-switch input:checked + .island-switch__track .island-switch__thumb { transform: translateX(15px); }
 
 .island-range { width: 130px; accent-color: var(--island-fg); }
+
+/* ISLAND_SCALE_STEP: размер меняется кнопками «−/+» (см. ConexyIsland.tsx), без ползунка. */
+.island-step { display: inline-flex; align-items: center; gap: 6px; }
+.island-step__btn {
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--island-line);
+  border-radius: 8px;
+  background: var(--island-tile);
+  color: var(--island-fg);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+.island-step__btn:hover:not(:disabled) { background: var(--island-tile-hover); }
+.island-step__btn:active:not(:disabled) { background: var(--island-line); }
+.island-step__btn:disabled { opacity: 0.4; cursor: default; }
 
 /* в”Ђв”Ђ РљР°СЂС‚РѕС‡РєРё СЃРѕР±С‹С‚РёР№ в”Ђв”Ђ */
 .island-cards {
