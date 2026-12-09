@@ -803,7 +803,7 @@ html[data-island-window] body {
   overflow: hidden;
   /* ISLAND_HEADLESS: полностью прозрачная подложка — в нативное layered-окно попадают только
      пиксели островка, вокруг виден рабочий стол. */
-  background: transparent;
+  background: transparent !important;
 }
 
 /* ISLAND_HEADLESS: ни один слой страницы не должен рисовать непрозрачный фон под островком.
@@ -813,13 +813,13 @@ html[data-island-window] body::before {
 }
 
 html[data-island-window] #root {
-  background: transparent;
+  background: transparent !important;
 }
 
 .island-window-root {
   position: fixed;
   inset: 0;
-  background: transparent;
+  background: transparent !important;
 }
 
 /* ISLAND_HEADLESS: окно демона — это viewport 1920x900, из которого виден только островок.

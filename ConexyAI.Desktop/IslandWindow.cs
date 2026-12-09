@@ -28,6 +28,7 @@ internal static class IslandWindow
 
     private const int GwlStyle = -16;
     private const int WmClose = 0x0010;
+    private const int WmEraseBkgnd = 0x0014;
     private const int WmDestroy = 0x0002;
     private const int WmNcLButtonDown = 0x00A1;
     private const int HtCaption = 2;
@@ -559,6 +560,10 @@ internal static class IslandWindow
             }
             case WmMouseActivate:
                 return new IntPtr(1); // MA_ACTIVATE
+            case WmEraseBkgnd:
+                // ISLAND_ALPHA: layered-окно рисуется целиком через UpdateLayeredWindow — фон не
+                // затираем (возврат 1 = «фон стёрт»), чтобы никакая белая кисть не светилась в углах.
+                return new IntPtr(1);
             case WmDestroy:
                 PostQuitMessage(0);
                 return IntPtr.Zero;
@@ -949,10 +954,19 @@ internal static class IslandWindow
                     try
                     {
                         Marshal.Copy(bits.Scan0, boxBuf, 0, boxStride * bh);
-                        // Прозрачность задаёт ТОЛЬКО альфа-маска, RGB не преумножаем (иначе на кромке
-                        // появляется тёмная/белая окантовка — см. BUILD_ALPHA_MASK).
+                        // ISLAND_ALPHA: UpdateLayeredWindow с AC_SRC_ALPHA ожидает ПРЕУМНОЖЕННЫЙ
+                        // альфа-канал. JPEG не хранит альфу: в углах страница прозрачна, и браузер
+                        // кодирует её белым, поэтому просто обнулить альфу недостаточно — белый RGB
+                        // остаётся и даёт белые уголки. Умножаем RGB на итоговую альфу маски: там, где
+                        // маска 0 (вне скругления), RGB тоже 0 и уголки не рисуются.
                         for (var i = 0; i < boxStride * bh; i += 4)
-                            boxBuf[i + 3] = (byte)(boxBuf[i + 3] * mask[i / 4] / 255);
+                        {
+                            var a = (byte)(boxBuf[i + 3] * mask[i / 4] / 255);
+                            boxBuf[i + 3] = a;
+                            boxBuf[i] = (byte)(boxBuf[i] * a / 255);
+                            boxBuf[i + 1] = (byte)(boxBuf[i + 1] * a / 255);
+                            boxBuf[i + 2] = (byte)(boxBuf[i + 2] * a / 255);
+                        }
                     }
                     finally
                     {
