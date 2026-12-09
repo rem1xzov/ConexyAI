@@ -564,8 +564,12 @@ export function ConexyIsland(props: ConexyIslandProps) {
       const dy = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY;
       if (!dy)
         return;
+      const max = maxScroll();
+      // Нечего скроллить — не перехватываем колесо (иначе страница/предок теряет событие).
+      if (max <= 0)
+        return;
       e.preventDefault();
-      target = Math.max(0, Math.min(maxScroll(), target + dy));
+      target = Math.max(0, Math.min(max, target + dy));
       if (!raf) {
         last = 0;
         raf = requestAnimationFrame(tick);
@@ -580,6 +584,13 @@ export function ConexyIsland(props: ConexyIslandProps) {
     el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('scroll', onScroll, { passive: true });
   }, []);
+  // События вешаем и эффектом: контейнеры (тело панели / лента чата) монтируются при раскрытии и
+  // смене вкладки, а ref-колбэк не всегда получает их повторно. WeakSet в attachSmoothWheel
+  // защищает от двойной подписки.
+  useEffect(() => {
+    attachSmoothWheel(document.querySelector('.island-panel__body') as HTMLDivElement | null);
+    attachSmoothWheel(document.querySelector('.island-chat__feed') as HTMLDivElement | null);
+  }, [attachSmoothWheel, expanded, tab]);
 
 
   const running = phase === 'thinking' || phase === 'working' || phase === 'answering';
