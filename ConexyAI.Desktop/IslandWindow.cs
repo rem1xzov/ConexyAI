@@ -83,6 +83,9 @@ internal static class IslandWindow
     private static int _browserPid;
     private static WindowMapping? _mapping;
     private static readonly object MapSync = new();
+    // WINPOS_SYNC: сериализует изменение позиции окна (drag) и UpdateLayeredWindow — иначе зеркало,
+    // перерисовав кадр с «прошлым» winRect, само откатывало окно на место во время перетаскивания.
+    private static readonly object WinPosSync = new();
     private static readonly System.Collections.Concurrent.ConcurrentQueue<string> _input = new();
     private static Geometry? _geom;
     private static readonly object GeomSync = new();
@@ -722,7 +725,8 @@ internal static class IslandWindow
                 GetCursorPos(out var cur);
                 var nx = startRect.L + (cur.X - start.X);
                 var ny = startRect.T + (cur.Y - start.Y);
-                SetWindowPos(hwnd, HwndTopmost, nx, ny, _winW, _winH, SwpNoActivate | SwpNoZOrder);
+                lock (WinPosSync)
+                    SetWindowPos(hwnd, HwndTopmost, nx, ny, _winW, _winH, SwpNoActivate | SwpNoZOrder);
                 Thread.Sleep(6);
             }
         }
@@ -968,11 +972,19 @@ internal static class IslandWindow
                         Marshal.Copy(boxBuf, row * boxStride + firstCol * 4, IntPtr.Add(pixels, target), chunk);
                     }
 
-                    var dstPoint = new Point { X = winRect.L, Y = winRect.T };
                     var size = new Size { cx = _winW, cy = _winH };
                     var srcPoint = new Point { X = 0, Y = 0 };
                     var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = 1 };
-                    if (!UpdateLayeredWindow(hwnd, screenDc, ref dstPoint, ref size, memDc, ref srcPoint, 0, ref blend, UlwAlpha))
+                    // MOVE_ISLAND: позицию читаем заново под тем же локом, что и drag, и там же рисуем —
+                    // иначе UpdateLayeredWindow с «прошлым» winRect откатывал окно на место при перетаскивании.
+                    var painted = false;
+                    lock (WinPosSync)
+                    {
+                        GetWindowRect(hwnd, out var dst);
+                        var dstPoint = new Point { X = dst.L, Y = dst.T };
+                        painted = UpdateLayeredWindow(hwnd, screenDc, ref dstPoint, ref size, memDc, ref srcPoint, 0, ref blend, UlwAlpha);
+                    }
+                    if (!painted)
                     {
                         if (!_paintErrorLogged)
                         {
