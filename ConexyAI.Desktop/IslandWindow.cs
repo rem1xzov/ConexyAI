@@ -509,6 +509,9 @@ internal static class IslandWindow
             return;
         _nativeThread = new Thread(() =>
         {
+            // OLE_DROP: RegisterDragDrop требует инициализированного OLE на этом потоке (STA сам по себе
+            // этого не делает). Без OleInitialize RegisterDragDrop возвращает E_OUTOFMEMORY и drop не работает.
+            var oleInitialized = OleInitialize(IntPtr.Zero) >= 0;
             try
             {
                 var wc = new WndClass
@@ -545,6 +548,11 @@ internal static class IslandWindow
             catch (Exception ex)
             {
                 Log("поток нативного окна упал: " + ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                if (oleInitialized)
+                    OleUninitialize();
             }
         })
         { IsBackground = true, Name = "conexy-island-native" };
@@ -1819,6 +1827,9 @@ internal static class IslandWindow
     private const int SOk = 0;
     private const uint DragQueryFileAll = 0xFFFFFFFF;
 
+    // OLE_DROP: ComVisible + явный GUID — без них CLR не создаёт CCW для управляемого DropTarget, и
+    // RegisterDragDrop не может передать его в OLE (ошибка E_OUTOFMEMORY).
+    [ComVisible(true), Guid("9F8E2D1C-4B3A-4C2E-9D1F-8A7B6C5D4E3F")]
     private sealed class DropTarget : IDropTarget
     {
         private bool _inside;
@@ -2018,6 +2029,8 @@ internal static class IslandWindow
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr handle);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr handle);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BitmapInfoHeader info, uint usage, out IntPtr pixels, IntPtr section, uint offset);
+    [DllImport("ole32.dll")] private static extern int OleInitialize(IntPtr reserved);
+    [DllImport("ole32.dll")] private static extern void OleUninitialize();
     [DllImport("ole32.dll")] private static extern int RegisterDragDrop(IntPtr hwnd, IDropTarget pDropTarget);
     [DllImport("ole32.dll")] private static extern int RevokeDragDrop(IntPtr hwnd);
     [DllImport("ole32.dll")] private static extern void ReleaseStgMedium(ref STGMEDIUM medium);
