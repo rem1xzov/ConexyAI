@@ -231,6 +231,16 @@
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
+/* ISLAND_COLLAPSE_GHOST: при сворачивании контент панели исчезает сразу (~100 мс), чтобы при
+   морфе ширины/высоты пилюли не мелькал «призрак» кнопок. `animation: none` снимает fill-режим
+   входной анимации (он держал opacity:1 поверх обычного правила), а сама пилюля продолжает морф. */
+.island-panel--collapsing {
+  opacity: 0;
+  pointer-events: none;
+  animation: none;
+  transition: opacity 100ms ease-out;
+}
+
 .island-panel__head { display: flex; align-items: center; gap: 4px; padding-bottom: 10px; }
 
 .island-panel__tabs { display: flex; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0; }
@@ -283,13 +293,18 @@
 
 .island-panel__icon-btn:hover { color: var(--island-fg); background: var(--island-tile); }
 
+/* ISLAND_PIN: активное состояние кнопки-булавки — остров закреплён и не сворачивается по уводу мыши. */
+.island-panel__icon-btn--on { color: var(--island-accent); background: var(--island-tile); }
+
 /* ISLAND_SCROLL: нативный скролл (overflow-y:auto), без JS-перехвата wheel и без
    will-change:scroll-position/contain — это и было причиной 1–10 FPS при прокрутке. */
 .island-panel__body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   scrollbar-width: thin;
+  scrollbar-color: var(--island-tile-hover) transparent;
   display: flex;
   flex-direction: column;
   overscroll-behavior: contain;
@@ -353,8 +368,10 @@
   width: 100%;
 }
 
-.island-row--btn { cursor: pointer; }
+.island-row--btn { cursor: pointer; transition: background 120ms ease, transform 100ms ease; }
 .island-row--btn:hover { background: var(--island-tile); }
+/* ISLAND_MEDIA_PUSH: понятный отклик нажатия на строки-кнопки виджетов (Назад/Плей/Вперёд/…). */
+.island-row--btn:active { transform: scale(0.98); background: var(--island-tile-hover); }
 
 .island-row__icon {
   width: 32px;
@@ -404,10 +421,11 @@
   align-items: center;
   gap: 10px;
   text-align: left;
-  transition: background 160ms ease;
+  transition: background 160ms ease, transform 100ms ease;
 }
 
 .island-tile:hover:not(:disabled) { background: var(--island-tile-hover); }
+.island-tile:active:not(:disabled) { transform: scale(0.96); background: var(--island-tile-hover); }
 .island-tile:disabled { opacity: 0.4; cursor: default; }
 .island-tile svg { color: var(--island-muted); flex: 0 0 auto; }
 
@@ -485,10 +503,12 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 8px;
   scrollbar-width: thin;
+  scrollbar-color: var(--island-tile-hover) transparent;
 }
 
 .island-chat__msg {
@@ -697,7 +717,7 @@
 }
 
 /* в”Ђв”Ђ РњР°СЃС‚РµСЂСЃРєР°СЏ: РїСЂРѕРјРїС‚, РїСЂРµРІСЊСЋ, JSON-СЂРµРґР°РєС‚РѕСЂ в”Ђв”Ђ */
-.island-studio { display: flex; flex-direction: column; gap: 8px; }
+.island-studio { display: flex; flex-direction: column; gap: 8px; overflow-x: hidden; }
 
 .island-studio__prompt { height: 40px; gap: 8px; flex: 0 0 auto; }
 .island-studio__prompt .island-pill-btn { flex: 0 0 auto; }
@@ -722,8 +742,12 @@
   font-size: 11px;
   line-height: 1.5;
   outline: none;
-  white-space: pre;
-  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--island-tile-hover) transparent;
 }
 
 .island-studio__editor:focus { border-color: var(--island-muted); }

@@ -112,13 +112,15 @@ public static class VisualDesktop
     /// Открывает визуальный десктоп или поднимает уже открытое окно. Возвращает строку для консоли:
     /// что именно произошло (включая запасной вариант «открыл в браузере»).
     /// </summary>
-    public static async Task<string> OpenAsync(ServerClient? server, CancellationToken ct = default)
+    public static async Task<string> OpenAsync(ServerClient? server, string? extraQuery = null, CancellationToken ct = default)
     {
         // Пока окно не открылось, фокус ещё может быть в терминале — фиксируем его handle заранее.
         CaptureConsoleWindow();
         var open = OwnedWindow();
         if (open != IntPtr.Zero)
         {
+            // ISLAND_ARTIFACT: если окно уже открыто, просто фокусируем — ?chat/&artifact прочитает
+            // фронт при следующем открытии (навигацию уже открытой страницы мы не трогаем).
             FocusWindow(open);
             HideConsoleWindow(notify: true);
             return "Визуальный десктоп уже открыт — поднял окно." + ReturnHint;
@@ -126,7 +128,7 @@ public static class VisualDesktop
 
         if (!OperatingSystem.IsWindows())
         {
-            var fallback = BuildUrl(server?.BaseUrl, handoff: null);
+            var fallback = BuildUrl(server?.BaseUrl, handoff: null, extraQuery);
             OpenInDefaultBrowser(fallback);
             return "Визуальный десктоп доступен только на Windows. Открыл веб-версию в браузере: " + fallback;
         }
@@ -136,7 +138,7 @@ public static class VisualDesktop
         {
             // Chromium (Edge/Chrome) — обязательное условие режима приложения. Вместо ошибки открываем
             // обычный браузер: веб-версия работает так же, просто без отдельного окна и переключения.
-            var fallback = BuildUrl(server?.BaseUrl, handoff: null);
+            var fallback = BuildUrl(server?.BaseUrl, handoff: null, extraQuery);
             OpenInDefaultBrowser(fallback);
             return "Не нашёл Microsoft Edge или Google Chrome — открыл веб-версию в браузере. " +
                    "Поставьте Edge, чтобы получить отдельное окно и переключение " + HotkeyLabel + ".";
@@ -145,7 +147,7 @@ public static class VisualDesktop
         // VISUAL_DESKTOP: одноразовый код для входа в окне. Если сервер его не выдал, страница
         // откроется как обычно — пользователь сможет войти в ней сам, как на сайте.
         var handoff = server is null ? null : await server.CreateVisualHandoffAsync(ct);
-        var url = BuildUrl(server?.BaseUrl, handoff);
+        var url = BuildUrl(server?.BaseUrl, handoff, extraQuery);
         if (!Launch(browser, url))
             return "Не удалось открыть отдельное окно ConexyAI — открыл веб-версию в браузере: " + url;
 
@@ -542,11 +544,16 @@ public static class VisualDesktop
     }
 
     /// <summary>Ссылка на визуальный десктоп: маршрут /desktop и одноразовый код входа, если он есть.</summary>
-    internal static string BuildUrl(string? serverUrl, string? handoff)
+    internal static string BuildUrl(string? serverUrl, string? handoff, string? extraQuery = null)
     {
         var root = string.IsNullOrWhiteSpace(serverUrl) ? FallbackUrl : serverUrl.TrimEnd('/');
         var url = root + Route;
-        return string.IsNullOrEmpty(handoff) ? url : $"{url}?handoff={Uri.EscapeDataString(handoff)}";
+        if (!string.IsNullOrEmpty(handoff))
+            url += "?handoff=" + Uri.EscapeDataString(handoff);
+        // ISLAND_ARTIFACT: дописываем ?chat=...&artifact=... корректно (первый ? либо & после handoff).
+        if (!string.IsNullOrWhiteSpace(extraQuery))
+            url += (url.Contains('?') ? "&" : "?") + extraQuery;
+        return url;
     }
 
     /// <summary>Путь к Chromium-браузеру (Edge приоритетнее) или null, если его нет.</summary>

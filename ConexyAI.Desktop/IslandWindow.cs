@@ -79,6 +79,13 @@ internal static class IslandWindow
     private static Thread? _nativeThread;
     private static Action? _quit;
     private static Action? _openDesktop;
+    private static Action<string, string>? _openArtifact;
+    // ISLAND_GEN: номер поколения запуска — защищает очистку от гонки «старый finally против нового Start».
+    private static long _generation;
+    // OLE_DROP / CDP: активный CDP-клиент (для сигналов странице) и drop-target нативного окна.
+    private static CdpClient? _cdp;
+    private static DropTarget? _dropTarget;
+    private static long _evalId = 900000;
     private static volatile bool _dragging;
     private static volatile bool _shown;
     private static volatile bool _geomLogged;
@@ -158,7 +165,7 @@ internal static class IslandWindow
         });
     }
 
-    public static void Start(ServerClient? server, CancellationToken ct, Action? quit = null, Action? openDesktop = null)
+    public static void Start(ServerClient? server, CancellationToken ct, Action? quit = null, Action? openDesktop = null, Action<string, string>? openArtifact = null)
     {
         if (!OperatingSystem.IsWindows())
             return;
@@ -171,17 +178,19 @@ internal static class IslandWindow
         {
             if (_task is { IsCompleted: false })
                 return;
+            var myGen = Interlocked.Increment(ref _generation);
+            Mutex? mutex = null;
             try
             {
                 EnsureDpiAware();
-                _mutex = new Mutex(initiallyOwned: false, MutexName);
+                mutex = new Mutex(initiallyOwned: false, MutexName);
                 var owned = false;
-                try { owned = _mutex.WaitOne(0); }
+                try { owned = mutex.WaitOne(0); }
                 catch (AbandonedMutexException) { owned = true; }
                 if (!owned)
                 {
-                    _mutex.Dispose();
-                    _mutex = null;
+                    mutex.Dispose();
+                    mutex = null;
                     Log("островок уже обслуживает другой процесс клиента");
                     return;
                 }
@@ -189,13 +198,20 @@ internal static class IslandWindow
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or NotSupportedException)
             {
                 Log("мьютекс недоступен: " + ex.GetType().Name);
+                mutex?.Dispose();
+                mutex = null;
             }
+            _mutex = mutex;
             _quit = quit;
             // ISLAND_DESKTOP: «Открыть десктоп» в меню команд островка — показать главное окно.
             _openDesktop = openDesktop;
+            // ISLAND_ARTIFACT: «Открыть» у артефакта — визуальный десктоп на нужном чате/артефакте.
+            _openArtifact = openArtifact;
             _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var token = _cts.Token;
-            _task = Task.Run(() => RunAsync(server, token), CancellationToken.None);
+            // ISLAND_GEN: пробрасываем номер поколения и мьютекс в RunAsync, чтобы его finally чистил
+            // ресурсы только своего запуска.
+            _task = Task.Run(() => RunAsync(server, token, myGen, mutex), CancellationToken.None);
             Log("островок: цикл запущен (браузер за экраном + нативное layered-окно)");
         }
     }
@@ -204,25 +220,39 @@ internal static class IslandWindow
     {
         CancellationTokenSource? cts;
         Task? task;
+        Mutex? mutex;
         lock (Sync)
         {
             cts = _cts;
             task = _task;
+            mutex = _mutex;
             _cts = null;
             _task = null;
         }
+        // ISLAND_GEN: помечаем поколение устаревшим ДО очистки — in-flight RunAsync в finally увидит
+        // несовпадение и не тронет ресурсы, которые мы чистим здесь (иначе после Stop()+Start() старый
+        // finally убил бы новый островок).
+        Interlocked.Increment(ref _generation);
         try { cts?.Cancel(); } catch (ObjectDisposedException) { }
         _openDesktop = null;
+        _openArtifact = null;
+        // ISLAND_WAIT: ждём завершения старого RunAsync с ограниченным таймаутом, чтобы его finally
+        // гарантированно отработал (и, благодаря поколению, пропустил очистку) ДО возможного нового Start.
+        if (task is { IsCompleted: false })
+        {
+            try { task.Wait(TimeSpan.FromSeconds(5)); }
+            catch (AggregateException) { }
+        }
         KillBrowser();
         DestroyNative();
         ClearState();
         try { cts?.Dispose(); } catch (ObjectDisposedException) { }
-        ReleaseMutex();
+        ReleaseMutex(mutex);
         if (task is { IsCompleted: false })
             Log("островок остановлен");
     }
 
-    private static async Task RunAsync(ServerClient? server, CancellationToken ct)
+    private static async Task RunAsync(ServerClient? server, CancellationToken ct, long myGen, Mutex? myMutex)
     {
         var retryDelay = TimeSpan.FromSeconds(3);
         try
@@ -230,7 +260,7 @@ internal static class IslandWindow
             while (!ct.IsCancellationRequested)
             {
                 var connected = false;
-                try { connected = await RunOnceAsync(server, ct); }
+                try { connected = await RunOnceAsync(server, ct, myGen); }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (Exception ex) { Log("островок: " + ex.GetType().Name + ": " + ex.Message); }
                 if (ct.IsCancellationRequested)
@@ -244,14 +274,19 @@ internal static class IslandWindow
         }
         finally
         {
-            KillBrowser();
-            DestroyNative();
-            ClearState();
-            ReleaseMutex();
+            // ISLAND_GEN: чистим только если мы — актуальное поколение. Иначе это «старый» RunAsync,
+            // завершившийся уже после нового Start(), и его очистка убила бы новый островок.
+            if (Volatile.Read(ref _generation) == myGen)
+            {
+                KillBrowser();
+                DestroyNative();
+                ClearState();
+                ReleaseMutex(myMutex);
+            }
         }
     }
 
-    private static async Task<bool> RunOnceAsync(ServerClient? server, CancellationToken ct)
+    private static async Task<bool> RunOnceAsync(ServerClient? server, CancellationToken ct, long myGen)
     {
         KillStaleBrowserFromPidFile();
         if (await TryAdoptAsync(ct))
@@ -263,7 +298,7 @@ internal static class IslandWindow
             Log("Edge/Chrome не найден — островок не открыть");
             return false;
         }
-        DropStaleDevToolsPort();
+        await DropStaleDevToolsPortAsync(ct);
         var profile = ProfileDir;
         Directory.CreateDirectory(profile);
         var handoff = server is null ? null : await server.CreateVisualHandoffAsync(ct);
@@ -353,9 +388,14 @@ internal static class IslandWindow
         }
         finally
         {
-            KillBrowser();
-            DestroyNative();
-            ClearState();
+            // ISLAND_GEN: та же защита поколения, что и в RunAsync.finally — при Stop()+Start() не
+            // трогаем ресурсы нового запуска.
+            if (Volatile.Read(ref _generation) == myGen)
+            {
+                KillBrowser();
+                DestroyNative();
+                ClearState();
+            }
         }
     }
 
@@ -365,15 +405,15 @@ internal static class IslandWindow
         if (!File.Exists(portFile))
             return false;
         var port = await ReadDevToolsPortAsync(portFile, ct);
-        if (port <= 0 || !IsPortAlive(port))
+        if (port <= 0 || !await IsPortAliveAsync(port, ct))
         {
-            DropStaleDevToolsPort();
+            await DropStaleDevToolsPortAsync(ct);
             return false;
         }
         var wsUrl = await FindPageAsync(port, process: null, ct, attempts: 5);
         if (wsUrl is null)
         {
-            DropStaleDevToolsPort();
+            await DropStaleDevToolsPortAsync(ct);
             return false;
         }
         Log("подключаюсь к уже работающему браузеру островка");
@@ -390,6 +430,8 @@ internal static class IslandWindow
             Log("не удалось подключиться к странице островка");
             return false;
         }
+        // OLE_DROP: сохраняем активный CDP-клиент для сигналов странице из COM-коллбэков drag-and-drop.
+        _cdp = cdp;
         await cdp.SendAsync("{\"id\":1,\"method\":\"Runtime.enable\"}", runToken);
         await cdp.SendAsync("{\"id\":2,\"method\":\"Page.enable\"}", runToken);
         // Прозрачная подложка кадра: иначе скриншот приходит с непрозрачным фоном, и layered-окно
@@ -414,6 +456,7 @@ internal static class IslandWindow
         catch (OperationCanceledException) when (runToken.IsCancellationRequested) { }
         finally
         {
+            _cdp = null;
             watchCts.Cancel();
             try { await mirror; } catch (OperationCanceledException) { }
             try { await input; } catch (OperationCanceledException) { }
@@ -486,6 +529,12 @@ internal static class IslandWindow
                     return;
                 }
                 Log("нативное окно островка создано hwnd=" + _native);
+                // OLE_DROP: принимаем перетаскивание файлов из Проводника. STA-поток окна корректен для
+                // COM; отзываем drop-target в WM_DESTROY.
+                _dropTarget = new DropTarget();
+                var hr = RegisterDragDrop(_native, _dropTarget);
+                if (hr != 0)
+                    Log("RegisterDragDrop не удался, hr=0x" + hr.ToString("X8", CultureInfo.InvariantCulture));
                 // Сообщение-цикл: живёт, пока окно не уничтожат.
                 while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
                 {
@@ -573,6 +622,12 @@ internal static class IslandWindow
                 // затираем (возврат 1 = «фон стёрт»), чтобы никакая белая кисть не светилась в углах.
                 return new IntPtr(1);
             case WmDestroy:
+                // OLE_DROP: отзываем drop-target до выхода из STA-потока (иначе COM-объект протечёт).
+                if (_dropTarget is not null && hwnd != IntPtr.Zero)
+                {
+                    RevokeDragDrop(hwnd);
+                    _dropTarget = null;
+                }
                 PostQuitMessage(0);
                 return IntPtr.Zero;
         }
@@ -803,8 +858,10 @@ internal static class IslandWindow
         var dibW = 0;
         var dibH = 0;
         IntPtr pixels = IntPtr.Zero;
-        byte[]? zero = null;
         byte[]? boxBuf = null;
+        // JPEG_REUSE: переиспользуем буферы декода, чтобы не аллоцировать на каждый кадр.
+        byte[]? jpegBuf = null;
+        var jpegStream = new MemoryStream();
         var fpsWatch = System.Diagnostics.Stopwatch.StartNew();
         var framesInWindow = 0;
         try
@@ -878,20 +935,27 @@ internal static class IslandWindow
                     _mapping = new WindowMapping(winRect.L + dstX - (int)Math.Round(g.X * g.Dpr), winRect.T + dstY - (int)Math.Round(g.Y * g.Dpr), g.Dpr);
 
                 var json = string.Create(CultureInfo.InvariantCulture,
-                    $"{{\"id\":{id++},\"method\":\"Page.captureScreenshot\",\"params\":{{\"format\":\"jpeg\",\"quality\":85,\"fromSurface\":true,\"optimizeForSpeed\":true,\"clip\":{{\"x\":{g.X:0.##},\"y\":{g.Y:0.##},\"width\":{g.W:0.##},\"height\":{g.H:0.##},\"scale\":{g.Dpr:0.##}}}}}}}");
+                    $"{{\"id\":{id++},\"method\":\"Page.captureScreenshot\",\"params\":{{\"format\":\"jpeg\",\"quality\":70,\"fromSurface\":true,\"optimizeForSpeed\":true,\"clip\":{{\"x\":{g.X:0.##},\"y\":{g.Y:0.##},\"width\":{g.W:0.##},\"height\":{g.H:0.##},\"scale\":{g.Dpr:0.##}}}}}}}");
                 string? response;
                 try { response = await cdp.CallAsync(json, id - 1, ct); }
                 catch (OperationCanceledException) { throw; }
                 if (response is null)
                     return;
-                byte[] jpeg;
+                int jpegLen;
                 try
                 {
                     using var doc = JsonDocument.Parse(response);
                     var data = doc.RootElement.GetProperty("result").GetProperty("data").GetString();
                     if (data is null)
                         continue;
-                    jpeg = Convert.FromBase64String(data);
+                    // JPEG_REUSE: декодируем base64 в переиспользуемый буфер (без new byte[] на кадр).
+                    if (jpegBuf is null || jpegBuf.Length < data.Length)
+                        jpegBuf = new byte[data.Length];
+                    if (!Convert.TryFromBase64Chars(data.AsSpan(), jpegBuf, out jpegLen))
+                    {
+                        await Task.Delay(15, ct);
+                        continue;
+                    }
                 }
                 catch (Exception ex) when (ex is JsonException or KeyNotFoundException or FormatException)
                 {
@@ -899,8 +963,13 @@ internal static class IslandWindow
                     continue;
                 }
 
+                // JPEG_REUSE: перезаписываем один MemoryStream и декодируем Bitmap из него (без new на кадр).
+                jpegStream.SetLength(0);
+                jpegStream.Position = 0;
+                jpegStream.Write(jpegBuf, 0, jpegLen);
+                jpegStream.Position = 0;
                 System.Drawing.Bitmap crop;
-                try { crop = new System.Drawing.Bitmap(new MemoryStream(jpeg)); }
+                try { crop = new System.Drawing.Bitmap(jpegStream); }
                 catch (Exception ex) when (ex is ArgumentException or OutOfMemoryException) { continue; }
                 using (crop)
                 {
@@ -930,13 +999,19 @@ internal static class IslandWindow
                         SelectObject(memDc, dib);
                         dibW = _winW;
                         dibH = _winH;
-                        zero = null;
+                        // DIB_FRESH: свежий DIB не инициализирован — зануляем один раз (быстрый memset).
+                        unsafe { new Span<byte>(pixels.ToPointer(), _winW * 4 * _winH).Clear(); }
                     }
                     var winStride = _winW * 4;
                     var total = winStride * _winH;
-                    if (zero is null || zero.Length != total)
-                        zero = new byte[total];
-                    Marshal.Copy(zero, 0, pixels, total);
+                    // DIB_CLEAR: быстрый memset вместо Marshal.Copy(zero). Пропускаем, когда кадр целиком
+                    // закрывает окно (все пиксели перезапишутся) — в раскрытом виде это экономит полный
+                    // проход по ~734x481.
+                    var coversWindow = dstX <= 0 && dstY <= 0 && dstX + bw >= _winW && dstY + bh >= _winH;
+                    if (!coversWindow)
+                    {
+                        unsafe { new Span<byte>(pixels.ToPointer(), total).Clear(); }
+                    }
 
                     // MASK_CACHE: маска строится один раз на геометрию, а не на каждый кадр.
                     byte[] mask;
@@ -965,15 +1040,37 @@ internal static class IslandWindow
                         // ISLAND_ALPHA: UpdateLayeredWindow с AC_SRC_ALPHA ожидает ПРЕУМНОЖЕННЫЙ
                         // альфа-канал. JPEG не хранит альфу: в углах страница прозрачна, и браузер
                         // кодирует её белым, поэтому просто обнулить альфу недостаточно — белый RGB
-                        // остаётся и даёт белые уголки. Умножаем RGB на итоговую альфу маски: там, где
-                        // маска 0 (вне скругления), RGB тоже 0 и уголки не рисуются.
-                        for (var i = 0; i < boxStride * bh; i += 4)
+                        // остаётся и даёт белые уголки. Умножаем RGB на итоговую альфу маски.
+                        // FAST_PREMUL: маска 255 почти всюду (JPEG даёт alpha=255), 0 — снаружи,
+                        // 1–254 — только антиалиасинг кромки (~1–2% пикселей). Поэтому для 255 ничего
+                        // не делаем, для 0 обнуляем 4 байта, а умножаем только кромку — минус ~98% умножений.
+                        unsafe
                         {
-                            var a = (byte)(boxBuf[i + 3] * mask[i / 4] / 255);
-                            boxBuf[i + 3] = a;
-                            boxBuf[i] = (byte)(boxBuf[i] * a / 255);
-                            boxBuf[i + 1] = (byte)(boxBuf[i + 1] * a / 255);
-                            boxBuf[i + 2] = (byte)(boxBuf[i + 2] * a / 255);
+                            fixed (byte* buf = boxBuf)
+                            {
+                                var p = buf;
+                                for (var px = 0; px < bw * bh; px++)
+                                {
+                                    var m = mask[px];
+                                    if (m == 255)
+                                    {
+                                        p += 4;
+                                        continue;
+                                    }
+                                    if (m == 0)
+                                    {
+                                        p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 0;
+                                        p += 4;
+                                        continue;
+                                    }
+                                    var a = (byte)(p[3] * m / 255);
+                                    p[3] = a;
+                                    p[0] = (byte)(p[0] * a / 255);
+                                    p[1] = (byte)(p[1] * a / 255);
+                                    p[2] = (byte)(p[2] * a / 255);
+                                    p += 4;
+                                }
+                            }
                         }
                     }
                     finally
@@ -1187,15 +1284,28 @@ internal static class IslandWindow
                     }
                 case "off":
                     Log("островок выключен из настроек");
-                    ClientConfig.SaveIslandEnabled(false);
+                    // PUMP_NONBLOCK: запись настроек — синхронный IO на диске; не делаем его на pump-потоке.
+                    _ = Task.Run(() => ClientConfig.SaveIslandEnabled(false));
                     runCts.Cancel();
                     break;
                 case "quit":
                     Log("«Закрыть Conexy» из настроек островка");
-                    ClientConfig.SaveIslandEnabled(false);
+                    _ = Task.Run(() => ClientConfig.SaveIslandEnabled(false));
                     try { _quit?.Invoke(); } catch (ObjectDisposedException) { }
                     runCts.Cancel();
                     break;
+                case "openArtifact":
+                    // ISLAND_ARTIFACT: «Открыть» у артефакта — поднять визуальный десктоп на чате/артефакте.
+                    {
+                        var chatId = payload.TryGetProperty("chatId", out var chatEl) ? chatEl.GetString() : null;
+                        var artifactId = payload.TryGetProperty("artifactId", out var artEl) ? artEl.GetString() : null;
+                        if (!string.IsNullOrWhiteSpace(chatId) && !string.IsNullOrWhiteSpace(artifactId))
+                        {
+                            try { _openArtifact?.Invoke(chatId, artifactId); }
+                            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { Log("открыть артефакт: " + ex.GetType().Name); }
+                        }
+                        break;
+                    }
             }
         }
         catch (JsonException) { }
@@ -1324,7 +1434,7 @@ internal static class IslandWindow
         catch (Exception ex) when (ex is IOException or FormatException) { return 0; }
     }
 
-    private static void DropStaleDevToolsPort()
+    private static async Task DropStaleDevToolsPortAsync(CancellationToken ct)
     {
         var portFile = Path.Combine(ProfileDir, "DevToolsActivePort");
         if (!File.Exists(portFile))
@@ -1332,22 +1442,27 @@ internal static class IslandWindow
         try
         {
             var lines = File.ReadAllLines(portFile);
-            if (lines.Length > 0 && int.TryParse(lines[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var port) && port > 0 && IsPortAlive(port))
+            if (lines.Length > 0 && int.TryParse(lines[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var port) && port > 0 && await IsPortAliveAsync(port, ct))
                 return;
         }
         catch (Exception ex) when (ex is IOException or FormatException) { }
         try { File.Delete(portFile); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    private static bool IsPortAlive(int port)
+    private static async Task<bool> IsPortAliveAsync(int port, CancellationToken ct)
     {
         try
         {
             using var client = new System.Net.Sockets.TcpClient();
-            var task = client.ConnectAsync("127.0.0.1", port);
-            return task.Wait(TimeSpan.FromMilliseconds(400)) && client.Connected;
+            // ISLAND_ALIVE: полностью асинхронная проверка порта (без task.Wait на потоке) — раньше
+            // синхронное ожидание на TcpClient блокировало запуск островка.
+            await client.ConnectAsync("127.0.0.1", port).WaitAsync(TimeSpan.FromMilliseconds(400), ct);
+            return client.Connected;
         }
-        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or AggregateException or ObjectDisposedException) { return false; }
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or TimeoutException or OperationCanceledException or ObjectDisposedException)
+        {
+            return false;
+        }
     }
 
     private static HttpClient CreateLocalHttpClient() =>
@@ -1455,18 +1570,19 @@ internal static class IslandWindow
         }
     }
 
-    private static void ReleaseMutex()
+    /// <summary>MUTEX_OWNED: освобождаем только переданный мьютекс (тот, что создал сам Start), а не
+    /// текущее статическое поле — так старый RunAsync не освободит мьютекс нового запуска.</summary>
+    private static void ReleaseMutex(Mutex? mutex)
     {
-        Mutex? mutex;
-        lock (Sync)
-        {
-            mutex = _mutex;
-            _mutex = null;
-        }
         if (mutex is null)
             return;
         try { mutex.ReleaseMutex(); } catch (ApplicationException) { }
         mutex.Dispose();
+        lock (Sync)
+        {
+            if (ReferenceEquals(_mutex, mutex))
+                _mutex = null;
+        }
     }
 
     private static void EnsureDpiAware()
@@ -1630,6 +1746,183 @@ internal static class IslandWindow
         }
     }
 
+    // ── OLE drag-and-drop файлов из Проводника на «полку» ──
+
+    /// <summary>
+    /// OLE_DROP_SIGNAL: асинхронно шлёт выражение на страницу островка через активный CDP-клиент.
+    /// Не блокирует ни COM-коллбэк (STA-поток окна), ни pump-поток: отправка идёт в фоне.
+    /// </summary>
+    private static void PostToPage(string expr)
+    {
+        var cdp = _cdp;
+        if (cdp is null)
+            return;
+        var id = Interlocked.Increment(ref _evalId);
+        var json = string.Create(CultureInfo.InvariantCulture,
+            $"{{\"id\":{id},\"method\":\"Runtime.evaluate\",\"params\":{{\"expression\":{JsonSerializer.Serialize(expr)},\"returnByValue\":false}}}}");
+        _ = Task.Run(async () =>
+        {
+            try { await cdp.SendAsync(json, CancellationToken.None); }
+            catch (Exception ex) when (ex is WebSocketException or InvalidOperationException or ObjectDisposedException) { }
+        });
+    }
+
+    private static void SignalToPage(string type) =>
+        PostToPage($"window.__conexyIsland && window.__conexyIsland('{type}')");
+
+    private static void SignalToPage(string type, string jsonArg) =>
+        PostToPage($"window.__conexyIsland && window.__conexyIsland('{type}', {jsonArg})");
+
+    // COM-интерфейсы/структуры для IDropTarget (OLE drop). Поток окна — STA, это корректно для COM.
+    [ComImport, Guid("00000122-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDropTarget
+    {
+        [PreserveSig] int DragEnter(IDataObject pDataObj, uint grfKeyState, POINTL pt, ref uint pdwEffect);
+        [PreserveSig] int DragOver(uint grfKeyState, POINTL pt, ref uint pdwEffect);
+        [PreserveSig] int DragLeave();
+        [PreserveSig] int Drop(IDataObject pDataObj, uint grfKeyState, POINTL pt, ref uint pdwEffect);
+    }
+
+    // IDataObject: нужен только GetData (первый vtable-слот), чтобы вытащить HDROP из CF_HDROP.
+    [ComImport, Guid("0000010E-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IDataObject
+    {
+        [PreserveSig] int GetData(ref FORMATETC format, out STGMEDIUM medium);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FORMATETC
+    {
+        public ushort cfFormat;
+        public IntPtr ptd;
+        public uint dwAspect;
+        public int lindex;
+        public uint tymed;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct STGMEDIUM
+    {
+        public uint tymed;
+        public IntPtr unionmember;   // HGLOBAL (HDROP) при TYMED_HGLOBAL
+        public IntPtr pUnkForRelease;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINTL { public int x; public int y; }
+
+    private const ushort CfHdrop = 15;
+    private const uint TymedHglobal = 1;
+    private const uint DvAspectContent = 1;
+    private const uint DropEffectNone = 0;
+    private const uint DropEffectCopy = 1;
+    private const int SOk = 0;
+    private const uint DragQueryFileAll = 0xFFFFFFFF;
+
+    private sealed class DropTarget : IDropTarget
+    {
+        private bool _inside;
+
+        public int DragEnter(IDataObject pDataObj, uint grfKeyState, POINTL pt, ref uint pdwEffect)
+        {
+            if (Inside(pt))
+            {
+                pdwEffect = DropEffectCopy;
+                SetInside(true);
+            }
+            else
+            {
+                pdwEffect = DropEffectNone;
+                SetInside(false);
+            }
+            return SOk;
+        }
+
+        public int DragOver(uint grfKeyState, POINTL pt, ref uint pdwEffect)
+        {
+            // OLE_DROP_HIT: реагируем только над силуэтом островка (клик-сквозь вне силуэта отдаёт
+            // окну HTTRANSPARENT, но вторичная проверка по _hitX/_hitW держит и скруглённые углы).
+            if (Inside(pt))
+            {
+                pdwEffect = DropEffectCopy;
+                SetInside(true);
+            }
+            else
+            {
+                pdwEffect = DropEffectNone;
+                SetInside(false);
+            }
+            return SOk;
+        }
+
+        public int DragLeave()
+        {
+            SetInside(false);   // шлёт dragleave на фронте «внутри→вне»
+            return SOk;
+        }
+
+        public int Drop(IDataObject pDataObj, uint grfKeyState, POINTL pt, ref uint pdwEffect)
+        {
+            if (!Inside(pt))
+            {
+                pdwEffect = DropEffectNone;
+                SetInside(false);
+                return SOk;
+            }
+            pdwEffect = DropEffectCopy;
+            SetInside(false);
+            var paths = ReadFiles(pDataObj);
+            SignalToPage("drop", JsonSerializer.Serialize(paths));
+            return SOk;
+        }
+
+        // SIGNAL_ONCE: dragenter шлём только на фронте «вне→внутри», иначе DragOver спамил бы CDP.
+        private void SetInside(bool value)
+        {
+            if (value && !_inside)
+                SignalToPage("dragenter");
+            if (!value && _inside)
+                SignalToPage("dragleave");
+            _inside = value;
+        }
+
+        private static bool Inside(POINTL pt)
+        {
+            var hwnd = _native;
+            if (hwnd == IntPtr.Zero || _winReady == 0 || _hitW <= 0 || _hitH <= 0)
+                return false;
+            var p = new Point { X = pt.x, Y = pt.y };
+            if (!ScreenToClient(hwnd, ref p))
+                return false;
+            return p.X >= _hitX && p.Y >= _hitY && p.X < _hitX + _hitW && p.Y < _hitY + _hitH;
+        }
+
+        private static List<string> ReadFiles(IDataObject data)
+        {
+            var result = new List<string>();
+            var fmt = new FORMATETC { cfFormat = CfHdrop, ptd = IntPtr.Zero, dwAspect = DvAspectContent, lindex = -1, tymed = TymedHglobal };
+            var medium = default(STGMEDIUM);
+            try
+            {
+                if (data.GetData(ref fmt, out medium) != SOk || medium.tymed != TymedHglobal || medium.unionmember == IntPtr.Zero)
+                    return result;
+                var count = DragQueryFile(medium.unionmember, DragQueryFileAll, null, 0);
+                for (uint i = 0; i < count; i++)
+                {
+                    var sb = new System.Text.StringBuilder(32768);
+                    if (DragQueryFile(medium.unionmember, i, sb, (uint)sb.Capacity) > 0)
+                        result.Add(sb.ToString());
+                }
+            }
+            finally
+            {
+                if (medium.unionmember != IntPtr.Zero)
+                    ReleaseStgMedium(ref medium);
+            }
+            return result;
+        }
+    }
+
     // ── Win32 ──
 
     private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
@@ -1725,4 +2018,9 @@ internal static class IslandWindow
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr handle);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr handle);
     [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BitmapInfoHeader info, uint usage, out IntPtr pixels, IntPtr section, uint offset);
+    [DllImport("ole32.dll")] private static extern int RegisterDragDrop(IntPtr hwnd, IDropTarget pDropTarget);
+    [DllImport("ole32.dll")] private static extern int RevokeDragDrop(IntPtr hwnd);
+    [DllImport("ole32.dll")] private static extern void ReleaseStgMedium(ref STGMEDIUM medium);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern uint DragQueryFile(IntPtr hDrop, uint iFile, System.Text.StringBuilder? lpszFile, uint cch);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(IntPtr hwnd, ref Point lpPoint);
 }

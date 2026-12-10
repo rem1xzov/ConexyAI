@@ -17,6 +17,8 @@ interface AssistantContentProps {
   createdAt: number;
   content: string;
   streaming: boolean;
+  /** ISLAND_ARTIFACT_OPEN: подменяет «Открыть» у карточки (в островке нет боковой панели). */
+  onOpenArtifact?: (identifier: string, entryKey: string) => void;
 }
 
 /** Artifacts already auto-opened in this tab, so a finished one never pops the panel again. */
@@ -58,6 +60,7 @@ export const AssistantContent = memo(function AssistantContent({
   createdAt,
   content,
   streaming,
+  onOpenArtifact,
 }: AssistantContentProps) {
   // STREAM_THROTTLE: see settledPrefix / STREAM_PARSE_INTERVAL_MS. The settled prefix is what the
   // parser sees; everything after it is appended as plain text at the bottom, so the answer still
@@ -147,6 +150,7 @@ export const AssistantContent = memo(function AssistantContent({
               artifact={segment.artifact}
               entryKey={`${messageId}:${segment.index}`}
               interrupted={!streaming && !segment.artifact.complete}
+              onOpen={onOpenArtifact}
             />
           ),
         )}
@@ -168,6 +172,7 @@ export const AssistantContent = memo(function AssistantContent({
             key={`artifact-${segment.index}`}
             artifact={segment.artifact}
             entryKey={`${messageId}:${segment.index}`}
+            onOpen={onOpenArtifact}
           />
         ),
       )}

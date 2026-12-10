@@ -127,6 +127,8 @@ public static class Daemon
             try { cts.Cancel(); }
             catch (ObjectDisposedException) { }
         };
+        // ISLAND_ARTIFACT: «Открыть» у артефакта — визуальный десктоп на нужном чате/артефакте.
+        Action<string, string> openArtifact = (chatId, artifactId) => OpenArtifact(server, chatId, artifactId);
         // TRAY_ICON: значок в трее (как у круглого пузырька): открыть Conexy, включить/выключить
         // островок, «Закрыть Conexy» — останавливает демон вместе с островком.
         TrayIcon.Start(
@@ -137,7 +139,7 @@ public static class Daemon
             log: Log);
         // ISLAND_WINDOW: островок-компаньон — отдельное окно демона поверх всех приложений по центру
         // сверху (как раньше круглый пузырёк). Живёт, пока работает демон; /island off выключает.
-        IslandWindow.Start(server, cts.Token, quit: quitApp, openDesktop: () => _ = VisualDesktop.OpenAsync(server));
+        IslandWindow.Start(server, cts.Token, quit: quitApp, openDesktop: () => _ = VisualDesktop.OpenAsync(server), openArtifact: openArtifact);
         // ISLAND_HANDOFF: окно клиента могли закрыть прямо во время старта — островок ещё числится за
         // умирающим процессом. Дожимаем владение в фоне, чтобы островок не исчез с экрана.
         _ = Task.Run(async () =>
@@ -149,7 +151,7 @@ public static class Daemon
                 try { await Task.Delay(TimeSpan.FromSeconds(2), cts.Token); }
                 catch (OperationCanceledException) { return; }
                 if (!cts.IsCancellationRequested && !IslandWindow.IsRunning && ClientConfig.LoadIslandEnabled())
-                    IslandWindow.Start(server, cts.Token, quit: quitApp, openDesktop: () => _ = VisualDesktop.OpenAsync(server));
+                    IslandWindow.Start(server, cts.Token, quit: quitApp, openDesktop: () => _ = VisualDesktop.OpenAsync(server), openArtifact: openArtifact);
             }
         });
         var device = new DeviceTools(daemon: true, console: null, Log, server.GetGitHubTokenAsync);
@@ -242,7 +244,8 @@ public static class Daemon
             {
                 try { cts.Cancel(); }
                 catch (ObjectDisposedException) { }
-            }, openDesktop: () => _ = VisualDesktop.OpenAsync(server));
+            }, openDesktop: () => _ = VisualDesktop.OpenAsync(server),
+            openArtifact: (chatId, artifactId) => OpenArtifact(server, chatId, artifactId));
         }
         else
         {
@@ -251,6 +254,12 @@ public static class Daemon
 
         TrayIcon.Refresh();
     }
+
+    /// <summary>ISLAND_ARTIFACT: открывает визуальный десктоп на конкретном чате/артефакте
+    /// (параметры читает фронт по ?chat=...&artifact=...).</summary>
+    private static void OpenArtifact(ServerClient server, string chatId, string artifactId) =>
+        _ = VisualDesktop.OpenAsync(server, extraQuery:
+            "chat=" + Uri.EscapeDataString(chatId) + "&artifact=" + Uri.EscapeDataString(artifactId));
 
     private static void WriteVersionMarker()
     {

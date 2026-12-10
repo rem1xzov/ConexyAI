@@ -88,6 +88,7 @@ import { LimitLockHero, LimitNotice } from './components/LimitLock';
 import { isInfiniteLimit, isLimitPoolExhausted, limitPoolForModel, type LimitPoolKey } from './utils/limitPools';
 import { assistantPhase } from './utils/assistantPhase';
 import { ConexyIsland, type IslandPhase, type WidgetSpec } from './components/island/ConexyIsland';
+import { openArtifact } from './components/artifacts/store';
 // ADMIN_PANEL: добавлено 2026-09-19
 import { AdminPanel } from './components/AdminPanel';
 // ADMIN_ERROR_BOUNDARY: добавлено 2026-09-23
@@ -999,6 +1000,11 @@ export default function App() {
   const openedLinkRef = useRef<string | null>(null);
   // CHAT_SHARE_LINK: id чата, который уже запрашивали у сервера по ссылке (один запрос на ссылку).
   const linkFetchRef = useRef<string | null>(null);
+  // ISLAND_ARTIFACT_DEEPLINK: /desktop?chat=<id>&artifact=<identifier> — ссылка из кнопки «Открыть»
+  // у артефакта в островке. Целевой чат и id артефакта держим в refs, пока не откроем сессию.
+  const deepLinkChatRef = useRef<string | null>(null);
+  const deepLinkArtifactRef = useRef<string | null>(null);
+  const deepLinkFetchRef = useRef<string | null>(null);
   // TURN_SCOPE (H7): для какого пользователя уже подхвачены ходы, оставшиеся после перезагрузки.
   const adoptedForRef = useRef<string | null>(null);
 
@@ -3549,7 +3555,7 @@ export default function App() {
 
   // ISLAND_SHELF: файлы, брошенные на островок из Проводника. Живут на «Полке», пока человек не
   // отправит их в чат островка (тогда уходят обычными вложениями хода).
-  const [islandShelf, setIslandShelf] = useState<{ id: string; name: string; size: number; at: number; file: File }[]>([]);
+  const [islandShelf, setIslandShelf] = useState<{ id: string; name: string; size: number; at: number; file: File | null; path?: string }[]>([]);
 
   /** File → TaskAttachment (data URL → чистый base64): формат, который принимает startCompletion. */
   function islandFileToAttachment(file: File): Promise<TaskAttachment> {
@@ -3569,14 +3575,15 @@ export default function App() {
     });
   }
 
-  async function islandSendFiles(files: File[]) {
-    if (!token || files.length === 0) return;
+  async function islandSendFiles(files: File[], paths: string[] = []) {
+    if (!token || (files.length === 0 && paths.length === 0)) return;
     const existing = islandChatId ? sessionsRef.current.find((s) => s.id === islandChatId) : null;
     if (existing && (registry.bySession(existing.id) || isSessionStreaming(existing))) {
       showToast(t('sync.turnInFlight'));
       return;
     }
-    const title = files.length === 1 ? files[0].name : `Файлы (${files.length})`;
+    const pathName = paths[0] ? paths[0].split(/[\\/]/).pop() || paths[0] : '';
+    const title = files.length === 1 ? files[0].name : paths.length === 1 ? pathName : `Файлы (${files.length + paths.length})`;
     const targetId = existing?.id ?? uid();
     if (!existing) {
       const session: ChatSession = {
@@ -3591,16 +3598,25 @@ export default function App() {
       setSessions((prev) => [session, ...prev]);
       setIslandChatId(targetId);
     }
-    let attachments: TaskAttachment[];
-    try {
-      attachments = await Promise.all(files.map(islandFileToAttachment));
-    } catch {
-      showToast(t('sync.turnInFlight'));
-      return;
+    let attachments: TaskAttachment[] = [];
+    if (files.length > 0) {
+      try {
+        attachments = await Promise.all(files.map(islandFileToAttachment));
+      } catch {
+        showToast(t('sync.turnInFlight'));
+        return;
+      }
     }
-    const text = files.length === 1
-      ? `Посмотри файл «${files[0].name}» с полки островка`
-      : `Посмотри файлы с полки островка (${files.length})`;
+    // ISLAND_DROP_CDP: пути из Проводника читает агент на ПК (file_read), вложения — только для
+    // реальных File (HTML5-drop). Пути перечисляем текстом, чтобы агент сразу знал, что открывать.
+    const text = paths.length > 0
+      ? (files.length > 0
+          ? 'Посмотри файлы с полки островка (вложения ниже) и прочитай ещё эти пути на ПК:\n'
+          : 'Прочитай файлы с полки островка (они лежат на ПК):\n')
+        + paths.map((p) => `- ${p}`).join('\n')
+      : files.length === 1
+        ? `Посмотри файл «${files[0].name}» с полки островка`
+        : `Посмотри файлы с полки островка (${files.length})`;
     void startCompletion(targetId, text, attachments, true, undefined, undefined, undefined, undefined, true).then(notifyOutcome);
   }
 
@@ -4091,6 +4107,65 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route, sessions, isMobile]);
 
+  // ISLAND_ARTIFACT_DEEPLINK: стартовый прогон — читаем ?chat и ?artifact (их кладёт демон, открывая
+  // визуальный десктоп по кнопке «Открыть» у артефакта в островке) и сразу убираем из адресной строки.
+  useEffect(() => {
+    if (!visualDesktop) return;
+    const params = new URLSearchParams(window.location.search);
+    const chat = params.get('chat');
+    const artifact = params.get('artifact');
+    if (!chat && !artifact) return;
+    params.delete('chat');
+    params.delete('artifact');
+    const query = params.toString();
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`,
+    );
+    if (chat) deepLinkChatRef.current = chat;
+    if (artifact) deepLinkArtifactRef.current = artifact;
+  }, [visualDesktop]);
+
+  // ISLAND_ARTIFACT_DEEPLINK: открыть чат и артефакт по глубокой ссылке. Как и #/chat/<id>, ждём,
+  // пока синхронизация подтянет сессию (или дотягиваем её одним запросом), затем открываем чат и
+  // панель артефакта. openArtifact ставит цель заранее — панель покажет её, как только сообщение
+  // зарегистрирует артефакт в сторе.
+  useEffect(() => {
+    const chatId = deepLinkChatRef.current;
+    if (!chatId) return;
+
+    const session = sessions.find((s) => s.id.toLowerCase() === chatId.toLowerCase());
+    if (!session) {
+      if (token && deepLinkFetchRef.current !== chatId) {
+        deepLinkFetchRef.current = chatId;
+        const userAtStart = storeUserRef.current;
+        void getChat(chatId)
+          .then((chat) => {
+            if (!chat || storeUserRef.current !== userAtStart) return;
+            const stub = sessionFromServer(chat, null, defaultTitle(kindFromServer(chat.kind), liveRef.current.t));
+            setSessions((prev) =>
+              prev.some((s) => s.id.toLowerCase() === stub.id.toLowerCase()) ? prev : [...prev, stub],
+            );
+          })
+          .catch((e: unknown) => console.warn('[IslandArtifact] could not load the linked chat', { chatId, error: String(e) }));
+      }
+      return;
+    }
+
+    deepLinkChatRef.current = null;
+    setActiveId(session.id);
+    setActiveTab(session.kind ?? 'chat');
+    applySessionModel(session);
+    setIncognito(false);
+    if (isMobile) setSidebarOpen(false);
+
+    const artifactId = deepLinkArtifactRef.current;
+    deepLinkArtifactRef.current = null;
+    if (artifactId) openArtifact(artifactId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions, token, isMobile]);
+
   // PHONE_AGENT: тап по уведомлению открывает его чат — тем же путём, что и ссылка на чат: чат из списка
   // или, если его там нет, один запрос к серверу. Обработчик живёт в ref, чтобы подписка была одна.
   const openChatFromNotificationRef = useRef<(chatId: string) => void>(() => undefined);
@@ -4305,6 +4380,7 @@ export default function App() {
         {token && (
           <ConexyIsland
             standalone
+            chatId={islandChatId ?? ''}
             daemon
             phase={islandPhase}
             label={islandLast?.currentAction?.label}
@@ -4348,10 +4424,27 @@ export default function App() {
               }));
               setIslandShelf((prev) => [...prev, ...added]);
             }}
+            onDropPaths={(paths) => {
+              // ISLAND_DROP_CDP: десктоп передал пути из Проводника (CDP Runtime.evaluate). Браузер
+              // файлы по пути не читает, поэтому кладём имя + путь; содержимое прочитает агент на ПК.
+              const added = paths.map((p) => {
+                const name = p.split(/[\\/]/).pop() || p;
+                return {
+                  id: `${Date.now()}-${name}-${Math.random().toString(36).slice(2, 8)}`,
+                  name,
+                  size: 0,
+                  at: Date.now(),
+                  file: null,
+                  path: p,
+                };
+              });
+              setIslandShelf((prev) => [...prev, ...added]);
+            }}
             onSendFiles={() => {
-              const files = islandShelf.map((f) => f.file);
+              const paths = islandShelf.filter((f) => f.path).map((f) => f.path!);
+              const files = islandShelf.filter((f) => f.file).map((f) => f.file!);
               setIslandShelf([]);
-              void islandSendFiles(files);
+              void islandSendFiles(files, paths);
             }}
           />
         )}

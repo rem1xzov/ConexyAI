@@ -113,6 +113,8 @@ export interface ConexyIslandProps {
   onDaemonChange?: (on: boolean) => void;
   onAck?: () => void;
   onFilesDropped?: (files: File[]) => void;
+  /** ISLAND_DROP_CDP: десктоп передал пути файлов из Проводника (CDP Runtime.evaluate `('drop', [paths])`). */
+  onDropPaths?: (paths: string[]) => void;
   /** Настоящий ConexyAI: приложение генерирует виджеты моделью, а не локальным генератором. */
   onGenerateWidget?: (prompt: string, current?: WidgetSpec, model?: IslandModel) => Promise<WidgetSpec>;
   /** Экшен виджета, который приложение хочет обработать само (например, свой сценарий). */
@@ -134,6 +136,8 @@ export interface ConexyIslandProps {
   actionLabel?: string | null;
   /** ISLAND_WINDOW: островок живёт в отдельном окне-компаньоне демона (поверх всех приложений). */
   standalone?: boolean;
+  /** id текущего чата островка — нужен, чтобы «Открыть» у артефакта вело в основной чат. */
+  chatId?: string;
 }
 
 export type IslandModel = 'coder' | 'cowork';
@@ -157,6 +161,7 @@ const IC: Record<string, string> = {
   sliders: 'M4 7h10M18 7h2M4 17h4M12 17h8M14 4v6M8 14v6',
   cmd: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5',
   collapse: 'M6 14l6-6 6 6',
+  pin: 'M9 4h6v5l3 3v3h-4v6h-4v-6H6v-3l3-3V4Z',
   plus: 'M12 5v14M5 12h14',
   stop: 'M7 7h10v10H7z',
   send: 'M4 12l16-8-6 16-2.5-6.5L4 12Z',
@@ -586,9 +591,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
     daemon, phase, label, model, turnStartedAt, approvals = 0, attention = false, clientFocused = false,
     card, onCardDecision, onCardClose, messages = [], streaming = '', onSend, files = [], onRemoveFile,
     onSendFiles, clips = [], onCopyClip, onOpenChat, onNewChat, onStop, onQuit, onDaemonChange, onAck,
-    onFilesDropped, onGenerateWidget, onWidgetAction,
+    onFilesDropped, onDropPaths, onGenerateWidget, onWidgetAction,
     islandModel = 'coder', onIslandModelChange, quota, onQuotaUse,
     chats = [], onOpenChatInIsland, onOpenChatInApp, actionLabel = null, standalone = false,
+    chatId = '',
   } = props;
 
   const [expanded, setExpanded] = useState(false);
@@ -642,6 +648,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
   expandedRef.current = expanded;
   const pinnedRef = useRef(pinned);
   pinnedRef.current = pinned;
+  // ISLAND_DROP_CDP: остров раскрыт/закреплён ТОЛЬКО ради drag-файла (а не вручную) — по dragleave
+  // такое закрепление снимаем, если файл так и не брошен и человек сам закрепить не успел.
+  const dragPinnedRef = useRef(false);
   const lastCardId = useRef(0);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const cmdInputRef = useRef<HTMLInputElement>(null);
@@ -833,6 +842,46 @@ export function ConexyIsland(props: ConexyIslandProps) {
       setCollapsing(false);
     }, 520);
   }, []);
+
+  /** ISLAND_PIN: кнопка-булавка в шапке — ручное закрепление/открепление раскрытого острова. */
+  function togglePin() {
+    // Ручное переключение отменяет авто-закрепление, выставленное ради drag-файла: dragleave
+    // после этого не должен молча открепить то, что закрепил сам человек.
+    dragPinnedRef.current = false;
+    if (pinned) setPinned(false);
+    else open('pin');
+  }
+
+  // ISLAND_DROP_CDP: десктоп (C#) ведёт файл над островком и через CDP Runtime.evaluate вызывает
+  // window.__conexyIsland('dragenter' | 'drop' | 'dragleave'). Раскрываем и закрепляем остров под
+  // файл, принимаем пути на полку, а если файл так и не бросили — отпускаем закрепление.
+  useEffect(() => {
+    if (!standalone) return;
+    (window as any).__conexyIsland = (cmd: string, ...args: unknown[]) => {
+      if (cmd === 'dragenter') {
+        dragPinnedRef.current = true;
+        open('pin');
+        setTab('shelf');
+      } else if (cmd === 'drop') {
+        // Файл брошен — закрепление больше не «ради drag'а», держим Полку открытой.
+        dragPinnedRef.current = false;
+        const raw = Array.isArray(args[0]) ? args[0] : [];
+        const paths = raw.filter((p): p is string => typeof p === 'string');
+        if (paths.length > 0) onDropPaths?.(paths);
+        setTab('shelf');
+      } else if (cmd === 'dragleave') {
+        // Закрепили только ради drag'а и человек не вмешался — снимаем закрепление и сворачиваемся.
+        if (dragPinnedRef.current) {
+          dragPinnedRef.current = false;
+          setPinned(false);
+          collapse();
+        }
+      }
+    };
+    return () => {
+      try { delete (window as any).__conexyIsland; } catch { (window as any).__conexyIsland = undefined; }
+    };
+  }, [standalone, open, collapse, onDropPaths]);
 
   function onEnter() {
     if (settings.passThrough && !pinned) return;
@@ -1318,7 +1367,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
         )}
 
         {(expanded || collapsing) && (
-          <div className="island-panel">
+          <div className={`island-panel${collapsing ? ' island-panel--collapsing' : ''}`}>
             <div className="island-panel__head">
               <div className="island-panel__tabs" role="tablist">
                 {TABS.map((t) => (
@@ -1353,6 +1402,15 @@ export function ConexyIsland(props: ConexyIslandProps) {
               </div>
               <button type="button" className="island-panel__icon-btn" title="Командная строка (Alt+Space)" onClick={() => { setCmdOpen((v) => !v); window.setTimeout(() => cmdInputRef.current?.focus(), 40); }}>
                 <Icon d={IC.cmd} size={15} />
+              </button>
+              <button
+                type="button"
+                className={`island-panel__icon-btn${pinned ? ' island-panel__icon-btn--on' : ''}`}
+                title="Закрепить — не сворачиваться при уводе мыши"
+                aria-pressed={pinned}
+                onClick={togglePin}
+              >
+                <Icon d={IC.pin} size={15} />
               </button>
               <button type="button" className="island-panel__icon-btn" title="Свернуть остров" onClick={collapse}>
                 <Icon d={IC.collapse} size={15} />
@@ -1445,6 +1503,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
                           createdAt={m.createdAt ?? 0}
                           content={m.text}
                           streaming={Boolean(m.streaming)}
+                          onOpenArtifact={(identifier) => postHost({ t: 'openArtifact', chatId, artifactId: identifier })}
                         />
                         {!m.streaming && (() => {
                           const spec = extractWidgetSpec(m.text);

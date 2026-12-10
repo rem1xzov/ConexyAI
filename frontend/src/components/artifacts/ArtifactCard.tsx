@@ -23,13 +23,15 @@ interface ArtifactCardProps {
   entryKey: string;
   /** STREAM_ABORT: поток остановлен, финальный тег так и не пришёл — это черновик, не «создаю». */
   interrupted?: boolean;
+  /** ISLAND_ARTIFACT_OPEN: в островке нет боковой панели артефактов — «Открыть» шлёт наружу. */
+  onOpen?: (identifier: string, entryKey: string) => void;
 }
 
 /**
  * ARTIFACTS: добавлено 2026-09-24 — карточка на месте тега <conexy_artifact> в сообщении.
  * Клик открывает правую панель именно на этой версии артефакта.
  */
-export const ArtifactCard = memo(function ArtifactCard({ artifact, entryKey, interrupted = false }: ArtifactCardProps) {
+export const ArtifactCard = memo(function ArtifactCard({ artifact, entryKey, interrupted = false, onOpen }: ArtifactCardProps) {
   const { t } = useTranslation();
   // "Version 2" only when the same identifier occurs more than once in this chat.
   const versionNumber = useArtifactSelector((s) => {
@@ -57,7 +59,7 @@ export const ArtifactCard = memo(function ArtifactCard({ artifact, entryKey, int
       <button
         type="button"
         className="artifact-card__main"
-        onClick={() => openArtifact(artifact.identifier, entryKey)}
+        onClick={() => (onOpen ? onOpen(artifact.identifier, entryKey) : openArtifact(artifact.identifier, entryKey))}
         disabled={artifact.pendingTag}
         aria-label={`${title} — ${t('render.open')}`}
       >
