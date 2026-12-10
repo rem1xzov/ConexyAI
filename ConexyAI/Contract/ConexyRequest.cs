@@ -1,4 +1,4 @@
-﻿namespace ConexyAI.Contract;
+namespace ConexyAI.Contract;
 
 public record ConexyRequest(
     string Model,
@@ -51,7 +51,9 @@ public record ConexyRequest(
     string? DeviceOfflinePolicy = null,
     bool RemoteApprovals = false,
     // PHONE_AGENT: добавлено 2026-10-29 — выполнять инструменты phone_* на подключённом телефоне.
-    bool UsePhone = false
+    bool UsePhone = false,
+    // ISLAND: добавлено 2026-12-10 — запрос пришёл из узкого окна-островка Conexy (Windows).
+    bool Island = false
 );
 
 // LOCAL_MCP: схема инструмента, которую прислал десктоп. Имя всегда local__<server>__<tool>.

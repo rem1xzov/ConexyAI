@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { setAuthToken } from './api/client';
-import { getChats, getChat, getChatTranscript, deleteChat, renameChat, setChatPinned, setChatHidden, getSubscriptionUsage, resetLimits, getTaskStatus, runTask, createChatShareLink, shareChatWithAdmin, type VerificationChallenge } from './api/conexyApi';
+import { getChats, getChat, getChatTranscript, deleteChat, renameChat, setChatPinned, setChatHidden, getSubscriptionUsage, resetLimits, getTaskStatus, runTask, generateIslandWidget, createChatShareLink, shareChatWithAdmin, type VerificationChallenge } from './api/conexyApi';
 // YOOKASSA: добавлено 2026-09-27 — создание платежа и окно возврата после оплаты.
 import { createPayment } from './api/paymentsApi';
 // USER_NAME: имя из персонализации подписывает приветствие на стартовом экране.
@@ -87,7 +87,7 @@ import { UpgradeModal } from './components/UpgradeModal';
 import { LimitLockHero, LimitNotice } from './components/LimitLock';
 import { isInfiniteLimit, isLimitPoolExhausted, limitPoolForModel, type LimitPoolKey } from './utils/limitPools';
 import { assistantPhase } from './utils/assistantPhase';
-import { ConexyIsland, type IslandPhase } from './components/island/ConexyIsland';
+import { ConexyIsland, type IslandPhase, type WidgetSpec } from './components/island/ConexyIsland';
 // ADMIN_PANEL: добавлено 2026-09-19
 import { AdminPanel } from './components/AdminPanel';
 // ADMIN_ERROR_BOUNDARY: добавлено 2026-09-23
@@ -3147,6 +3147,8 @@ export default function App() {
     // VERSIONS: a regeneration keeps the version list already put on the message; a branch edit starts
     // a new answer from scratch.
     keepVersions = false,
+    // ISLAND: ход отправлен из окна-островка (компаньона демона).
+    island = false,
   ): Promise<SendOutcome> => {
     const live = liveRef.current;
     const turns = registryRef.current!;
@@ -3354,6 +3356,8 @@ export default function App() {
             : undefined,
         // MCP_CLEANUP: личные MCP-серверы хранятся на сервере (PUT /user/mcp) и подставляются оттуда
         // (ConexyService, USER_INTEGRATIONS) — localStorage-путь удалён как мёртвый.
+        // ISLAND: ход отправлен из окна-островка (компаньона демона).
+        island: island ? true : undefined,
       };
 
       // WEB_DEVICE: ПК мог отключиться между опросом статуса и отправкой — тогда тот же диалог и повтор.
@@ -3597,7 +3601,7 @@ export default function App() {
     const text = files.length === 1
       ? `Посмотри файл «${files[0].name}» с полки островка`
       : `Посмотри файлы с полки островка (${files.length})`;
-    void startCompletion(targetId, text, attachments, true).then(notifyOutcome);
+    void startCompletion(targetId, text, attachments, true, undefined, undefined, undefined, undefined, true).then(notifyOutcome);
   }
 
   function islandSend(text: string) {
@@ -3621,7 +3625,7 @@ export default function App() {
       setSessions((prev) => [session, ...prev]);
       setIslandChatId(targetId);
     }
-    void startCompletion(targetId, text, [], true).then(notifyOutcome);
+    void startCompletion(targetId, text, [], true, undefined, undefined, undefined, undefined, true).then(notifyOutcome);
   }
 
   async function handleSend(prompt: string, attachments: TaskAttachment[]): Promise<SendOutcome> {
@@ -4311,6 +4315,10 @@ export default function App() {
             chats={islandChats}
             onOpenChatInIsland={(id) => setIslandChatId(id)}
             onSend={(text) => islandSend(text)}
+            onGenerateWidget={async (prompt, current, model) => {
+              const spec = await generateIslandWidget(prompt, current, model);
+              return spec as WidgetSpec;
+            }}
             onNewChat={() => setIslandChatId(null)}
             onStop={() => {
               const ctx = islandChatId ? registry.bySession(islandChatId) : undefined;

@@ -3,7 +3,8 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v0.*"
+      - "v*.*.*.*"
   workflow_dispatch:
     inputs:
       version:
@@ -17,11 +18,11 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
-    # ANDROID_TAGS: v1.* — линейка Android-приложения. APK собирается и прикладывается к релизу
-    # вручную, а этот workflow собирает десктопный клиент и берёт версию из тега. Без этого условия
-    # мобильный тег публиковал «десктоп 1.0.7»: версия из тега уезжала в -p:Version, и релиз
-    # Android получал десктопные бинарники с чужим номером. Десктоп живёт на своих v0.9.* тегах.
-    if: ${{ !startsWith(github.ref_name, 'v1.') && !startsWith(inputs.version, '1.') }}
+    # ANDROID_TAGS: v1.* (3-частные) — линейка Android-приложения; они не запускают этот workflow
+    # (фильтр тегов выше: v0.* и v*.*.*.*). DESKTOP_1_0: десктопный тег теперь 4-частный (v1.0.0.0),
+    # чтобы не конфликтовать с мобильным v1.0.x. Ветка if дополнительно отсекает ручной dispatch
+    # с version вида 1.* (мобильный).
+    if: ${{ !startsWith(inputs.version, '1.') }}
     env:
       DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
     steps:
@@ -44,6 +45,10 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           $version = if ($env:INPUT_VERSION) { $env:INPUT_VERSION } else { $env:REF_NAME.TrimStart("v") }
+          # DESKTOP_1_0: десктопный тег 4-частный (v1.0.0.0) → сборке нужна 3-частная версия
+          # (1.0.0, из которой publish.ps1 сделает FileVersion 1.0.0.0). Мобильные 3-частные
+          # теги сюда не доходят (фильтр тегов выше).
+          if ($version -match '^(\d+\.\d+\.\d+)\.\d+$') { $version = $Matches[1] }
           "CONEXY_VERSION=$version" >> $env:GITHUB_ENV
 
           if ($env:PFX_BASE64) {

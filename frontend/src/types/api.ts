@@ -96,6 +96,8 @@ export interface ConexyRequest {
   deviceOfflinePolicy?: DeviceOfflinePolicy;
   // PHONE_AGENT: агент может вызывать phone_* инструменты в этом Android-приложении.
   usePhone?: boolean;
+  // ISLAND: ход отправлен из окна-островка (компаньона демона).
+  island?: boolean;
 }
 
 export interface ConexyResponse {

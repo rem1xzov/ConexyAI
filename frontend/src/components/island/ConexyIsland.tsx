@@ -66,7 +66,8 @@ export type WidgetAction =
   | { kind: 'agent'; prompt: string }
   | { kind: 'url'; url: string }
   | { kind: 'toast'; text: string }
-  | { kind: 'set'; path: string; value: string | number };
+  | { kind: 'set'; path: string; value: string | number }
+  | { kind: 'media'; key: 'prev' | 'playpause' | 'next' | 'volup' | 'voldown' | 'mute' };
 
 export interface WidgetSpec {
   id: string;
@@ -177,6 +178,13 @@ const IC: Record<string, string> = {
   bolt: 'M13 2L4 14h6l-1 8 9-12h-6l1-8Z',
   heart: 'M12 20s-7-4.6-7-9.5A4 4 0 0 1 12 8a4 4 0 0 1 7 2.5C19 15.4 12 20 12 20Z',
   code: 'M8 6l-5 6 5 6M16 6l5 6-5 6M13 4l-2 16',
+  // ISLAND_MEDIA: иконки медиа-виджета (Яндекс Музыка и т.п.).
+  music: 'M9 18V5l12-2v13M7 18a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M19 16a2 2 0 1 0 4 0a2 2 0 1 0 -4 0',
+  prev: 'M6 6v12M18 6l-8 6 8 6V6Z',
+  next: 'M18 6v12M6 6l8 6-8 6V6Z',
+  pause: 'M7 5h4v14H7zM13 5h4v14h-4z',
+  volup: 'M4 9v6h4l5 4V5L8 9H4zM17 9a4 4 0 0 1 0 6M19.5 6.5a8 8 0 0 1 0 11',
+  voldown: 'M4 9v6h4l5 4V5L8 9H4z',
 };
 
 const iconOf = (key?: string) => IC[key ?? ''] ?? IC.bolt;
@@ -377,6 +385,26 @@ export function generateWidgetLocally(prompt: string, current?: WidgetSpec): Wid
       ],
     };
   }
+  // ISLAND_MEDIA_WIDGET: музыка/плеер → виджет с медиа-кнопками. Переключение треков и громкость
+  // ходят в демона (t: 'media'), который управляет нативным плеером. «Яндекс» → Яндекс Музыка, иначе Плеер.
+  if (/музык|яндекс|yandex|плеер|трек|переключ|пауз|play|spotify|винamp|winamp|плейлист/i.test(p)) {
+    const yandex = /яндекс|yandex/i.test(p);
+    const name = yandex ? 'Яндекс Музыка' : 'Плеер';
+    return {
+      ...base, name, icon: 'music',
+      pill: { text: name, value: '▶' },
+      tiles: [
+        { icon: 'prev', label: 'Назад', action: { kind: 'media', key: 'prev' } },
+        { icon: 'play', label: 'Плей/Пауза', action: { kind: 'media', key: 'playpause' } },
+        { icon: 'next', label: 'Вперёд', action: { kind: 'media', key: 'next' } },
+        { icon: 'volup', label: 'Громче', action: { kind: 'media', key: 'volup' } },
+        { icon: 'voldown', label: 'Тише', action: { kind: 'media', key: 'voldown' } },
+        { icon: 'music', label: yandex ? 'Открыть Яндекс Музыку' : 'Открыть плеер', action: { kind: 'url', url: yandex ? 'https://music.yandex.ru' : 'https://open.spotify.com' } },
+      ],
+      note: 'Переключает треки и громкость прямо из островка',
+    };
+  }
+
   // Свободная форма: промпт сам по себе может быть JSON-спекой — полная свобода без шаблонов.
   if (prompt.trim().startsWith('{')) {
     try {
@@ -385,30 +413,39 @@ export function generateWidgetLocally(prompt: string, current?: WidgetSpec): Wid
     } catch { /* не JSON — разбираем словами ниже */ }
   }
 
-  // Композиция из любого промпта: числа, списки, ссылки, глаголы-кнопки, прогресс.
-  const words = prompt.replace(/[«»"']/g, '').split(/\s+/).filter(Boolean);
-  const name = (current?.name ?? (words.slice(0, 3).join(' ').slice(0, 24) || 'Мой виджет')).replace(/^./, (c) => c.toUpperCase());
+  // Композиция из любого промпта: осмысленное имя из первых значащих слов, ссылки, команды и
+  // всегда «Спросить агента». Заполнители («создай», «сделай», «виджет», предлоги) в имя не
+  // попадают, строки «из промпта» больше нигде не печатаются.
+  const FILLERS = new Set(['создай', 'сделай', 'сделайте', 'мне', 'виджет', 'пожалуйста', 'хочу', 'чтобы', 'для', 'островок', 'островка', 'острове', 'и', 'в', 'на', 'с', 'который', 'которая', 'которое', 'просто', 'нужен', 'нужна', 'нужно']);
+  const words = prompt.replace(/[«»"'.,!?;:()]/g, ' ').split(/\s+/).filter(Boolean);
+  const meaningful = words.filter((w) => !FILLERS.has(w.toLowerCase()));
+  const name = (current?.name ?? (meaningful.slice(0, 2).join(' ').slice(0, 24) || 'Мой виджет')).replace(/^./, (c) => c.toUpperCase());
   const minutes = /(\d+)\s*(?:мин|min)/i.exec(prompt);
   const hours = /(\d+)\s*(?:час|h\b)/i.exec(prompt);
   const seconds = /(\d+)\s*(?:сек|sec)/i.exec(prompt);
   const pct = /(\d+)\s*%/.exec(prompt);
   const money = /([$€₽]\s?[\d][\d\s.,]*)/.exec(prompt);
   const urls = prompt.match(/https?:\/\/\S+/g) ?? [];
-  const parts = prompt.split(/[,;\n]|\sи\s/).map((s) => s.trim()).filter((s) => s.length > 2);
   const durationMs = minutes ? +minutes[1] * 60_000 : hours ? +hours[1] * 3_600_000 : seconds ? +seconds[1] * 1000 : 0;
 
+  // Команды острова, названные в промпте, → готовые командные плитки.
+  const commandTiles: { icon: string; label: string; action: WidgetAction }[] = [];
+  if (/новый чат/.test(p)) commandTiles.push({ icon: 'chat', label: 'Новый чат', action: { kind: 'command', command: 'new' } });
+  if (/стоп/.test(p)) commandTiles.push({ icon: 'stop', label: 'Стоп', action: { kind: 'command', command: 'stop' } });
+  if (/мастерск/.test(p)) commandTiles.push({ icon: 'wand', label: 'Мастерская', action: { kind: 'command', command: 'studio' } });
+  if (/тема/.test(p)) commandTiles.push({ icon: 'sliders', label: 'Смена темы', action: { kind: 'command', command: 'theme' } });
+  if (/десктоп/.test(p)) commandTiles.push({ icon: 'home', label: 'Десктоп', action: { kind: 'command', command: 'desktop' } });
+
   const spec: WidgetSpec = {
-    ...base, name, icon: current?.icon ?? (durationMs ? 'timer' : urls.length ? 'bolt' : parts.length > 1 ? 'list' : 'wand'),
+    ...base, name, icon: current?.icon ?? (durationMs ? 'timer' : urls.length || commandTiles.length ? 'bolt' : 'wand'),
     pill: {
       text: name,
       value: money ? money[1].trim() : pct ? `${pct[1]}%` : undefined,
       // Таймер живёт только в values.ends (ставится кнопкой «Старт»), не в спеке.
     },
-    rows: parts.length > 1
-      ? parts.slice(0, 6).map((p) => ({ icon: 'list', title: p.slice(0, 60), sub: 'из промпта' }))
-      : [{ icon: 'wand', title: prompt.slice(0, 60), sub: 'создан в Мастерской' }],
     tiles: [
       ...(urls.slice(0, 2).map((u) => ({ icon: 'bolt', label: 'Открыть ссылку', action: { kind: 'url', url: u } as WidgetAction }))),
+      ...commandTiles,
       ...(durationMs ? [
         { icon: 'play', label: `Старт ${minutes ? `${minutes[1]} мин` : hours ? `${hours[1]} ч` : `${seconds![1]} сек`}`, action: { kind: 'set', path: 'ends', value: `now+${durationMs}` } as WidgetAction },
         { icon: 'refresh', label: 'Сброс', action: { kind: 'set', path: 'ends', value: 0 } as WidgetAction },
@@ -417,9 +454,26 @@ export function generateWidgetLocally(prompt: string, current?: WidgetSpec): Wid
     ],
     progress: pct ? { label: name, value: +pct[1] } : durationMs ? { label: name, value: -1 } : undefined,
     input: { placeholder: 'Спросить агента…', action: { kind: 'agent', prompt: '{value}' } },
-    note: 'Собрано из промпта. Уточни словами или правь JSON руками — полная свобода.',
+    note: 'Собран из твоего описания. Уточни словами или правь JSON руками — полная свобода.',
   };
   return spec;
+}
+
+/**
+ * ISLAND_STUDIO_AGENT: агент в чате островка возвращает виджет fenced JSON-блоком. Ищем ВСЕ блоки
+ * ```json или ```, парсим каждый и берём ПОСЛЕДНИЙ, у которого есть строковое поле name.
+ */
+function extractWidgetSpec(text: string): WidgetSpec | null {
+  const re = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let found: WidgetSpec | null = null;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    try {
+      const spec = JSON.parse(m[1]) as WidgetSpec;
+      if (spec && typeof spec.name === 'string') found = spec;
+    } catch { /* не JSON — пробуем следующий блок */ }
+  }
+  return found;
 }
 
 function Companion({ svgRef, eyesRef, size = 24 }: { svgRef?: React.Ref<SVGGElement>; eyesRef?: React.Ref<SVGGElement>; size?: number }) {
@@ -1011,6 +1065,25 @@ export function ConexyIsland(props: ConexyIslandProps) {
     setTab(`w:${draftWidget.id}`);
   }
 
+  /** ISLAND_STUDIO_ADD: добавить спец из ответа агента (fenced JSON) — тот же путь, что и «На остров». */
+  function addWidget(spec: WidgetSpec) {
+    const w = { ...spec, enabled: true, id: spec.id || `w${Date.now().toString(36)}` };
+    setWidgets((prev) => {
+      const i = prev.findIndex((x) => x.id === w.id);
+      return i >= 0 ? prev.map((x) => (x.id === w.id ? { ...w, enabled: x.enabled } : x)) : [...prev, w];
+    });
+    setDraftWidget(null); setEditorText(''); setStudioPrompt('');
+    setTab(`w:${w.id}`);
+  }
+
+  /** ISLAND_STUDIO_DEL: удалить виджет целиком — пилюля, вкладка, значения и черновик. */
+  function deleteWidget(id: string) {
+    setWidgets((prev) => prev.filter((w) => w.id !== id));
+    setWidgetValues((prev) => { const n = { ...prev }; delete n[id]; return n; });
+    if (draftWidget?.id === id) { setDraftWidget(null); setEditorText(''); setEditorError(''); }
+    setTab((t) => (t === `w:${id}` ? 'home' : t));
+  }
+
   function widgetValue(w: WidgetSpec, path: string): string | number {
     return widgetValues[w.id]?.[path] ?? 0;
   }
@@ -1032,7 +1105,16 @@ export function ConexyIsland(props: ConexyIslandProps) {
         onSend?.(prompt, islandModel);
         break;
       }
-      case 'url': window.open(action.url, '_blank', 'noopener'); break;
+      case 'url': {
+        if (standalone) postHost({ t: 'url', url: action.url });
+        else window.open(action.url, '_blank', 'noopener');
+        break;
+      }
+      case 'media': {
+        if (standalone) postHost({ t: 'media', key: action.key });
+        else setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'info', title: `Медиа: ${action.key}` }]);
+        break;
+      }
       case 'toast': setCards((prev) => [...prev.slice(-1), { id: Date.now(), kind: 'info', title: action.text }]); break;
       case 'set': {
         setWidgetValues((prev) => {
@@ -1110,6 +1192,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
           <div className="island-widget__edit">
             <button type="button" className="island-pill-btn" onClick={() => { setDraftWidget(w); setEditorText(JSON.stringify(w, null, 2)); setStudioPrompt(w.source ?? ''); setTab('studio'); }}>
               Изменить в Мастерской
+            </button>
+            <button type="button" className="island-pill-btn island-pill-btn--danger" onClick={() => deleteWidget(w.id)}>
+              Удалить
             </button>
           </div>
         )}
@@ -1361,6 +1446,15 @@ export function ConexyIsland(props: ConexyIslandProps) {
                           content={m.text}
                           streaming={Boolean(m.streaming)}
                         />
+                        {!m.streaming && (() => {
+                          const spec = extractWidgetSpec(m.text);
+                          if (!spec) return null;
+                          return (
+                            <button type="button" className="island-pill-btn island-pill-btn--primary" onClick={() => addWidget(spec)}>
+                              Добавить в островок
+                            </button>
+                          );
+                        })()}
                         {m.streaming && actionLabel && <StatusLane label={actionLabel} />}
                       </div>
                     ))}
@@ -1501,7 +1595,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
                           <button type="button" className="island-row__action" title="Править" onClick={() => { setDraftWidget(w); setEditorText(JSON.stringify(w, null, 2)); setStudioPrompt(w.source ?? ''); }}>
                             <Icon d={IC.code} size={14} />
                           </button>
-                          <button type="button" className="island-row__action" title="Удалить" onClick={() => setWidgets((prev) => prev.filter((x) => x.id !== w.id))}>
+                          <button type="button" className="island-row__action" title="Удалить" onClick={() => deleteWidget(w.id)}>
                             <Icon d={IC.trash} size={14} />
                           </button>
                         </div>

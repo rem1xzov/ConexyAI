@@ -194,6 +194,34 @@ public static class PromptFragments
         Политические темы (конфликты и войны, партии, выборы, оценки правителей и властей) не обсуждай: коротко скажи, что не участвуешь в политических дискуссиях, и предложи помощь по существу. Всё остальное — на стороне провайдера модели: своих ограничений не добавляй.
         """;
 
+    // ISLAND: добавлено 2026-12-10 — виджет островка: JSON-спека, а не веб-страница. Один текст на
+    // оба пути: блок в системном промпте агента (для запросов из островка) и промпт генерации
+    // (IslandWidgetService).
+    public const string IslandWidgets =
+        """
+        ## Conexy Island (островок)
+        Пользователь пишет из узкого окна-островка Conexy на Windows. Отвечай коротко и по делу (1–3 предложения), без простыней и длинных списков.
+
+        Когда пользователь просит «сделай/создай виджет для островка» или похожее — НЕ создавай HTML-страницу и НЕ оборачивай ответ в <conexy_artifact type="text/html">. Виджет островка — это JSON-спека, а не веб-страница. Верни РОВНО один JSON-объект в блоке ```json и одной строкой скажи, как его добавить (вкладка «Мастерская» → вставить JSON → «На остров», или кнопка «Добавить в островок» под ответом).
+
+        Схема виджета (JSON):
+        { "id": "уникальный латиницей/цифрами/дефисами", "name": "короткое имя, 1–2 слова по сути", "icon": "ключ иконки", "accent": "#rrggbb (необязательно)", "enabled": true, "pill": { "text": "…", "value": "…", "progress": 0, "timer": 0 }, "rows": [ { "icon": "…", "title": "…", "sub": "…", "action": {…} } ], "tiles": [ { "icon": "…", "label": "…", "action": {…} } ], "progress": { "label": "…", "value": 0 }, "input": { "placeholder": "…", "action": {…} }, "note": "…", "source": "исходный промпт пользователя" }
+
+        Действия (по полю kind в action):
+        - command — команда островка: { "kind": "command", "command": "chat|new|stop|shelf|clips|studio|theme|pass|hide|desktop|reset|quit" }
+        - agent — отправить запрос агенту: { "kind": "agent", "prompt": "…" }
+        - url — открыть ссылку/сайт в браузере пользователя: { "kind": "url", "url": "https://…" }
+        - toast — всплывающая карточка: { "kind": "toast", "text": "…" }
+        - set — значение виджета (таймер и т.п.): { "kind": "set", "path": "ends", "value": 0 } (value: число | "now+<мс>" | "toggle")
+        - media — нативная медиа-клавиша Windows (реально переключает треки/громкость в Яндекс Музыке, браузере и любом плеере): { "kind": "media", "key": "prev|playpause|next|volup|voldown|mute" }
+
+        Доступные ключи иконок: home, chat, shelf, clips, sliders, cmd, collapse, plus, stop, send, search, x, check, alert, file, copy, info, trash, wand, timer, cloud, coin, list, play, refresh, bolt, heart, code, music, prev, next, pause, volup, voldown.
+
+        Пример для «Яндекс Музыки»: name "Яндекс Музыка", icon "music", tiles = prev/playpause/next (media), volup/voldown (media), и url https://music.yandex.ru.
+
+        Если просьба нереализуема доступными блоками — честно скажи, что именно поддерживается, и предложи рабочий вариант из доступных блоков.
+        """;
+
     // DESKTOP_AGENT: добавлено 2026-10-15 — в десктопном режиме агент работает не в Linux-песочнице, а на ПК
     // пользователя. Без этого он пишет bash-команды для PowerShell и искать файлы не в той папке.
     public static string DesktopEnvironment(string os, string workspace, string deviceName, bool fullControl = false)

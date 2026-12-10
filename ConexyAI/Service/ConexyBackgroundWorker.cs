@@ -71,6 +71,24 @@ public class ConexyBackgroundWorker : BackgroundService
         return info is null ? string.Empty : "\n\n" + Phone.PhonePrompts.Block(info);
     }
 
+    // ISLAND: добавлено 2026-12-10 — правила виджета островка для агента. Вставляем, когда запрос
+    // реально из островка или явно просит виджет; в small talk блок не нужен.
+    private static string IslandBlock(ConexyJob job, bool smallTalk)
+    {
+        if (smallTalk || !job.Island && !LooksLikeIslandWidgetRequest(job.Prompt))
+            return string.Empty;
+        return "\n\n" + Prompts.PromptFragments.IslandWidgets;
+    }
+
+    // ISLAND: регистронезависимо ищем в промпте «виджет», «островок» или «островк».
+    private static bool LooksLikeIslandWidgetRequest(string? prompt)
+    {
+        if (string.IsNullOrWhiteSpace(prompt)) return false;
+        return prompt.Contains("виджет", StringComparison.OrdinalIgnoreCase)
+            || prompt.Contains("островок", StringComparison.OrdinalIgnoreCase)
+            || prompt.Contains("островк", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string BuildPhoneChatSystemPrompt(IServiceProvider services, ConexyJob job) =>
         Phone.PhonePrompts.ChatBase
         + "\n\n" + Prompts.PromptFragments.RichFormatting
@@ -352,6 +370,7 @@ public class ConexyBackgroundWorker : BackgroundService
                         + "\n\n" + Prompts.PromptFragments.AudienceLine(job.IsAdmin, job.Tier)
                         + DesktopEnvironmentBlock(scope.ServiceProvider, job)
                         + PhoneEnvironmentBlock(scope.ServiceProvider, job)
+                        + IslandBlock(job, smallTalk)
                     : BuildChatSystemPrompt(job)
                         + "\n\n" + Prompts.PromptFragments.ContentPolicy
                         + "\n\n" + Prompts.PromptFragments.ContentPolicyCrisis

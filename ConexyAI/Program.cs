@@ -271,6 +271,8 @@ builder.Services.AddScoped<IHandoffCodeService, HandoffCodeService>();
 // поэтому часы берём из DI — в тестах их подменяет ManualTime.
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IConexyService, ConexyService>();
+// ISLAND: добавлено 2026-12-10 — генерация JSON-виджетов островка (flash-модель).
+builder.Services.AddScoped<IIslandWidgetService, IslandWidgetService>();
 builder.Services.AddScoped<IConexyAgentRunner, ConexyAgentRunner>();
 // CONVERSATION_SERVICE: добавлено 2026-09-23 — единая сборка контекста и запись хода.
 builder.Services.AddScoped<IConversationService, ConversationService>();

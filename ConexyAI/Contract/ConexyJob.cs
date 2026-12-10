@@ -63,5 +63,7 @@ public record ConexyJob(
     // GOAL: добавлено 2026-11-20 — ход запущен раунд-драйвером как раунд долгоживущей цели. Раннер
     // получает цель в контексте, а инструменты goal_complete/goal_block закрывают её.
     Guid? GoalId = null,
-    int GoalRound = 0
+    int GoalRound = 0,
+    // ISLAND: добавлено 2026-12-10 — запрос пришёл из узкого окна-островка Conexy (Windows).
+    bool Island = false
 );

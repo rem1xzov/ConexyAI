@@ -59,6 +59,14 @@ internal static class IslandWindow
     private const uint WsPopup = 0x80000000;
     private const int VkLeftButton = 0x01;
     private const int VkRightButton = 0x02;
+    // ISLAND_MEDIA: виртуальные коды мультимедийных клавиш Windows (постим через keybd_event).
+    private const byte VkMediaPrevTrack = 0xB1;
+    private const byte VkMediaNextTrack = 0xB0;
+    private const byte VkMediaPlayPause = 0xB3;
+    private const byte VkVolumeUp = 0xAF;
+    private const byte VkVolumeDown = 0xAE;
+    private const byte VkVolumeMute = 0xAD;
+    private const uint KeyEventfKeyUp = 0x0002;
     private static readonly IntPtr HwndTopmost = new(-1);
 
     private static readonly object Sync = new();
@@ -1149,6 +1157,34 @@ internal static class IslandWindow
                     try { _openDesktop?.Invoke(); }
                     catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { Log("открыть десктоп: " + ex.GetType().Name); }
                     break;
+                case "media":
+                    // ISLAND_MEDIA: нативные мультимедийные клавиши Windows — prev/next/playpause/volup/voldown/mute.
+                    {
+                        var key = payload.TryGetProperty("key", out var k) ? k.GetString() : null;
+                        switch (key)
+                        {
+                            case "prev": SendMediaKey(VkMediaPrevTrack); break;
+                            case "next": SendMediaKey(VkMediaNextTrack); break;
+                            case "playpause": SendMediaKey(VkMediaPlayPause); break;
+                            case "volup": SendMediaKey(VkVolumeUp); break;
+                            case "voldown": SendMediaKey(VkVolumeDown); break;
+                            case "mute": SendMediaKey(VkVolumeMute); break;
+                        }
+                        break;
+                    }
+                case "url":
+                    // ISLAND_URL: открыть ссылку в браузере пользователя (UseShellExecute) — только http(s).
+                    {
+                        var url = payload.TryGetProperty("url", out var u) ? u.GetString() : null;
+                        if (!string.IsNullOrWhiteSpace(url)
+                            && (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                                || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+                            catch (Exception ex) { Log("открыть ссылку: " + ex.GetType().Name + ": " + ex.Message); }
+                        }
+                        break;
+                    }
                 case "off":
                     Log("островок выключен из настроек");
                     ClientConfig.SaveIslandEnabled(false);
@@ -1163,6 +1199,14 @@ internal static class IslandWindow
             }
         }
         catch (JsonException) { }
+    }
+
+    // ISLAND_MEDIA: постит нажатие и отпускание мультимедийной клавиши в системную очередь ввода.
+    // keybd_event не требует message loop и корректно работает из CDP-приёмника (не UI-потока).
+    private static void SendMediaKey(byte vk)
+    {
+        keybd_event(vk, 0, 0, UIntPtr.Zero);
+        keybd_event(vk, 0, KeyEventfKeyUp, UIntPtr.Zero);
     }
 
     private static void ApplyGeometry(JsonElement payload)
@@ -1661,6 +1705,7 @@ internal static class IslandWindow
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern IntPtr SetCursor(IntPtr cursor);
     [DllImport("user32.dll")] private static extern IntPtr LoadCursor(IntPtr instance, IntPtr name);
+    [DllImport("user32.dll", SetLastError = true)] private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vk);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);

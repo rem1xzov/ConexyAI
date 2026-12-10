@@ -246,7 +246,9 @@ public class ConexyService : IConexyService
                             // WEB_DEVICE: добавлено 2026-10-18
                             DeviceProjectId: request.UseDevice && !string.IsNullOrWhiteSpace(request.DeviceProjectId) ? request.DeviceProjectId.Trim() : null,
                             RemoteApprovals: request.UseDevice && request.RemoteApprovals,
-                                                        UsePhone: request.UsePhone);
+                                                        UsePhone: request.UsePhone,
+                                                        // ISLAND: флаг островка едет агенту, чтобы дописать виджетный промпт.
+                                                        Island: request.Island);
 
             // WEB_DEVICE: ПК офлайн и выбрано «ждать» — задача стоит в очереди устройства, резервация id и чата
             // сохраняется до отправки в работу или отмены (см. DeviceTaskQueue).

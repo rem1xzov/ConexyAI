@@ -29,6 +29,8 @@ public class ConexyController : ControllerBase
     private readonly ILogger<ConexyController> _logger;
     // SHARE_TO_ADMIN: добавлено 2026-11-19 — жалоба пользователя: чат + действия агента + скриншот.
     private readonly IChatShareService? _chatShares;
+    // ISLAND: добавлено 2026-12-10 — генерация JSON-виджетов островка (опционально — тесты).
+    private readonly IIslandWidgetService? _islandWidgets;
 
     public ConexyController(
         IConexyService conexyService,
@@ -40,8 +42,9 @@ public class ConexyController : ControllerBase
         IConexyCancellationRegistry cancellations,
         IPendingActionService pendingActions,
         ILogger<ConexyController> logger,
-        // Необязательный последний параметр: тесты собирают контроллер вручную.
-        IChatShareService? chatShares = null)
+        // Необязательные последние параметры: тесты собирают контроллер вручную.
+        IChatShareService? chatShares = null,
+        IIslandWidgetService? islandWidgets = null)
     {
         _conexyService = conexyService;
         _workspaceService = workspaceService;
@@ -53,6 +56,7 @@ public class ConexyController : ControllerBase
         _pendingActions = pendingActions;
         _logger = logger;
         _chatShares = chatShares;
+        _islandWidgets = islandWidgets;
     }
 
     [HttpPost("run")]
@@ -123,6 +127,26 @@ public class ConexyController : ControllerBase
             _logger.LogError(ex, "Unexpected error while running task. Model='{Model}'", request.Model);
             // L12: the raw exception text stays in the log, the client gets a stable code.
             return StatusCode(StatusCodes.Status500InternalServerError, new { error = "INTERNAL_ERROR" });
+        }
+    }
+
+    // ISLAND: добавлено 2026-12-10 — генерация JSON-спеки виджета островка (flash-модель).
+    [HttpPost("widget")]
+    public async Task<IActionResult> GenerateWidget([FromBody] IslandWidgetRequest request, CancellationToken ct)
+    {
+        if (!TryGetUserId(out var userId)) return Unauthorized(new { error = "Valid user id claim not found in token." });
+        if (_islandWidgets is null) return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        if (string.IsNullOrWhiteSpace(request.Prompt)) return BadRequest(new { error = "Prompt is required." });
+        try
+        {
+            var json = await _islandWidgets.GenerateAsync(request.Prompt, request.Current?.GetRawText(), ct);
+            return Content(json, "application/json");
+        }
+        catch (OperationCanceledException) { return StatusCode(499); }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Island widget generation failed. Model='{Model}'", request.Model);
+            return StatusCode(StatusCodes.Status500InternalServerError, new { error = "WIDGET_GENERATION_FAILED" });
         }
     }
 

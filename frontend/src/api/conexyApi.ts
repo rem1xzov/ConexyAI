@@ -388,6 +388,12 @@ export async function runTask(request: ConexyRequest): Promise<ConexyResponse> {
   return data;
 }
 
+// ISLAND_WIDGET: генерация спеки виджета островка через LLM (серверный POST /conexy/widget).
+export async function generateIslandWidget(prompt: string, current?: unknown, model?: string): Promise<unknown> {
+  const { data } = await http.post('/conexy/widget', { prompt, current, model });
+  return data;
+}
+
 // SUBSCRIPTION_TIERS: добавлено 2026-09-17
 /** Returns the current user's tier and per-limit usage (for the donut indicator). */
 export async function getSubscriptionUsage(): Promise<SubscriptionUsage> {
