@@ -82,6 +82,11 @@ internal static class IslandWindow
 
     public static string LogPath => Path.Combine(ProjectStore.ConfigDir, "island-window.log");
     public static string ProfileDir => Path.Combine(ProjectStore.ConfigDir, ProfileFolderName);
+    /// <summary>
+    /// ISLAND_WV2_PROFILE: отдельный профиль WebView2, чтобы не переиспользовать каталог старого
+    /// headless-Chromium (его кэш/состояние заставлял WebView2 виснуть на загрузке страницы).
+    /// </summary>
+    private static string WebView2ProfileDir => Path.Combine(ProjectStore.ConfigDir, "island-webview2");
     /// <summary>MOVE_POS: сохранённая позиция окна островка (x,y) — восстанавливается при старте.</summary>
     private static string PosFile => Path.Combine(ProfileDir, "island-window.pos");
     public static bool IsSupported
@@ -359,7 +364,7 @@ internal static class IslandWindow
             // ISLAND_WV2_PUMP: CreateCoreWebView2ControllerAsync завершается через сообщения окна;
             // блокирующий .GetResult() на STA-потоке ДО старта message-loop даёт deadlock. Поэтому во
             // время ожидания прокачиваем очередь сообщений окна (PeekMessage+Dispatch).
-            var env = WaitWithPump(CoreWebView2Environment.CreateAsync(userDataFolder: ProfileDir, options: options));
+            var env = WaitWithPump(CoreWebView2Environment.CreateAsync(userDataFolder: WebView2ProfileDir, options: options));
             controller = WaitWithPump(env.CreateCoreWebView2ControllerAsync(_native));
             lock (Sync) _controller = controller;
 
@@ -376,6 +381,10 @@ internal static class IslandWindow
             settings.IsZoomControlEnabled = false;
 
             controller.CoreWebView2.WebMessageReceived += (_, e) => OnWebMessage(controller, e, runCts);
+            controller.CoreWebView2.NavigationCompleted += (_, e) =>
+            {
+                Log("WebView2 NavigationCompleted: success=" + e.IsSuccess + " status=" + (int)e.HttpStatusCode + " err=" + e.WebErrorStatus);
+            };
             controller.CoreWebView2.ProcessFailed += (_, e) =>
             {
                 if (e.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited
@@ -490,6 +499,7 @@ internal static class IslandWindow
             return;
         if (!payload.TryGetProperty("t", out var t) || t.GetString() is not { } kind)
             return;
+        Log("web-msg: " + kind);
         switch (kind)
         {
             case "size":
