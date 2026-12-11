@@ -208,6 +208,11 @@ const POS_KEY = 'conexy-island-pos';
 const SETTINGS_KEY = 'conexy-island-settings';
 const WIDGETS_KEY = 'conexy-island-widgets';
 
+// ISLAND_WEBVIEW2_HOST: захватываем хост WebView2 ОДИН раз на загрузке модуля (до старта React).
+// На позднем обращении `window.chrome.webview` в некоторых случаях уже недоступен/перезаписан, и
+// postHost молча падал в console.log-fallback — из-за этого size не доходил до демона.
+const WEBVIEW2 = (typeof window !== 'undefined' && (window as any).chrome?.webview) || null;
+
 // ISLAND_MAGNETIC: «жидкий» нижний край свёрнутой пилюли — максимум радиуса «капли» (px) и
 // дистанция до нижнего края (px), с которой край начинает тянуться к курсору. Каплю рисует CSS-слой
 // .island__dip по переменным --island-dip (диаметр) / --island-dip-x (горизонталь от левого края).
@@ -702,7 +707,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
   // ISLAND_WEBVIEW2: канал страница↔демон переведён с console.log на WebView2 postMessage. В
   // WebView2 шлём через window.chrome.webview.postMessage; иначе (демо/веб) — прежний console.log.
   const postHost = useCallback((payload: Record<string, unknown>) => {
-    const wv = (window as any).chrome?.webview;
+    const wv = WEBVIEW2 ?? (window as any).chrome?.webview;
     if (wv?.postMessage) { try { wv.postMessage(JSON.stringify(payload)); } catch { /* ignore */ } return; }
     if (!standalone) return;
     try { console.log('@@island ' + JSON.stringify(payload)); } catch { /* ignore */ }
