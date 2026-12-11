@@ -3155,10 +3155,17 @@ export default function App() {
     keepVersions = false,
     // ISLAND: ход отправлен из окна-островка (компаньона демона).
     island = false,
+    // ISLAND_MODEL: модель, которой идёт ход. Островок всегда передаёт свою (Coder/Cowork = агент),
+    // иначе используется текущая модель основного чата.
+    modelOverride?: ConexyModel,
   ): Promise<SendOutcome> => {
     const live = liveRef.current;
     const turns = registryRef.current!;
     const session = live.sessions.find((s) => s.id === sessionId);
+    // ISLAND_MODEL: ход из островка всегда идёт МОДЕЛЬЮ ОСТРОВКА (Coder/Cowork = агент с
+    // инструментами), а не текущей моделью основного чата. Иначе островок отвечал чат-моделью
+    // («у меня нет доступа к файлам») вместо агента. modelOverride задаёт islandSend.
+    const sendModel = modelOverride ?? liveRef.current.model;
     // SESSION_ISOLATION: a reply to a request of a previous account must not touch this one.
     const ownerAtStart = storeUserRef.current;
 
@@ -3186,7 +3193,7 @@ export default function App() {
     // VISUAL_DESKTOP: в окне визуального десктопа агент ВСЕГДА работает на ПК пользователя — сохранённый
     // у старого чата target 'sandbox' игнорируется, но рабочая область (проект на ПК) наследуется.
     const desktopForcesDevice = isVisualDesktopDocument(window.location.pathname);
-    const deviceChoice = isAgentModel(live.model)
+    const deviceChoice = isAgentModel(sendModel)
       ? desktopForcesDevice
         ? resolveDesktopExecutionChoice(sessionId)
         : resolveExecutionChoice(sessionId)
@@ -3231,7 +3238,7 @@ export default function App() {
       logs: [],
       screenshots: [],
       createdAt: Date.now(),
-      model: live.model,
+      model: sendModel,
       attachments: messageAttachments.length ? messageAttachments : undefined,
     };
     // ATTACHMENT_PILL: добавлено 2026-10-04 — пока модель читает вложение, показываем такую же
@@ -3261,7 +3268,7 @@ export default function App() {
       logs: [],
       screenshots: [],
       createdAt: Date.now(),
-      model: live.model,
+      model: sendModel,
       awaitingTaskId: true,
       currentAction: attachmentAction ?? null,
     };
@@ -3274,7 +3281,7 @@ export default function App() {
           ? (prompt.trim() || attachments[0]?.fileName || '').slice(0, 40)
           : s.title,
         status: 'Running',
-        model: live.model,
+        model: sendModel,
         messages: continueMessageId
           ? s.messages.map((m) =>
               m.id === continueMessageId
@@ -3333,7 +3340,7 @@ export default function App() {
       // ходы чата жили в ОДНОЙ группе task_{id}, и события соседних ходов было не различить. Теперь у
       // каждого хода свой taskId; рабочая область и история по-прежнему ключуются chatId.
       const request: ConexyRequest = {
-        model: live.model,
+        model: sendModel,
         prompt,
         attachments: attachments.length ? attachments : undefined,
         thinking: live.thinking,
@@ -3352,12 +3359,12 @@ export default function App() {
         regenerate: regenerate ? true : undefined,
         // PHONE_AGENT: агент может работать с телефоном, если есть плагин и настройка включена.
         // PHONE_AGENT_MODELS: только Pro и Coder — на Flash/Cowork телефонные инструменты не нужны.
-        usePhone: shouldUsePhone(live.model) ? true : undefined,
+        usePhone: shouldUsePhone(sendModel) ? true : undefined,
         // ORCHESTRA: флаг едет только для Coder; остальное решает сервер по тарифу.
-        orchestra: live.orchestra && live.model === 'conexy-coder' ? true : undefined,
+        orchestra: live.orchestra && sendModel === 'conexy-coder' ? true : undefined,
         // GITHUB_PAT_PER_USER: личный токен едет только для агентских режимов (у чата нет git-инструментов).
         githubToken:
-          live.model === 'conexy-coder' || live.model === 'conexy-cowork'
+          sendModel === 'conexy-coder' || sendModel === 'conexy-cowork'
             ? (readGitHubToken() ?? undefined)
             : undefined,
         // MCP_CLEANUP: личные MCP-серверы хранятся на сервере (PUT /user/mcp) и подставляются оттуда
@@ -3617,7 +3624,7 @@ export default function App() {
       : files.length === 1
         ? `Посмотри файл «${files[0].name}» с полки островка`
         : `Посмотри файлы с полки островка (${files.length})`;
-    void startCompletion(targetId, text, attachments, true, undefined, undefined, undefined, undefined, true).then(notifyOutcome);
+    void startCompletion(targetId, text, attachments, true, undefined, undefined, undefined, undefined, true, islandModelId).then(notifyOutcome);
   }
 
   function islandSend(text: string) {
@@ -3641,7 +3648,7 @@ export default function App() {
       setSessions((prev) => [session, ...prev]);
       setIslandChatId(targetId);
     }
-    void startCompletion(targetId, text, [], true, undefined, undefined, undefined, undefined, true).then(notifyOutcome);
+    void startCompletion(targetId, text, [], true, undefined, undefined, undefined, undefined, true, islandModelId).then(notifyOutcome);
   }
 
   async function handleSend(prompt: string, attachments: TaskAttachment[]): Promise<SendOutcome> {
