@@ -215,8 +215,10 @@ function MessageBubbleBase({
   const thoughtLive = showThinkingAccordion && streaming && phase === 'thinking';
   // OPENCODE_MOTION: до первого токена у любой модели висит мерцающая строка «Работаю…» —
   // пауза не выглядит зависанием, и отдельный «running light»-логотип больше не нужен.
+  // LIVE_ACTIVITY_DEDUP: во время живого размышления аккордеон «Размышление» уже единственный
+  // статус — плашку currentAction («Анализирую…») под ним больше не дублируем.
   const statusPill =
-    actionPill ??
+    (thoughtLive ? null : actionPill) ??
     (streaming && !feedStepRunning && !hasThoughtBlock && !thoughtLive && !content.trim()
       ? { label: t('message.working') }
       : null);

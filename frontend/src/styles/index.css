@@ -1009,10 +1009,6 @@ body {
   margin: 0 auto;
 }
 
-.inputbar:focus-within {
-  border-color: var(--accent);
-}
-
 /* ATTACHMENT_UPLOAD: когда есть вложения, композер становится колонкой — превью сверху
    (слито с полем ввода, как в Gemini), ряд с кнопками снизу. */
 .inputbar--attachments {
@@ -4246,7 +4242,6 @@ body {
 .chat-surface { background: var(--surface-2); border: 1px solid var(--border); color: var(--text); }
 .chat-surface-soft { background: var(--surface); border: 1px solid var(--border); color: var(--text); }
 .chat-input { background: var(--bg-input); border: 1px solid var(--border); color: var(--text); }
-.chat-input:focus { border-color: var(--accent); }
 .chat-text { color: var(--text); }
 .chat-muted { color: var(--muted); }
 .chat-ok { color: var(--ok); }
@@ -8008,10 +8003,6 @@ html[data-plain-code='true'] .markdown strong.chat-term {
   border-radius: 14px;
   background: var(--surface);
   transition: border-color 0.15s;
-}
-
-.support-composer:focus-within {
-  border-color: var(--accent);
 }
 
 .support-composer--drag {
@@ -12237,10 +12228,6 @@ html[data-incognito='true'] .chat-surface-soft {
   transition: border-color 0.15s ease;
 }
 
-.device-card__form--reply:focus-within {
-  border-color: var(--accent);
-}
-
 .device-card__form--reply .device-card__input {
   border: none;
   background: transparent;
@@ -13505,9 +13492,6 @@ html:not([data-theme="light"]) .inputbar {
   border-color: rgba(255, 255, 255, 0.09);
   border-radius: 24px;
 }
-html:not([data-theme="light"]) .inputbar:focus-within {
-  border-color: var(--accent);
-}
 html:not([data-theme="light"]) .microphone-btn,
 html:not([data-theme="light"]) .mic-btn {
   border-radius: 999px;
@@ -13746,9 +13730,6 @@ html:not([data-theme="light"]) .chat-actions__btn {
     border-radius: 24px;
     background: #1c1d21;
     border: 1px solid rgba(255, 255, 255, 0.10);
-  }
-  .inputbar:focus-within {
-    border-color: rgba(212, 108, 144, 0.55);
   }
   .inputbar__textarea {
     /* INPUT_FLOOR: локальная перебивка 15px удалена — шрифт приходит из --font-input (16px)
@@ -14157,9 +14138,9 @@ html:not([data-theme="light"]) .chat-actions__btn {
   animation: motionFadeUp var(--motion-bubble, 220ms) var(--ease-out) both;
 }
 
-/* Хвост стриминга проявляется мягко. */
+/* Хвост стриминга проявляется мягко — только у последнего слова (.stream-word), без transform:
+   motionFadeUp (translateY 6px) давал скачок при каждом пере-парсинге Markdown. */
 .stream-tail {
-  animation: motionFadeUp var(--motion-base, 180ms) var(--ease-out) both;
   white-space: pre-wrap;
 }
 
@@ -14791,9 +14772,6 @@ html[data-visual-desktop='true'] .inputbar {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
-html[data-visual-desktop='true'] .inputbar:focus-within {
-  border-color: rgba(255, 255, 255, 0.16);
-}
 html[data-visual-desktop='true'] .inputbar textarea {
   /* INPUT_FLOOR: тот же токен, что и у остальных полей — 16px даже в visual-desktop. */
   font-size: var(--font-input);
@@ -14938,9 +14916,6 @@ html[data-visual-desktop='true'] .inputbar--visual:not(.inputbar--attachments) {
     'ta ta ta ta ta'
     'plus access . mic send';
   grid-template-rows: auto auto;
-}
-html[data-visual-desktop='true'] .inputbar--visual:focus-within {
-  border-color: rgba(255, 255, 255, 0.16);
 }
 html[data-visual-desktop='true'] .inputbar--visual .inputbar__row {
   display: contents;

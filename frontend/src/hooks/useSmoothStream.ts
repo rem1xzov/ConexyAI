@@ -4,16 +4,26 @@ import { prefersReducedMotion } from '../motion/motionConfig';
 /**
  * SMOOTH_STREAM
  * Сетевые чанки приходят рывками. Буфер отдаёт уже пришедший текст равномерными порциями
- * на requestAnimationFrame, чтобы Markdown-хвост рос плавно, а не «вспрыгивал» за один кадр.
+ * на requestAnimationFrame, чтобы текст рос плавно, а не «вспрыгивал» за один кадр.
+ *
+ * Скорость задана во ВРЕМЕНИ (символов в секунду), а не «символов за кадр»: дельта между кадрами
+ * накапливается в дробном счётчике, поэтому текст печатается ровно и непрерывно на любой частоте
+ * кадров (60/90/120 Гц). На большом отставании включается плавный догон с потолком — быстрая
+ * модель не копит секундный хвост, а медленная не «дёргается».
  *
  * Читает target через ref, поэтому каждый новый токен не пересоздаёт rAF-цикл.
  * Вне активного стрима (история, завершённый ответ) сразу отдаёт полный текст — без анимации.
- *
- * FRAME_IDLE: цикл живёт только пока ему есть что догонять. Раньше после завершения ответа
- * requestAnimationFrame переназначался на каждом кадре, и у каждого пузыря ассистента навсегда
- * оставался собственный бесконечный цикл. Теперь кадр планируется, только когда display ещё не
- * совпал с target; следующий — когда target снова вырос (эффект ниже).
  */
+
+// Базовая скорость «печати» (символов/сек) — спокойно и непрерывно.
+const BASE_CPS = 110;
+// Потолок догона при большом отставании (быстрая модель не должна копить хвост).
+const MAX_CPS = 1200;
+// Отставание, при котором скорость догона выходит на потолок.
+const BACKLOG_CHARS = 420;
+// Один кадр не «проглатывает» паузу (скрытая вкладка/GC): дельта режется.
+const MAX_FRAME_MS = 100;
+
 export function useSmoothStream(target: string, streaming: boolean): string {
   const [display, setDisplay] = useState(target);
   const targetRef = useRef(target);
@@ -23,6 +33,10 @@ export function useSmoothStream(target: string, streaming: boolean): string {
   // сразу, а не «печатаем» заново.
   const wasStreamingRef = useRef(streaming);
   const frameRef = useRef<number | null>(null);
+  // Дробный накопитель: сюда складывается «сколько символов натекло» за кадры, целая часть — шаг.
+  const carryRef = useRef(0);
+  // Метка времени прошлого кадра для дельты. 0 = «кадр только что запланирован».
+  const lastTimeRef = useRef(0);
 
   targetRef.current = target;
   streamingRef.current = streaming;
@@ -36,48 +50,66 @@ export function useSmoothStream(target: string, streaming: boolean): string {
     // Reduced motion: никакой анимации — сразу полный текст.
     if (prefersReducedMotion()) {
       wasStreamingRef.current = false;
+      carryRef.current = 0;
       if (current !== nextTarget) {
         displayRef.current = nextTarget;
         setDisplay(nextTarget);
       }
       return;
     }
+
+    const now = performance.now();
+    const elapsed = lastTimeRef.current > 0 ? Math.min(now - lastTimeRef.current, MAX_FRAME_MS) : 0;
+    lastTimeRef.current = now;
+
+    // Сколько символов вывести в этом кадре: время × скорость, с потолком на догоне.
+    const advance = (remaining: number): number => {
+      if (remaining <= 0) return 0;
+      const rate = BASE_CPS + (MAX_CPS - BASE_CPS) * Math.min(1, remaining / BACKLOG_CHARS);
+      carryRef.current += (elapsed / 1000) * rate;
+      let step = Math.floor(carryRef.current);
+      if (step > remaining) step = remaining;
+      carryRef.current -= step;
+      return step;
+    };
 
     if (!streamingRef.current) {
       // Только что закончившийся стрим: дописываем последний хвост плавно, но только если target
       // действительно продолжает показанное (а не заменяет его — версия/ветка/регенерация).
       if (wasStreamingRef.current && current.length < nextTarget.length && nextTarget.startsWith(current)) {
-        const remaining = nextTarget.length - current.length;
-        const step = Math.min(48, Math.max(8, Math.ceil(remaining / 4)));
-        const next = nextTarget.slice(0, current.length + step);
-        displayRef.current = next;
-        setDisplay(next);
-        frameRef.current = requestAnimationFrame(tick);
+        const step = advance(nextTarget.length - current.length);
+        if (step > 0) {
+          displayRef.current = nextTarget.slice(0, current.length + step);
+          setDisplay(displayRef.current);
+        }
+        if (displayRef.current !== nextTarget) {
+          frameRef.current = requestAnimationFrame(tick);
+        } else {
+          wasStreamingRef.current = false;
+          carryRef.current = 0;
+        }
         return;
       }
       wasStreamingRef.current = false;
+      carryRef.current = 0;
       if (current !== nextTarget) {
         displayRef.current = nextTarget;
         setDisplay(nextTarget);
       }
-      // Догнали — больше кадров не нужно.
       return;
     }
 
     // Контент отредактировали/перегенерировали — не догоняем старый хвост.
     if (nextTarget.length < current.length || !nextTarget.startsWith(current)) {
+      carryRef.current = 0;
       displayRef.current = nextTarget;
       setDisplay(nextTarget);
     } else if (current.length < nextTarget.length) {
-      const remaining = nextTarget.length - current.length;
-      // STREAM_FLICKER_FIX: пропорциональное догоняние вместо жёсткого потолка в 16 символов.
-      // Шаг растёт вместе с отставанием (~1/8 хвоста за кадр), поэтому быстрые модели (Flash)
-      // не копят секундное отставание, которое потом выливалось скачком, а малый хвост
-      // дописывается спокойно — 2 символа за кадр. Отставание держится в пределах ~8 кадров.
-      const step = Math.min(64, Math.max(2, Math.ceil(remaining / 8)));
-      const next = nextTarget.slice(0, current.length + step);
-      displayRef.current = next;
-      setDisplay(next);
+      const step = advance(nextTarget.length - current.length);
+      if (step > 0) {
+        displayRef.current = nextTarget.slice(0, current.length + step);
+        setDisplay(displayRef.current);
+      }
     }
 
     // Ещё не догнали — продолжим в следующем кадре. Если догнали, цикл завершается: следующий
@@ -91,6 +123,7 @@ export function useSmoothStream(target: string, streaming: boolean): string {
   useEffect(() => {
     if (prefersReducedMotion()) {
       wasStreamingRef.current = false;
+      carryRef.current = 0;
       if (displayRef.current !== target) {
         displayRef.current = target;
         setDisplay(target);
@@ -109,7 +142,13 @@ export function useSmoothStream(target: string, streaming: boolean): string {
       return;
     }
 
-    if (frameRef.current === null) frameRef.current = requestAnimationFrame(tick);
+    if (frameRef.current === null) {
+      // Первый кадр после простоя: обнуляем метку и накопитель, чтобы пауза между чанками не
+      // вылилась в скачок. Первый кадр фиксирует момент, символы текут со следующего.
+      lastTimeRef.current = 0;
+      carryRef.current = 0;
+      frameRef.current = requestAnimationFrame(tick);
+    }
   }, [target, streaming, tick]);
 
   // Размонтирование пузыря обязано снять запланированный кадр — иначе цикл продолжит жить.

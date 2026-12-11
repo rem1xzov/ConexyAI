@@ -1,12 +1,6 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { splitArtifacts } from '../../utils/artifacts';
-import {
-  settledPrefix,
-  STREAM_PARSE_INTERVAL_MS,
-  closeStreamingInline,
-  sanitizeStreamingTail,
-  plainStreamTail,
-} from '../../utils/streamText';
+import { closeStreamingInline } from '../../utils/streamText';
 import { useSmoothStream } from '../../hooks/useSmoothStream';
 import { Markdown } from '../Markdown';
 import { ArtifactCard } from './ArtifactCard';
@@ -29,31 +23,15 @@ function isWideScreen(): boolean {
 }
 
 /**
- * TOKEN_FADE: последнее слово хвоста получает плавное проявление; уже показанные слова
- * остаются стабильными. История и завершённые ответы не анимируются вовсе.
- */
-function StreamingTail({ text }: { text: string }) {
-  const lastBreak = Math.max(text.lastIndexOf(' '), text.lastIndexOf('\n'));
-  const stable = text.slice(0, lastBreak + 1);
-  const word = text.slice(lastBreak + 1);
-  return (
-    <>
-      {stable}
-      {word && (
-        <span className="stream-word" key={stable.length}>
-          {word}
-        </span>
-      )}
-    </>
-  );
-}
-
-/**
  * ARTIFACTS: добавлено 2026-09-24 — текст ответа ассистента: Markdown между тегами
  * <conexy_artifact> и карточки артефактов на месте самих тегов.
  *
- * Артефакты сообщения регистрируются в сторе панели, пока пузырь смонтирован (то есть пока его
- * чат открыт), — так «тот же identifier позже в чате» становится новой версией.
+ * STREAM_RENDER_WHOLE: во время стрима через Markdown рендерится ВЕСЬ сглаженный текст, а не
+ * «разобранный префикс + plain-хвост». Раньше хвост (последняя недописанная строка) выводился
+ * открытым текстом ПОСЛЕ разметки — и буквы из незакрытого блока кода «вытекали» наружу (`d;`, `};`
+ * вне ```). Теперь незавершённые инлайн-токены закрываются (closeStreamingInline), поэтому блок кода,
+ * список и таблица остаются целыми, пока текст растёт. Плавность даёт useSmoothStream (равномерный
+ * посимвольный поток), а не пошаговый ре-парсинг раз в 180 мс.
  */
 export const AssistantContent = memo(function AssistantContent({
   messageId,
@@ -62,51 +40,22 @@ export const AssistantContent = memo(function AssistantContent({
   streaming,
   onOpenArtifact,
 }: AssistantContentProps) {
-  // STREAM_THROTTLE: see settledPrefix / STREAM_PARSE_INTERVAL_MS. The settled prefix is what the
-  // parser sees; everything after it is appended as plain text at the bottom, so the answer still
-  // grows every frame and only its formatting catches up on the next tick. When the stream ends the
-  // whole text is parsed once.
   // SMOOTH_STREAM: сетевые чанки сглаживаются в равномерный поток на rAF.
   const smoothContent = useSmoothStream(content, streaming);
-  const [parsedContent, setParsedContent] = useState(() => settledPrefix(content));
-  const liveContentRef = useRef(smoothContent);
-  liveContentRef.current = smoothContent;
 
-  useEffect(() => {
-    if (!streaming) {
-      setParsedContent(liveContentRef.current);
-      return;
-    }
-    const id = window.setInterval(() => {
-      const next = settledPrefix(liveContentRef.current);
-      setParsedContent((prev) => (next === prev ? prev : next));
-    }, STREAM_PARSE_INTERVAL_MS);
-    return () => window.clearInterval(id);
-  }, [streaming]);
+  const segments = useMemo(() => {
+    const parts = splitArtifacts(smoothContent, streaming);
+    if (!streaming) return parts;
+    // Закрываем незавершённые ** / ` / ~~ / ``` только в markdown-частях; содержимое артефактов
+    // не трогаем, чтобы код внутри них не искажался.
+    return parts.map((segment) =>
+      segment.kind === 'markdown' ? { ...segment, text: closeStreamingInline(segment.text) } : segment,
+    );
+  }, [smoothContent, streaming]);
 
-  // Content can shrink or be replaced (regenerate, edit, resume), and then the settled prefix is no
-  // longer a prefix at all — showing a stale tail after it would duplicate text.
-  const settled = smoothContent.startsWith(parsedContent) ? parsedContent : smoothContent;
-  const rawTail = settled === smoothContent ? '' : smoothContent.slice(settled.length);
-  const tail = streaming ? sanitizeStreamingTail(rawTail) : rawTail;
-
-  // STREAM_SANITIZER: во время стриминга закрываем незавершённые **, `, ~~ до рендера.
-  const sanitizedSettled = streaming ? closeStreamingInline(settled) : settled;
-  const segments = useMemo(() => splitArtifacts(sanitizedSettled, streaming), [sanitizedSettled, streaming]);
-
-  // ARTIFACT_ISOLATION: разбираем ВЕСЬ сглаженный текст, а не только settled-префикс.
-  // Иначе содержимое уже открытого <conexy_artifact> шло в stream-tail и протекало в чат.
-  const fullSegments = useMemo(
-    () => splitArtifacts(smoothContent, streaming),
-    [smoothContent, streaming],
-  );
-  const hasArtifact = fullSegments.some((segment) => segment.kind === 'artifact');
-  const artifactSegments = hasArtifact ? fullSegments : segments;
-  // An artifact whose opening tag is still arriving has no reliable identifier yet, so it is not
-  // registered (it is always the last one, which keeps the `messageId:index` keys stable).
   const artifacts = useMemo(
-    () => artifactSegments.flatMap((s) => (s.kind === 'artifact' && !s.artifact.pendingTag ? [s.artifact] : [])),
-    [artifactSegments],
+    () => segments.flatMap((s) => (s.kind === 'artifact' && !s.artifact.pendingTag ? [s.artifact] : [])),
+    [segments],
   );
 
   useEffect(() => {
@@ -117,9 +66,8 @@ export const AssistantContent = memo(function AssistantContent({
 
   // Like Claude: an artifact that starts arriving in the live answer opens the panel by itself
   // (desktop only — on a phone the panel is full screen and would hide the chat). A panel the user
-  // opened on something else is left alone.
-  // Only text that actually grows on screen counts as "arriving": a message restored in the
-  // streaming state after a reload must not pop the panel open by itself.
+  // opened on something else is left alone. Only text that actually grows on screen counts as
+  // "arriving": a message restored in the streaming state after a reload must not pop it open.
   const initialContent = useRef(content);
   useEffect(() => {
     if (!streaming || content === initialContent.current || !isWideScreen()) return;
@@ -133,35 +81,6 @@ export const AssistantContent = memo(function AssistantContent({
     openArtifact(artifacts[live].identifier, null, { auto: true });
   }, [streaming, content, artifacts, messageId]);
 
-  if (hasArtifact) {
-    // Полная изоляция: всё, что после открытого тега, уже внутри артефакта.
-    // В чат попадает только карточка + Markdown, который был до/после закрытых артефактов.
-    return (
-      <>
-        {fullSegments.map((segment, i) =>
-          segment.kind === 'markdown' ? (
-            <Markdown
-              key={`md-${i}`}
-              text={streaming ? closeStreamingInline(segment.text) : segment.text}
-            />
-          ) : (
-            <ArtifactCard
-              key={`artifact-${segment.index}`}
-              artifact={segment.artifact}
-              entryKey={`${messageId}:${segment.index}`}
-              interrupted={!streaming && !segment.artifact.complete}
-              onOpen={onOpenArtifact}
-            />
-          ),
-        )}
-      </>
-    );
-  }
-
-  if (segments.length === 1 && segments[0].kind === 'markdown' && !tail) {
-    return <Markdown text={segments[0].text} />;
-  }
-
   return (
     <>
       {segments.map((segment, i) =>
@@ -172,15 +91,10 @@ export const AssistantContent = memo(function AssistantContent({
             key={`artifact-${segment.index}`}
             artifact={segment.artifact}
             entryKey={`${messageId}:${segment.index}`}
+            interrupted={!streaming && !segment.artifact.complete}
             onOpen={onOpenArtifact}
           />
         ),
-      )}
-      {/* The not-yet-parsed tail of a live answer: plain text, growing every frame. */}
-      {tail && (
-        <span className="stream-tail">
-          {streaming ? <StreamingTail text={plainStreamTail(tail)} /> : tail}
-        </span>
       )}
     </>
   );

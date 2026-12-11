@@ -16,6 +16,11 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 5173,
+      // Windows/chokidar: атомарные tmp-файлы редактора (`*.tmpdir/*.tmp`) в момент записи/удаления
+      // бывают EBUSY и роняют вотчер целиком. Исключаем их из наблюдения.
+      watch: {
+        ignored: ['**/*.tmp', '**/*.tmpdir/**'],
+      },
       proxy: {
         '/api': {
           target: apiUrl,

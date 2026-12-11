@@ -4,6 +4,7 @@ import type { ChatSession } from '../types/chat';
 import type { CommandDecisionHandler } from '../types/signalr';
 import { MessageBubble } from './MessageBubble';
 import { ScrollToBottomButton } from './ScrollToBottomButton';
+import { prefersReducedMotion } from '../motion/motionConfig';
 
 interface ChatFeedProps {
   session: ChatSession | null;
@@ -31,9 +32,9 @@ interface ChatFeedProps {
   loading?: boolean;
   loadFailed?: boolean;
   onRetryLoad?: () => void;
-  // STREAM_FOLLOW: true in the agent tabs (Coder/Cowork), where the value is the live step and log
-  // feed, so the view follows it. False in plain chats (flash/pro/students), where the answer must
-  // grow without dragging the view along — see the effect below.
+  // SMART_AUTOSCROLL: флаг оставлен для совместимости с App (передаётся isAgent), но больше не
+  // меняет поведение: и агентские вкладки, и обычный чат теперь следуют за РАЗМЫШЛЕНИЕМ и
+  // фиксируются на начале ответа (см. эффект роста ниже).
   followStream?: boolean;
 }
 
@@ -59,7 +60,7 @@ export function ChatFeed({
   const scrollRef = useRef<HTMLDivElement>(null);
 
   // FOLLOW_BOTTOM: добавлено 2026-09-22
-  // `pinned` = «пользователь смотрит хвост ленты», то есть автоскролл разрешён. Держим его в ref
+  // `pinned` = «пользователь смотрит хвост ленты», то есть автоследование разрешено. Держим его в ref
   // (а не только в state), чтобы эффект слежения читал актуальное значение без перезапуска на
   // каждом изменении флага, и чтобы программный скролл не отключал сам себя.
   const pinnedRef = useRef(true);
@@ -84,6 +85,12 @@ export function ChatFeed({
   // While a programmatic smooth scroll is running, its own scroll events must not be mistaken for
   // the user moving away from the bottom — otherwise clicking the button instantly re-shows it.
   const programmaticUntilRef = useRef(0);
+  // SMART_AUTOSCROLL: rAF-цикл плавного следования за хвостом (фаза размышления).
+  const followRafRef = useRef<number | null>(null);
+  // true, пока rAF-цикл сам двигает scrollTop вниз — такие события нельзя путать с уходом юзера.
+  const autoFollowingRef = useRef(false);
+  // true, когда у текущего хода уже начался ТЕКСТ ответа — после этого следование выключено.
+  const answerStartedRef = useRef(false);
 
   // One epsilon for «мы всё ещё у хвоста»: осознанного движения вверх на 10px достаточно, чтобы
   // выключить автоследование, поэтому читающего выше пользователя больше никуда не тянет.
@@ -91,18 +98,28 @@ export function ChatFeed({
   // Кнопка «вниз» скрыта, пока пользователь в пределах 80px от низа.
   const SCROLL_BUTTON_THRESHOLD_PX = 80;
 
-  /** Instant scroll (no animation) — used when following the stream token by token. */
+  /** Instant scroll (no animation) — смена сессии, новый ход, resize/клавиатура. */
   const jumpToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    if (followRafRef.current !== null) {
+      cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = null;
+    }
+    autoFollowingRef.current = false;
     el.scrollTop = el.scrollHeight;
   }, []);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    if (Date.now() < programmaticUntilRef.current) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (Date.now() < programmaticUntilRef.current) return;
+    // Пока rAF-цикл сам ведёт scrollTop вниз — пин по расстоянию не пересчитываем.
+    if (autoFollowingRef.current) {
+      setShowScrollButton(distance > SCROLL_BUTTON_THRESHOLD_PX);
+      return;
+    }
     pinnedRef.current = distance <= MANUAL_SCROLL_EPSILON_PX;
     setShowScrollButton(distance > SCROLL_BUTTON_THRESHOLD_PX);
   }, []);
@@ -111,10 +128,72 @@ export function ChatFeed({
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    if (followRafRef.current !== null) {
+      cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = null;
+    }
+    autoFollowingRef.current = false;
     pinnedRef.current = true;
     setShowScrollButton(false);
     programmaticUntilRef.current = Date.now() + 800;
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    el.scrollTo({ top: el.scrollHeight, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  }, []);
+
+  // SMART_AUTOSCROLL: плавное следование за хвостом (фаза размышления). Каждый кадр lerp-им
+  // scrollTop к низу с отступом ~48px, поэтому экран мягко «течёт» вниз и не прилипает жёстко на
+  // каждый токен. При prefers-reduced-motion — мгновенный снэп.
+  const followBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (prefersReducedMotion()) {
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (followRafRef.current !== null) return;
+    autoFollowingRef.current = true;
+    const tick = () => {
+      const node = scrollRef.current;
+      if (!node || !pinnedRef.current) {
+        followRafRef.current = null;
+        autoFollowingRef.current = false;
+        return;
+      }
+      const target = node.scrollHeight - node.clientHeight - 48;
+      if (node.scrollTop >= target - 1) {
+        followRafRef.current = null;
+        autoFollowingRef.current = false;
+        return;
+      }
+      node.scrollTop += (target - node.scrollTop) * 0.2;
+      followRafRef.current = requestAnimationFrame(tick);
+    };
+    followRafRef.current = requestAnimationFrame(tick);
+  }, []);
+
+  // SMART_AUTOSCROLL: один раз при старте ответа мягко доскролливаем до низа (где начинается ответ)
+  // и фиксируемся — дальше длинный ответ печатается ниже, не утягивая экран.
+  const revealAnswerStart = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (followRafRef.current !== null) {
+      cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = null;
+    }
+    autoFollowingRef.current = false;
+    pinnedRef.current = false;
+    programmaticUntilRef.current = Date.now() + 800;
+    if (prefersReducedMotion()) el.scrollTop = el.scrollHeight;
+    else el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, []);
+
+  // Касание/тап/колесо вверх мгновенно гасят следование — не ждём события scroll.
+  const stopUserFollow = useCallback(() => {
+    if (followRafRef.current !== null) {
+      cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = null;
+    }
+    autoFollowingRef.current = false;
+    pinnedRef.current = false;
   }, []);
 
   // Snap to the bottom (no animation) when switching sessions, and start following again —
@@ -122,6 +201,7 @@ export function ChatFeed({
   useEffect(() => {
     if (prevSessionIdRef.current !== sessionId) {
       prevSessionIdRef.current = sessionId;
+      answerStartedRef.current = false;
       pinnedRef.current = true;
       setShowScrollButton(false);
       jumpToBottom();
@@ -130,9 +210,6 @@ export function ChatFeed({
 
   // FOLLOW_BOTTOM: единый ключ «в ленте что-то выросло», и ключ «появился новый ход». Разделены
   // намеренно: реакция на них разная (см. эффекты ниже).
-  // Ключ роста покрывает и стриминг текста, и thinking, и компактный таймлайн шагов, и карточки
-  // подтверждения — раньше слежение зависело только от длины текста и thinking, поэтому новые шаги
-  // агента, карточки команд и todo-план выталкивали контент вниз без прокрутки.
   const turnKey = `${messageCount}|${lastMessage?.id ?? ''}`;
   const growthKey = [
     lastMessage?.content.length ?? 0,
@@ -150,31 +227,36 @@ export function ChatFeed({
   useEffect(() => {
     if (prevTurnKeyRef.current === turnKey) return;
     prevTurnKeyRef.current = turnKey;
+    answerStartedRef.current = false;
     pinnedRef.current = true;
     setShowScrollButton(false);
     jumpToBottom();
   }, [turnKey, jumpToBottom]);
 
-  // STREAM_FOLLOW: что делать, пока растёт ответ.
-  //   агентские вкладки (followStream) — держим хвост в поле зрения: там ценность в живом потоке
-  //   шагов и логов;
-  //   обычный чат — НЕ следуем. Экран остаётся там, куда его поставил новый ход, поэтому ответ
-  //   можно читать с первой строки, пока он печатается. Рост здесь только снимает флаг «мы внизу»,
-  //   из-за чего обработчик изменения размеров ниже перестаёт дёргать вид при показе клавиатуры.
+  // SMART_AUTOSCROLL (как в DeepSeek):
+  //   фаза размышления/инструментов — экран плавно следует за хвостом;
+  //   как только начался текст ответа — один раз показываем начало ответа и ФИКСИРУЕМСЯ:
+  //   длинный ответ печатается ниже и не утягивает пользователя вниз.
+  //   Прокрутил вверх/вниз (или коснулся) — следование сразу выключается (см. handleScroll/touch).
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (followStream) {
-      if (pinnedRef.current) jumpToBottom();
+    const msg = lastMessage;
+    if (!msg || msg.status !== 'streaming') return;
+    const answerStarted = (msg.content?.length ?? 0) > 0;
+    if (answerStarted) {
+      if (!answerStartedRef.current) {
+        answerStartedRef.current = true;
+        revealAnswerStart();
+      }
+      // Ответ растёт ниже зафиксированного вида: кнопка «вниз» должна честно появляться.
+      const el = scrollRef.current;
+      if (el) {
+        const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+        setShowScrollButton(distance > SCROLL_BUTTON_THRESHOLD_PX);
+      }
       return;
     }
-    if (!pinnedRef.current) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distance > MANUAL_SCROLL_EPSILON_PX) {
-      pinnedRef.current = false;
-      setShowScrollButton(true);
-    }
-  }, [growthKey, followStream, jumpToBottom]);
+    if (pinnedRef.current) followBottom();
+  }, [growthKey, followBottom, revealAnswerStart]);
 
   // Keep the pin honest when the viewport or content box changes without a scroll event
   // (window resize, mobile keyboard opening, opening the sidebar).
@@ -244,7 +326,19 @@ export function ChatFeed({
     // The wrapper is the positioning context for the scroll button: it must sit OUTSIDE the
     // scrollable `.feed`, otherwise the button would scroll away with the content.
     <div className="chat-feed-wrap">
-      <div className="feed" ref={scrollRef} onScroll={handleScroll}>
+      <div
+        className="feed"
+        ref={scrollRef}
+        onScroll={handleScroll}
+        onTouchStart={stopUserFollow}
+        onPointerDown={(e) => {
+          if (e.pointerType !== 'touch' && e.button !== 0) return;
+          stopUserFollow();
+        }}
+        onWheel={(e) => {
+          if (e.deltaY < 0) stopUserFollow();
+        }}
+      >
         {session.messages.map((m, index) => (
           <MessageBubble
             key={m.id}
