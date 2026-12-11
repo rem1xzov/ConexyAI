@@ -38,6 +38,10 @@ internal static class IslandWindow
     // страницы показывают рабочий стол под островком.
     private const uint WsExNoRedirectionBitmap = 0x00200000;
     private const uint WsPopup = 0x80000000;
+    // ISLAND_WV2_VISIBLE: окно создаём СРАЗУ видимым. Иначе WebView2 создаёт свои дочерние HWND
+    // (Chrome_WidgetWin_0 / Chrome_RenderWidgetHostHWND) скрытыми (без WS_VISIBLE) — и после
+    // ShowWindow(родителя) контент так и не отрисовывается: окно показывает пустой чёрный фон.
+    private const uint WsVisible = 0x10000000;
     private const int VkLeftButton = 0x01;
     // ISLAND_MEDIA: виртуальные коды мультимедийных клавиш Windows (постим через keybd_event).
     private const byte VkMediaPrevTrack = 0xB1;
@@ -350,7 +354,7 @@ internal static class IslandWindow
             RegisterClass(ref wc);
             _native = CreateWindowEx(
                 WsExNoRedirectionBitmap | WsExToolWindow | WsExTopmost,
-                NativeClass, WindowTitle, WsPopup,
+                NativeClass, WindowTitle, WsPopup | WsVisible,
                 0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
             if (_native == IntPtr.Zero)
             {
@@ -366,9 +370,7 @@ internal static class IslandWindow
             {
                 AdditionalBrowserArguments =
                     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection " +
-                    "--autoplay-policy=no-user-gesture-required " +
-                    "--embedded-browser-webview-dpi-awareness=2 " +
-                    "--no-proxy-server",
+                    "--autoplay-policy=no-user-gesture-required",
             };
             // ISLAND_WV2_PUMP: CreateCoreWebView2ControllerAsync завершается через сообщения окна;
             // блокирующий .GetResult() на STA-потоке ДО старта message-loop даёт deadlock. Поэтому во
@@ -409,6 +411,10 @@ internal static class IslandWindow
                     try { runCts.Cancel(); } catch (ObjectDisposedException) { }
                 }
             };
+
+            // ISLAND_DIAG: смотрим, реально ли пилюля отрисована (rect/фон/opacity/вьюпорт).
+            WaitWithPump(controller.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                "try{setTimeout(function(){var w=window.chrome&&window.chrome.webview;if(!w||!w.postMessage)return;var el=document.querySelector('.island__content');var isl=document.querySelector('.island');var cs=el?getComputedStyle(el):null;var st=isl?getComputedStyle(isl):null;var r=el?el.getBoundingClientRect():null;w.postMessage(JSON.stringify({t:'diag',w:r?Math.round(r.width):-1,h:r?Math.round(r.height):-1,x:r?Math.round(r.left):-1,y:r?Math.round(r.top):-1,bg:cs?cs.backgroundColor:'none',op:cs?cs.opacity:'none',disp:cs?cs.display:'none',idlDisplay:st?st.display:'none',idlOpacity:st?st.opacity:'none',idlTransform:st?st.transform:'none',bodyBg:getComputedStyle(document.body).backgroundColor,vw:window.innerWidth,vh:window.innerHeight}));},6000);}catch(e){}"));
 
             controller.CoreWebView2.Navigate(url);
             connected = true;
