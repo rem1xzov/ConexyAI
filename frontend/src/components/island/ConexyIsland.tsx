@@ -834,7 +834,12 @@ export function ConexyIsland(props: ConexyIslandProps) {
       last = next;
       try { console.log('@@island ' + next); } catch { /* ignore */ }
     };
-    raf = requestAnimationFrame(tick);
+    // ISLAND_FIRST_SIZE: пока нативное окно создано 1x1 и не показано (ShowWindow вызывается только
+    // после первого size), WebView2 считает страницу hidden и ПАУЗИТ requestAnimationFrame — rAF-цикл
+    // не тикает, и size никогда не доходит до демона (deadlock: окно не покажется без size, а size
+    // не отправится без rAF). Поэтому первый замер/отправку делаем синхронно; rAF остаётся для живых
+    // апдейтов геометрии уже после показа окна.
+    tick();
     return () => cancelAnimationFrame(raf);
   }, [standalone, keyColor, collapsedNow, settings.scale, postHost]);
 
