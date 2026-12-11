@@ -50,6 +50,36 @@ public static class AgentToolRedirect
         return null;
     }
 
+    /// <summary>
+    /// LOCAL_GIT: является ли команда git-операцией (push/pull/clone/ветки/коммит…). На ПК git идёт
+    /// через `bash`, а не через `github_action`, и TOOL_INTEGRITY должен видеть эту работу фактом.
+    /// Разбор тот же, что в <see cref="RefusedBashCommand"/>: сегменты, обёртки, подкоманда после опций.
+    /// </summary>
+    public static bool IsGitOperation(string? command)
+    {
+        if (string.IsNullOrWhiteSpace(command)) return false;
+
+        foreach (var raw in SegmentSplitter.Split(command))
+        {
+            var segment = Wrapper.Replace(raw, string.Empty).Trim();
+            if (segment.Length == 0) continue;
+
+            var words = segment.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0) continue;
+
+            var first = words[0].ToLowerInvariant();
+            if (first is "gh" or "gh.exe" or "gh.cmd") return true;
+            if (first is not ("git" or "git.exe" or "git.cmd")) continue;
+
+            var sub = GitSubcommand(words);
+            if (sub is "clone" or "fetch" or "pull" or "push" or "commit" or "merge" or "rebase"
+                or "tag" or "branch" or "switch" or "checkout" or "submodule" or "ls-remote")
+                return true;
+        }
+
+        return false;
+    }
+
     private static string? Classify(string segment, string[] words)
     {
         var first = words[0].ToLowerInvariant();

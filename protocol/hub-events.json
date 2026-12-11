@@ -484,6 +484,14 @@
       "clients": ["desktop"]
     },
     {
+      "name": "RegisterDeviceGit",
+      "direction": "client-to-server",
+      "kind": "hub-method",
+      "args": ["bool available", "string? version"],
+      "returns": "Task<bool>",
+      "clients": ["desktop"]
+    },
+    {
       "name": "RegisterDeviceMode",
       "direction": "client-to-server",
       "kind": "hub-method",

@@ -58,6 +58,7 @@ export const HubMethods = {
   RegisterDesktopDefault: 'RegisterDesktopDefault',
   RegisterDevice: 'RegisterDevice',
   RegisterDeviceControl: 'RegisterDeviceControl',
+  RegisterDeviceGit: 'RegisterDeviceGit',
   RegisterDeviceMode: 'RegisterDeviceMode',
   RegisterDeviceProjects: 'RegisterDeviceProjects',
   RegisterDeviceTools: 'RegisterDeviceTools',

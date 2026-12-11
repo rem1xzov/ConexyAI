@@ -301,6 +301,17 @@ public sealed class AgentSession : IAsyncDisposable
             Environment.MachineName,
             System.Runtime.InteropServices.RuntimeInformation.OSDescription + (Tools.ShellTool.HasPwsh ? " · PowerShell 7" : string.Empty),
             _tools?.Root ?? _device.DefaultRoot ?? string.Empty);
+        // LOCAL_GIT: от наличия git на ПК зависит, пойдут ли GitHub-операции локальным git (без токена)
+        // или через `github_api` с Personal Access Token.
+        try
+        {
+            var (hasGit, gitVersion) = Tools.GitProbe.Detect();
+            await _hub.InvokeAsync(HubMethods.RegisterDeviceGit, hasGit, gitVersion);
+        }
+        catch (Microsoft.AspNetCore.SignalR.HubException)
+        {
+            // Старый сервер без этого метода: он будет считать, что git нет, и попросит токен.
+        }
         try
         {
             await _hub.InvokeAsync(HubMethods.RegisterDeviceMode, DaemonMode ? "daemon" : "interactive");

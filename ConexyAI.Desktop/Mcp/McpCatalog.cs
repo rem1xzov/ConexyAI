@@ -107,9 +107,11 @@ public static class McpCatalog
         Remote("github", "GitHub (официальный)",
             "Репозитории, issues, pull request, Actions, code scanning, проекты — весь GitHub через официальный сервер. Агент и без него умеет клонировать и пушить; этот добавляет API.",
             "https://api.githubcopilot.com/mcp/", "Разработка",
-            inputs: [new("GITHUB_PAT", "Personal access token GitHub", "github.com/settings/tokens → fine-grained token с нужными правами (чтение — Metadata, Issues, Pull requests).")],
+            inputs: [new("GITHUB_PAT", "Personal access token GitHub", "github.com/settings/tokens → fine-grained token с нужными правами (чтение — Metadata, Issues, Pull requests). Нужен только для API: клонирование, pull и push на десктопе идут через локальный git без токена.")],
             headers: new() { ["Authorization"] = "Bearer ${secret:GITHUB_PAT}" },
-            note: ForeignNote),
+            // LOCAL_GIT: без токена git-операции на ПК уже работают через локальный git, поэтому PAT
+            // здесь — только про API GitHub, а не про «вообще GitHub».
+            note: "Клонирование, pull и push на десктопе работают без токена — их выполняет локальный git с доступами ПК. GITHUB_PAT нужен только для API: issues, pull request, Actions. " + ForeignNote),
 
         Remote("sentry", "Sentry",
             "Ошибки и падения из продакшена: агент читает стектрейсы, события и issues и сразу чинит код. Вход в браузере, токен копировать не нужно.",

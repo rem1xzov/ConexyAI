@@ -2370,7 +2370,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 // ANTI_LIE: модель заявляет о GitHub-операции, которой не было — это не финал, а отказ:
                 // отправляем на доработку (сделай реально или скажи честно), а не завершаем с пассивной
                 // припиской, которую пользователь читает уже после вранья.
-                var integrityNote = BuildToolIntegrityNote(executedToolCounts, toolFailureCounts, finalText);
+                var integrityNote = BuildToolIntegrityNote(executedToolCounts, toolFailureCounts, finalText, _localGitCalls, _localGitFailures);
                 if (integrityNote is not null && claimPushbacks < MaxClaimPushbacks)
                 {
                     claimPushbacks++;
@@ -2555,7 +2555,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
                 // TOOL_INTEGRITY: машинная (не модельная) приписка о том, что реально вызывалось.
                 // Считается по ИТОГОВОМУ ответу: сохранённый черновик тоже может заявлять «push прошёл».
-                var answerIntegrityNote = BuildToolIntegrityNote(executedToolCounts, toolFailureCounts, answer);
+                var answerIntegrityNote = BuildToolIntegrityNote(executedToolCounts, toolFailureCounts, answer, _localGitCalls, _localGitFailures);
                 // TOKEN_SOFT_LIMIT: если по ходу прогона лимит был превышен, сообщаем об этом припиской —
                 // но задача уже доведена до конца (прогон не обрывался).
                 var naturalTokenNote = tokenBudgetExceeded ? TokenLimitNote(remainingTokens, runTokens, poolResetsAt) : null;
@@ -3234,7 +3234,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         // TOKEN_SOFT_LIMIT: изменено 2026-10-06 — прогон больше НЕ обрывается на лимите, поэтому
         // приписка сообщает, что задача всё же доведена до конца.
         var tokenLimitNote = tokenBudgetExceeded ? TokenLimitNote(remainingTokens, runTokens, poolResetsAt) : null;
-        var stopIntegrityNote = BuildToolIntegrityNote(executedToolCounts, toolFailureCounts, accumulated);
+        var stopIntegrityNote = BuildToolIntegrityNote(executedToolCounts, toolFailureCounts, accumulated, _localGitCalls, _localGitFailures);
         // COMPLETION_GUARD: прогон оборван пределом шагов или бюджетом ошибок, а улики остались —
         // приписка не даёт выдать это за подтверждённый результат.
         var stopCompletionNote = AgentCompletionGuard.BuildNote(completionGuard.Inspect());
@@ -3315,6 +3315,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
         ? $"Инструмент '{tool}' не выполнен: связь с ПК потеряна. Не вызывай инструменты ПК и не повторяй попытки — " +
           "сразу напиши пользователю, что нужно открыть ConexyAI Desktop заново и повторить задачу."
         : null;
+
+    // LOCAL_GIT: установлен ли git на ПК пользователя. С ним GitHub-операции идут локальным git через
+    // `bash: git ...` (без Personal Access Token), и TOOL_INTEGRITY должен видеть их как реальную работу.
+    private bool DeviceHasGit() => _job.UseDevice && _deviceBridge?.GetInfo(_job.UserId)?.HasGit == true;
+
+    // LOCAL_GIT: счётчики git-команд, выполненных локальным git на ПК (bash/terminal_exec).
+    private int _localGitCalls;
+    private int _localGitFailures;
 
     /// <summary>Плашка «что делаю сейчас» для вызова на ПК: задача не выглядит зависшей.</summary>
     private static string DeviceToolLabel(string tool) => tool switch
@@ -3687,7 +3695,9 @@ public class ConexyAgentRunner : IConexyAgentRunner
     private string? BuildToolIntegrityNote(
         IReadOnlyDictionary<string, int> executedTools,
         IReadOnlyDictionary<string, int> failedTools,
-        string? finalText)
+        string? finalText,
+        int localGitCalls,
+        int localGitFailures)
     {
         // Только там, где github_action вообще доступен: иначе упоминание git в обычном ответе
         // приводило бы к ложной («опровергающей») приписке.
@@ -3702,13 +3712,22 @@ public class ConexyAgentRunner : IConexyAgentRunner
         if (DenialMarkers.Any(m => finalText.Contains(m, StringComparison.OrdinalIgnoreCase)))
             return null;
 
-        var githubCalls = executedTools.GetValueOrDefault("github_action");
-        var githubFailures = failedTools.GetValueOrDefault("github_action");
+        // LOCAL_GIT: на ПК git-операции идут через `bash: git ...`, а не через github_action.
+        var localGit = DeviceHasGit();
+        var githubCalls = localGit ? localGitCalls : executedTools.GetValueOrDefault("github_action");
+        var githubFailures = localGit ? localGitFailures : failedTools.GetValueOrDefault("github_action");
+        // API-операции (issues/PR/Actions) тоже доказывают реальную работу с GitHub — их ложью не считаем.
+        if (localGit)
+        {
+            githubCalls += executedTools.GetValueOrDefault("github_api");
+            githubFailures += failedTools.GetValueOrDefault("github_api");
+        }
+        var toolLabel = localGit ? "локальный git (`bash: git ...`)" : "`github_action`";
 
         if (githubCalls == 0)
         {
             return executedTools.Count > 0
-                ? "Проверено системой: за этот прогон инструмент `github_action` не вызывался ни разу — " +
+                ? $"Проверено системой: за этот прогон {toolLabel} не вызывался ни разу — " +
                   "если в ответе выше сказано, что операции с GitHub (клонирование, ветки, push, PR) выполнены, это неверно."
                 : "Проверено системой: за этот прогон не было вызвано ни одного инструмента — " +
                   "если в ответе выше сказано, что что-то было запущено или выполнено, это неверно.";
@@ -3716,7 +3735,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
         if (githubFailures >= githubCalls)
         {
-            return $"Проверено системой: все вызовы `github_action` ({githubCalls}) завершились ошибкой — " +
+            return $"Проверено системой: все вызовы {toolLabel} ({githubCalls}) завершились ошибкой — " +
                    "операция с GitHub не выполнена, даже если в ответе сказано иначе.";
         }
 
@@ -5125,6 +5144,15 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     if (feedVisible)
                         await SendToolActionAsync(taskId, name, feedCommand, "started", DeviceToolLabel(name), null, ct, feedPath);
                     var outcome = await _deviceBridge.ExecuteAsync(_job.UserId, taskId, name, toolCall.Function.Arguments, ct, _job.DeviceProjectId, _job.RemoteApprovals);
+                    // LOCAL_GIT: на ПК git-операции идут через `bash: git ...` (github_action не выдаётся).
+                    // TOOL_INTEGRITY должен видеть их как реальные вызовы, иначе успешный push объявлялся бы ложью.
+                    if ((name is "bash" or "terminal_exec") && AgentToolRedirect.IsGitOperation(GetString(root, "command")))
+                    {
+                        _localGitCalls++;
+                        // Отказ человека — тоже «операция не выполнена»: успехом для TOOL_INTEGRITY он не считается.
+                        if (outcome.IsError)
+                            _localGitFailures++;
+                    }
                     if (feedVisible)
                     {
                         var rejected = outcome.IsError && IsUserDecline(outcome.Output);
@@ -5157,6 +5185,18 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
                 if (IsServerSandboxOnlyTool(name))
                 {
+                    // LOCAL_GIT: на ПК с установленным git `github_action` не нужен — git-операции идут
+                    // локальным git без токена; отказ должен вести именно туда, а не просить PAT.
+                    if (name == "github_action" && DeviceHasGit())
+                    {
+                        return new ConexyToolResult(
+                            toolCall.Id,
+                            "`github_action` в десктопном режиме не выдаётся: ты на ПК пользователя. " +
+                            "Git-операции выполняй локальным git через `bash: git ...` — Personal Access Token для них НЕ нужен " +
+                            "(доступы берутся из настроек git на ПК). Токен нужен только для API GitHub " +
+                            "(issues, pull request через API, Actions) — это `github_api`.",
+                            true);
+                    }
                     return new ConexyToolResult(
                         toolCall.Id,
                         $"Инструмент '{name}' недоступен в десктопном режиме: работа идёт с файлами на ПК пользователя. " +
@@ -7579,12 +7619,21 @@ public class ConexyAgentRunner : IConexyAgentRunner
         var token = ResolveGitHubToken();
 
         if (string.IsNullOrWhiteSpace(token))
+        {
+            // LOCAL_GIT: на ПК с git токен нужен только для API; git-операции уже доступны локальным git,
+            // и просить PAT «вообще для GitHub» нельзя.
+            var localGit = DeviceHasGit()
+                ? " На этом ПК установлен git: операции clone/fetch/pull/push/ветки/коммит уже выполняются " +
+                  "локальным git через `bash: git ...` БЕЗ токена — не проси PAT ради них."
+                : string.Empty;
             return new ConexyToolResult(
                 toolCall.Id,
                 "GitHub token is not configured. Stop and tell the user: open Settings → GitHub in the app, " +
                 "paste a Personal Access Token (classic with the 'repo' and 'workflow' scopes, or fine-grained with " +
-                "Contents, Issues, Pull requests and Actions) and repeat the request.",
+                "Contents, Issues, Pull requests and Actions) and repeat the request." +
+                localGit,
                 true);
+        }
 
         var context = new GitHubApiContext(
             _job.ChatId,

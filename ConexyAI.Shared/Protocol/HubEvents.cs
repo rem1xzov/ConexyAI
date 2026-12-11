@@ -112,6 +112,8 @@ public static class HubMethods
     public const string RegisterDevice = "RegisterDevice";
     /// <summary>client-to-server hub method; args: bool fullControl; returns: Task&lt;bool&gt;; clients: desktop.</summary>
     public const string RegisterDeviceControl = "RegisterDeviceControl";
+    /// <summary>client-to-server hub method; args: bool available, string? version; returns: Task&lt;bool&gt;; clients: desktop.</summary>
+    public const string RegisterDeviceGit = "RegisterDeviceGit";
     /// <summary>client-to-server hub method; args: string? mode; returns: Task&lt;bool&gt;; clients: desktop.</summary>
     public const string RegisterDeviceMode = "RegisterDeviceMode";
     /// <summary>client-to-server hub method; args: string projectsJson; returns: Task&lt;bool&gt;; clients: desktop.</summary>

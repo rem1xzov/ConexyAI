@@ -13,7 +13,20 @@ namespace ConexyAI.Service.Device;
 public sealed record DeviceToolOutcome(string Output, bool IsError);
 
 /// <summary>Сведения о подключённом устройстве — для промпта агента.</summary>
-public sealed record DeviceInfo(string Name, string Os, string Workspace, IReadOnlyList<DeviceProject>? Projects = null, bool FullControl = false, bool VisualDefault = false);
+/// <param name="HasGit">
+/// LOCAL_GIT: на ПК установлен git — агент выполняет git-операции локальным git (с доступами ПК),
+/// без Personal Access Token. <c>null</c> — клиент ещё не прислал проверку (старая версия): промпт
+/// остаётся прежним, а не объявляет git отсутствующим.
+/// </param>
+public sealed record DeviceInfo(
+    string Name,
+    string Os,
+    string Workspace,
+    IReadOnlyList<DeviceProject>? Projects = null,
+    bool FullControl = false,
+    bool VisualDefault = false,
+    bool? HasGit = null,
+    string? GitVersion = null);
 
 // WEB_DEVICE: добавлено 2026-10-18 — проект (папка) на ПК, который можно выбрать из веба.
 public sealed record DeviceProject(string Id, string Name, string? Path);
@@ -44,6 +57,9 @@ public interface IDeviceToolBridge
 
     /// <summary>VISUAL_DESKTOP: что пользователь выбрал открывать при обычном запуске клиента (окно/консоль).</summary>
     bool SetVisualDefault(Guid userId, string connectionId, bool visualDefault);
+
+    /// <summary>LOCAL_GIT: на ПК установлен git (версия — как её печатает `git --version`).</summary>
+    bool SetGit(Guid userId, string connectionId, bool hasGit, string? version);
 
     /// <summary>
     /// Снимает подключение при разрыве; ждущие вызовы этого подключения завершаются ошибкой.
@@ -109,6 +125,11 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
 
         // VISUAL_DESKTOP: выбранный по умолчанию режим запуска (true — визуальное окно).
         public bool VisualDefault { get; init; }
+
+        // LOCAL_GIT: git установлен на ПК — GitHub-операции идут локальным git, а не через токен.
+        // null — клиент ещё не сообщал (старая версия): промпт остаётся прежним.
+        public bool? HasGit { get; init; }
+        public string? GitVersion { get; init; }
     }
 
     /// <summary>Все подключения пользователя: одно окно могло переподключиться, пока демон ещё жив.</summary>
@@ -181,7 +202,9 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
     }
 
     public DeviceInfo? GetInfo(Guid userId) =>
-        Active(userId) is { } d ? new DeviceInfo(d.Name, d.Os, d.Workspace, d.Projects, d.FullControl, d.VisualDefault) : null;
+        Active(userId) is { } d
+            ? new DeviceInfo(d.Name, d.Os, d.Workspace, d.Projects, d.FullControl, d.VisualDefault, d.HasGit, d.GitVersion)
+            : null;
 
     public bool IsDeviceConnection(Guid userId, string connectionId) =>
         _devices.TryGetValue(userId, out var set) && set.ByConnection.ContainsKey(connectionId);
@@ -298,6 +321,17 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
         if (!Update(userId, connectionId, d => d with { VisualDefault = visualDefault }))
             return false;
         _logger.LogInformation("Desktop default launch mode: user={UserId} visual={Visual}", userId, visualDefault);
+        return true;
+    }
+
+    // LOCAL_GIT: без git на ПК агент не может выполнить clone/pull/push локально и обязан просить токен.
+    // Версия — короткая строка из `git --version`; в промпт она приходит только как подсказка модели.
+    public bool SetGit(Guid userId, string connectionId, bool hasGit, string? version)
+    {
+        var clean = Clean(version, 40);
+        if (!Update(userId, connectionId, d => d with { HasGit = hasGit, GitVersion = clean.Length == 0 ? null : clean }))
+            return false;
+        _logger.LogInformation("Desktop device git: user={UserId} available={Available} version={Version}", userId, hasGit, clean);
         return true;
     }
 

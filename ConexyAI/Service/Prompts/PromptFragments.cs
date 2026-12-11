@@ -224,7 +224,7 @@ public static class PromptFragments
 
     // DESKTOP_AGENT: добавлено 2026-10-15 — в десктопном режиме агент работает не в Linux-песочнице, а на ПК
     // пользователя. Без этого он пишет bash-команды для PowerShell и искать файлы не в той папке.
-    public static string DesktopEnvironment(string os, string workspace, string deviceName, bool fullControl = false)
+    public static string DesktopEnvironment(string os, string workspace, string deviceName, bool fullControl = false, bool? hasGit = null, string? gitVersion = null)
     {
         var isWindows = os.Contains("windows", StringComparison.OrdinalIgnoreCase);
         var pwsh7 = os.Contains("PowerShell 7", StringComparison.OrdinalIgnoreCase);
@@ -235,6 +235,21 @@ public static class PromptFragments
               "Для поиска/чтения/правки файлов бери `grep`, `glob`, `file_read`, `apply_patch`, а `bash` — только для сборки, тестов и git. " +
               "Каждый вызов — новая оболочка: `cd` не сохраняется, для подпапки передавай параметр `cwd` (например `cwd: \"frontend\"`)."
             : "Команды `bash` выполняются в `/bin/sh`. Каждый вызов — новая оболочка; для подпапки передавай `cwd`.";
+
+        // LOCAL_GIT: клиент сообщил, установлен ли на ПК git (см. RegisterDeviceGit). От этого зависит,
+        // идёт ли GitHub локальным git без токена или нужен Personal Access Token через `github_api`.
+        var gitRule = hasGit switch
+        {
+            true => "git установлен — git-операции выполняй через `bash: git ...` без Personal Access Token",
+            false => "git не установлен — сначала поставь его (блок «Git на ПК не найден»)",
+            null => "для git используй `bash: git ...` (у пользователя уже настроены его доступы; если на сайте сохранён GitHub-токен, push/pull на github.com уже авторизован им)",
+        };
+        var gitBlock = hasGit switch
+        {
+            true => GitWithoutTokenBlock(gitVersion),
+            false => GitMissingBlock,
+            _ => string.Empty,
+        };
 
         return
             "## Режим десктопа\n" +
@@ -249,10 +264,11 @@ public static class PromptFragments
             // DESKTOP_AGENT: аудит 2026-11-30 — серверные browser_*/take_screenshot/start_service/github_action
             // в десктопном прогоне не выдаются, но устав всё ещё советовал их вызывать: модель тратила шаги
             // на гарантированные отказы. Этот блок прямо отменяет те строки для текущего прогона.
-            "- В этом прогоне серверные `browser_*`, `take_screenshot`, `start_service`/`stop_service` и `github_action` НЕ выданы: строки устава про них не действуют, не вызывай их и не считай их отсутствие ошибкой. Вместо браузера — `page_screenshot` / `screen_capture` / `window_list` / computer-use, вместо `start_service` — `bg_start`, для git — `bash: git ...`.\n" +
+            "- В этом прогоне серверные `browser_*`, `take_screenshot`, `start_service`/`stop_service` и `github_action` НЕ выданы: строки устава про них не действуют, не вызывай их и не считай их отсутствие ошибкой. Вместо браузера — `page_screenshot` / `screen_capture` / `window_list` / computer-use, вместо `start_service` — `bg_start`.\n" +
             "Каждую команду (кроме чтения) подтверждает человек; если он отклонил — не повторяй, спроси. " +
-            "Серверные `browser_*`, `start_service`, `take_screenshot`, документы и `github_action` здесь недоступны — вместо них инструменты ПК (ниже); для git используй `bash: git ...` (у пользователя уже настроены его доступы; если на сайте сохранён GitHub-токен, push/pull на github.com уже авторизован им). " +
+            "Серверные `browser_*`, `start_service`, `take_screenshot`, документы и `github_action` здесь недоступны — вместо них инструменты ПК (ниже); " + gitRule + ". " +
                         "Токены и переменные окружения не выводи и не записывай в файлы. MCP-инструменты пользователя доступны как обычно.\n" +
+            gitBlock +
             "### Инструменты ПК\n" +
             "- Сервисы (бекенд, фронтенд, `docker compose up`, локальная БД) запускай через `bg_start` — не через `bash`: bash ждёт завершения и упадёт по таймауту. Вывод — `bg_logs`, остановка — `bg_stop`.\n" +
             "- Проверка работы: `http_request` (любой адрес, в т.ч. http://localhost:<порт>) и `page_screenshot` — снимок страницы в браузере ПК, картинка приходит тебе. Дождись, пока сервис поднимется (`bg_logs` / `http_request`), прежде чем снимать.\n" +
@@ -297,6 +313,31 @@ public static class PromptFragments
                 // установку, скачивание; агент не должен просить разрешение текстом.
                 " Команды, скачивание и установка программ в этом режиме выполняются сразу, без карточки подтверждения на каждое действие — не проси разрешение текстом и не переспрашивай. Спрашивает только необратимое (удаление и откат файлов) и чувствительное (письма, сторонние MCP-инструменты); отказ там окончателен." : string.Empty);
     }
+
+    // LOCAL_GIT: git на ПК найден — GitHub-операции, которые умеет git, доступны без Personal Access Token.
+    private static string GitWithoutTokenBlock(string? gitVersion) =>
+        "### Git и GitHub без токена\n" +
+        "Ты на ПК пользователя, и здесь установлен git" +
+        (string.IsNullOrWhiteSpace(gitVersion) ? string.Empty : " " + gitVersion) + ". " +
+        "Все операции, которые умеет сам git — `clone`, `fetch`, `pull`, `push`, `branch`/`switch`, " +
+        "`commit`, `merge`, `tag` — выполняй через `bash: git ...`. " +
+        "Personal Access Token для них НЕ нужен: доступы берутся из настроек git на ПК (credential manager/SSH), " +
+        "а сохранённый на сайте токен клиент сам подставит в команду, если он есть.\n" +
+        "Не проси PAT ради git-операций и не ищи его в `.git-credentials`/`.netrc` — чтение секретов запрещено политикой. " +
+        "Токен нужен только для API GitHub: issues, pull request через API, Actions/CI, review (`github_api` или MCP-сервер GitHub). " +
+        "Если задача требует именно API, а токена нет, — скажи это одной фразой и предложи git-путь, если он покрывает задачу. " +
+        "Если git установлен, но push/pull отвечает отказом доступа (authentication failed), не проси PAT сразу: " +
+        "скажи, что нужно войти в GitHub на этом ПК (Git Credential Manager/SSH) — или, если вход не настраивается, добавить токен в Настройки → GitHub.\n" +
+        "Строки устава «в песочнице НЕТ git-креденшелов» и «добавь Personal Access Token: Настройки → GitHub» " +
+        "к этому прогону не относятся: ты не в песочнице.\n";
+
+    // LOCAL_GIT: git на ПК не найден — единственный путь к GitHub — установить git или добавить токен.
+    private const string GitMissingBlock =
+        "### Git на ПК не найден\n" +
+        "`git` не установлен. Для clone/pull/push сначала поставь Git: `install_software` с id `Git.Git` — " +
+        "после установки он доступен в следующей команде без перезапуска клиента. " +
+        "Пока git нет, `bash: git ...` не сработает, а `github_api` требует Personal Access Token (Настройки → GitHub). " +
+        "Не проси PAT, не попробовав установить git, если задача — git-операции.\n";
 
     /// <summary>
     /// WORK_STYLE: добавлено 2026-10-15 — агент по каждому сообщению перечитывал проект заново и заканчивал ход

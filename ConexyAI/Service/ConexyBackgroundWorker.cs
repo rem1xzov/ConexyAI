@@ -58,7 +58,10 @@ public class ConexyBackgroundWorker : BackgroundService
             string.IsNullOrEmpty(info.Os) ? "unknown OS" : info.Os,
             string.IsNullOrEmpty(workspace) ? "(текущая папка)" : workspace,
             info.Name,
-            info.FullControl);
+            info.FullControl,
+            // LOCAL_GIT: с установленным git GitHub-операции идут локальным git без токена.
+            info.HasGit,
+            info.GitVersion);
     }
 
     // PHONE_AGENT: добавлено 2026-10-29 — правила работы с телефоном + модель/версия Android из RegisterPhone.

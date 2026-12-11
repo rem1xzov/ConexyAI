@@ -242,7 +242,7 @@
     "langEn": "English",
     "githubTab": "GitHub",
     "githubLabel": "Personal GitHub token",
-    "githubHint": "Lets the agent clone repositories, commit and open pull requests as you. It is now stored on the server, encrypted: it reaches background tasks and is available from any of your devices. The server only reports whether it is stored, never the token itself. Needs repository rights (classic scope repo, or fine-grained Contents + Pull requests).",
+    "githubHint": "Lets the agent clone repositories, commit and open pull requests as you. On desktop (console and visual window) clone/pull/push run through the local git without a token; there the token is only needed for the GitHub API (issues, pull requests, Actions). It is now stored on the server, encrypted: it reaches background tasks and is available from any of your devices. The server only reports whether it is stored, never the token itself. Needs repository rights (classic scope repo, or fine-grained Contents + Pull requests).",
     "githubPlaceholder": "ghp_… or github_pat_…",
     "githubSave": "Save",
     "githubClear": "Remove",

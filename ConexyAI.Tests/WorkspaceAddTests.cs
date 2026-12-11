@@ -301,6 +301,8 @@ internal static class WorkspaceAddTests
         public bool SetMode(Guid userId, string connectionId, string? mode) => false;
         public bool SetFullControl(Guid userId, string connectionId, bool fullControl) => false;
         public bool SetVisualDefault(Guid userId, string connectionId, bool visualDefault) => false;
+        // LOCAL_GIT: git на этом устройстве не проверяется — тест про добавление рабочей области.
+        public bool SetGit(Guid userId, string connectionId, bool hasGit, string? version) => false;
         public void Unregister(string connectionId) { }
         public bool RegisterProjects(Guid userId, string connectionId, string? projectsJson) => false;
         public bool IsDeviceConnection(Guid userId, string connectionId) => false;

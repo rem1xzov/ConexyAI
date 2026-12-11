@@ -393,6 +393,12 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
     public Task<bool> RegisterDeviceControl(bool fullControl) =>
         Task.FromResult(_devices.SetFullControl(CallerId(), Context.ConnectionId, fullControl));
 
+    // LOCAL_GIT: от наличия git на ПК зависит, пойдут ли GitHub-операции локальным git (без токена)
+    // или через `github_api` с Personal Access Token. Клиент проверяет `git --version` при подключении.
+    /// <summary>Установлен ли на ПК git и какой версии.</summary>
+    public Task<bool> RegisterDeviceGit(bool available, string? version) =>
+        Task.FromResult(_devices.SetGit(CallerId(), Context.ConnectionId, available, version));
+
     // VISUAL_DESKTOP: выбранный режим запуска клиента по умолчанию (true — визуальное окно).
     public Task<bool> RegisterDesktopDefault(bool visualDefault) =>
         Task.FromResult(_devices.SetVisualDefault(CallerId(), Context.ConnectionId, visualDefault));
