@@ -1314,8 +1314,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
     pillCenter = <IslandClock />;
   }
 
-  const pillWidth = expanded ? 600 : phase === 'idle' ? (showFeatured ? 210 : 168) : phase === 'approval' ? 250 : 236;
-  const pillHeight = expanded ? 360 : 40;
+  // ISLAND_SIZE: раскрытая панель — под 11 вкладок + служебные кнопки (иначе последние вкладки
+  // обрезались) и под контент (погода/пульт были обрезаны снизу).
+  const pillWidth = expanded ? 760 : phase === 'idle' ? (showFeatured ? 210 : 168) : phase === 'approval' ? 250 : 236;
+  const pillHeight = expanded ? 460 : 40;
 
   const style: React.CSSProperties = {
     ['--island-scale' as string]: settings.scale,
