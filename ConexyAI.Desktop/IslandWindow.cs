@@ -780,7 +780,9 @@ internal static class IslandWindow
                 return false;
             var screenW = GetSystemMetrics(0);
             var screenH = GetSystemMetrics(1);
-            if (sx < -winW + 60 || sx > screenW - 60 || sy < -40 || sy > screenH - 60)
+            // MOVE_POS_OFFSCREEN: не восстанавливаем позицию, где верх островка уходит за верх экрана
+            // (раньше sy < -40 допускал y=-8 — островок «прятался» над краем, и его не было видно).
+            if (sx < -winW + 60 || sx > screenW - 60 || sy < 0 || sy > screenH - 60)
                 return false;
             x = sx;
             y = sy;
