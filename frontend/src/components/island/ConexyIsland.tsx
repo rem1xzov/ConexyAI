@@ -208,6 +208,12 @@ const POS_KEY = 'conexy-island-pos';
 const SETTINGS_KEY = 'conexy-island-settings';
 const WIDGETS_KEY = 'conexy-island-widgets';
 
+// ISLAND_MAGNETIC: «жидкий» нижний край свёрнутой пилюли — максимум радиуса «капли» (px) и
+// дистанция до нижнего края (px), с которой край начинает тянуться к курсору. Каплю рисует CSS-слой
+// .island__dip по переменным --island-dip (диаметр) / --island-dip-x (горизонталь от левого края).
+const ISLAND_DIP_MAX = 8;
+const ISLAND_DIP_REACH = 72;
+
 interface Settings {
   autoHide: boolean;
   passThrough: boolean;
@@ -657,6 +663,9 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   const running = phase === 'thinking' || phase === 'working' || phase === 'answering';
   const badge = (approvals > 0 || attention) && !clientFocused;
+  // ISLAND_MAGNETIC: пилюля «полностью свёрнута» (не раскрыта и не в морфе сворачивания) — только
+  // тогда рисуем «жидкий» нижний край и закладываем гуттер под каплю в размер окна демона.
+  const collapsedNow = !expanded && !collapsing;
   const featured = widgets.find((w) => w.enabled !== false);
   // Таймер в пилюле живёт только пока идёт: выключенный виджет и истёкшее время не показываются.
   const featuredEnds = featured ? Number(widgetValues[featured.id]?.ends ?? featured.pill?.timer ?? 0) : 0;
@@ -689,9 +698,12 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   // ISLAND_WINDOW: окно-компаньон демона. Стиль островка не меняется — демону сообщается только
   // РЕАЛЬНАЯ форма пилюли (прямоугольник + радиус), чтобы он обрезал окно ровно по ней: вокруг
-  // пилюли прозрачно, клики уходят в приложения под ней. Канал — console.log: демон слушает его
-  // через remote-debugging порт Chromium-окна, который сам же и запустил (без WebView2 и расширений).
+  // пилюли прозрачно, клики уходят в приложения под ней.
+  // ISLAND_WEBVIEW2: канал страница↔демон переведён с console.log на WebView2 postMessage. В
+  // WebView2 шлём через window.chrome.webview.postMessage; иначе (демо/веб) — прежний console.log.
   const postHost = useCallback((payload: Record<string, unknown>) => {
+    const wv = (window as any).chrome?.webview;
+    if (wv?.postMessage) { try { wv.postMessage(JSON.stringify(payload)); } catch { /* ignore */ } return; }
     if (!standalone) return;
     try { console.log('@@island ' + JSON.stringify(payload)); } catch { /* ignore */ }
   }, [standalone]);
@@ -773,6 +785,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
     if (!standalone) return;
     let raf = 0;
     let last = '';
+    let lastSize = '';
     const q = (v: number) => Math.round(v * 2) / 2;
     const tick = () => {
       raf = requestAnimationFrame(tick);
@@ -784,6 +797,17 @@ export function ConexyIsland(props: ConexyIslandProps) {
       // Тайтовый bbox нарисованного островка: ровный скруглённый прямоугольник, без жидкого низа
       // и капли — box совпадает с пилюлей пиксель в пиксель.
       const box = { x: q(rect.left), y: q(rect.top), w: q(rect.width), h: q(rect.height) };
+      // ISLAND_WEBVIEW2_SIZE: WebView2-окно ресайзится под пилюлю (postMessage через postHost).
+      // w/h — живые размеры .island__content с учётом --island-scale (getBoundingClientRect
+      // возвращает уже трансформированный bbox), r — радиус угла в тех же CSS px (borderRadius×scale).
+      // Под свёрнутой пилюлей добавляем гуттер ISLAND_DIP_MAX*scale — там живёт магнитная капля.
+      const scale = settings.scale || 1;
+      const dipGutter = collapsedNow ? ISLAND_DIP_MAX * scale : 0;
+      const sizePayload = JSON.stringify({ t: 'size', w: q(rect.width), h: q(rect.height + dipGutter), r: q(radius * scale) });
+      if (sizePayload !== lastSize) {
+        lastSize = sizePayload;
+        postHost({ t: 'size', w: q(rect.width), h: q(rect.height + dipGutter), r: q(radius * scale) });
+      }
       const payload: Record<string, unknown> = {
         t: 'geometry',
         dpr: window.devicePixelRatio || 1,
@@ -807,7 +831,55 @@ export function ConexyIsland(props: ConexyIslandProps) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [standalone, keyColor]);
+  }, [standalone, keyColor, collapsedNow, settings.scale, postHost]);
+
+  // ISLAND_MAGNETIC: «жидкий» нижний край свёрнутой пилюли — капля тянется к курсору, пока он
+  // рядом с нижним краем. Лёгкий rAF (только в свёрнутом виде) пишет CSS-переменные --island-dip
+  // (диаметр капли, px) и --island-dip-x (горизонталь от левого края, px) на корне острова; саму
+  // каплю рисует CSS-слой .island__dip, поэтому дерево React не перерисовывается. Геометрию пилюли
+  // читаем из frameRef с кешем 250 мс (как у компаньона), курсор — из уже существующего pointerRef.
+  useEffect(() => {
+    if (!collapsedNow) return;
+    const scale = settings.scale || 1;
+    let raf = 0;
+    let rect = { left: 0, top: 0, width: 0, height: 0 };
+    let measuredAt = 0;
+    let lastDip = -1;
+    let lastX = -1;
+    const tick = (t: number) => {
+      raf = requestAnimationFrame(tick);
+      const frame = frameRef.current;
+      const root = rootRef.current;
+      if (!frame || !root) return;
+      if (t - measuredAt > 250) {
+        const r = frame.getBoundingClientRect();
+        rect = { left: r.left, top: r.top, width: r.width, height: r.height };
+        measuredAt = t;
+      }
+      const p = pointerRef.current;
+      // Курсор в локальных (не масштабированных) координатах пилюли.
+      const px = (p.x - rect.left) / scale;
+      const py = (p.y - rect.top) / scale;
+      const bottom = 40; // высота капсулы (свёрнутой пилюли), px
+      const dist = py - bottom; // >0 — курсор ниже края, <0 — внутри/выше
+      const dip = dist >= 0 && dist < ISLAND_DIP_REACH ? ISLAND_DIP_MAX * (1 - dist / ISLAND_DIP_REACH) : 0;
+      const w = frame.offsetWidth; // ширина пилюли в CSS px (без scale)
+      const cx = Math.max(24, Math.min(w - 24, px));
+      const d = Math.round(dip * 4) / 4;
+      const x = Math.round(cx * 2) / 2;
+      if (d !== lastDip) { root.style.setProperty('--island-dip', `${(d * 2).toFixed(2)}px`); lastDip = d; }
+      if (x !== lastX) { root.style.setProperty('--island-dip-x', `${x.toFixed(2)}px`); lastX = x; }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(raf);
+      const root = rootRef.current;
+      if (root) {
+        root.style.removeProperty('--island-dip');
+        root.style.removeProperty('--island-dip-x');
+      }
+    };
+  }, [collapsedNow, settings.scale]);
 
   // ISLAND_HOVER: единая машина состояний наведения. Таймеры открытия/закрытия живут в refs, а
   // повторный enter уже раскрытого острова только отменяет закрытие — анимация раскрытия больше
@@ -852,36 +924,18 @@ export function ConexyIsland(props: ConexyIslandProps) {
     else open('pin');
   }
 
-  // ISLAND_DROP_CDP: десктоп (C#) ведёт файл над островком и через CDP Runtime.evaluate вызывает
-  // window.__conexyIsland('dragenter' | 'drop' | 'dragleave'). Раскрываем и закрепляем остров под
-  // файл, принимаем пути на полку, а если файл так и не бросили — отпускаем закрепление.
+  // ISLAND_WEBVIEW2_DROP: при WebView2 HTML5-drag из Проводника приходит нативно — dragenter/
+  // dragover/drop несут реальные File в e.dataTransfer.files, поэтому CDP Runtime.evaluate от
+  // демона больше не нужен. Хук оставлен как no-op-защита: если старый демон всё же вызовет
+  // window.__conexyIsland, ничего не упадёт. Раскрытие под файл и приём файлов делает нативный
+  // onFileDragEnter/onDrop ниже.
   useEffect(() => {
     if (!standalone) return;
-    (window as any).__conexyIsland = (cmd: string, ...args: unknown[]) => {
-      if (cmd === 'dragenter') {
-        dragPinnedRef.current = true;
-        open('pin');
-        setTab('shelf');
-      } else if (cmd === 'drop') {
-        // Файл брошен — закрепление больше не «ради drag'а», держим Полку открытой.
-        dragPinnedRef.current = false;
-        const raw = Array.isArray(args[0]) ? args[0] : [];
-        const paths = raw.filter((p): p is string => typeof p === 'string');
-        if (paths.length > 0) onDropPaths?.(paths);
-        setTab('shelf');
-      } else if (cmd === 'dragleave') {
-        // Закрепили только ради drag'а и человек не вмешался — снимаем закрепление и сворачиваемся.
-        if (dragPinnedRef.current) {
-          dragPinnedRef.current = false;
-          setPinned(false);
-          collapse();
-        }
-      }
-    };
+    (window as any).__conexyIsland = () => { /* no-op: drag теперь нативный (WebView2) */ };
     return () => {
       try { delete (window as any).__conexyIsland; } catch { (window as any).__conexyIsland = undefined; }
     };
-  }, [standalone, open, collapse, onDropPaths]);
+  }, [standalone]);
 
   function onEnter() {
     if (settings.passThrough && !pinned) return;
@@ -967,6 +1021,8 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   function onDrop(e: React.DragEvent) {
     e.preventDefault();
+    // ISLAND_WEBVIEW2_DROP: файл реально брошен — закрепление больше не «ради drag-файла».
+    dragPinnedRef.current = false;
     const list = Array.from(e.dataTransfer.files ?? []);
     if (list.length === 0) return;
     onFilesDropped?.(list);
@@ -978,10 +1034,25 @@ export function ConexyIsland(props: ConexyIslandProps) {
 
   function onFileDragEnter(e: React.DragEvent) {
     // Файл тянут над островком: раскрываем и закрепляем, иначе панель свернётся, пока человек
-    // ведёт курсор от Проводника, и бросить файл будет некуда.
+    // ведёт курсор от Проводника, и бросить файл будет некуда. dragenter ловится на корне .island,
+    // поэтому раскрытие срабатывает и над свёрнутой пилюлей (WebView2: реальные File в dataTransfer).
     if (Array.from(e.dataTransfer.types ?? []).includes('Files')) {
+      dragPinnedRef.current = true; // закрепили ТОЛЬКО ради drag-файла — отпустим на dragleave
       open('pin');
       if (!tab.startsWith('shelf')) setTab('shelf');
+    }
+  }
+
+  // ISLAND_WEBVIEW2_DROP: нативный dragleave. Если закрепились только ради drag-файла, а человек
+  // увёл курсор и так и не бросил файл — снимаем закрепление и сворачиваемся (как раньше делал
+  // CDP-хук). relatedTarget отличает настоящий уход за остров от перехода между его детьми.
+  function onFileDragLeave(e: React.DragEvent) {
+    const next = e.relatedTarget as Node | null;
+    if (next && e.currentTarget.contains(next)) return;
+    if (dragPinnedRef.current) {
+      dragPinnedRef.current = false;
+      setPinned(false);
+      collapse();
     }
   }
 
@@ -1304,6 +1375,7 @@ export function ConexyIsland(props: ConexyIslandProps) {
       style={style}
       onDragOver={(e) => { e.preventDefault(); onFileDragEnter(e); }}
       onDragEnter={onFileDragEnter}
+      onDragLeave={onFileDragLeave}
       onDrop={onDrop}
     >
       {/* Кромка-будильник: в сквозном режиме остров пропускает клики, но наведение на верхнюю
@@ -1786,6 +1858,10 @@ export function ConexyIsland(props: ConexyIslandProps) {
           </div>
         )}
       </div>
+
+      {/* ISLAND_MAGNETIC: «жидкий» нижний край — капля под свёрнутой пилюлей тянется к курсору.
+          Рисуется CSS по переменным --island-dip/-x, которые ставит лёгкий rAF выше. */}
+      {collapsedNow && <span className="island__dip" aria-hidden="true" />}
 
       <div className="island-cards">
         {cards.map((c) => (

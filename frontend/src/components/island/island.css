@@ -14,7 +14,7 @@
   --island-warn: #ffd60a;
   --island-err: #ff453a;
   --island-accent: #0a84ff;
-  --island-spring: cubic-bezier(0.32, 0.72, 0, 1);
+  --island-spring: cubic-bezier(0.3, 0.7, 0.2, 1);
   position: fixed;
   top: 10px;
   left: 50%;
@@ -846,14 +846,15 @@ html[data-island-window] #root {
   background: transparent !important;
 }
 
-/* ISLAND_HEADLESS: окно демона — это viewport 1920x900, из которого виден только островок.
-   Прибиваем островок к вьюпорту явно, чтобы кадр headless-браузера не зависел от потока
-   документа и прокрутки; визуально положение то же, что и в приложении (сверху по центру). */
+/* ISLAND_WEBVIEW2: окно демона теперь == размеру пилюли (демон ресайзит его по {t:'size'}), поэтому
+   островок прибит к (0,0) и масштабируется от левого верхнего угла — иначе пилюля не совпадёт с
+   окном. В обычном приложении островок по-прежнему центрируется сверху по центру. */
 .island.island-standalone {
   position: fixed;
-  top: 10px;
-  left: 50%;
-  translate: -50% 0;
+  top: 0;
+  left: 0;
+  translate: 0 0;
+  transform-origin: top left;
 }
 
 /* ISLAND_CLOCK: время в свёрнутой пилюле — строго по центру самой пилюли, как в референсе
@@ -882,4 +883,22 @@ html[data-island-window] #root {
   color: var(--island-warn);
   font-size: 11px;
   line-height: 1.35;
+}
+
+/* ISLAND_MAGNETIC: «жидкий» нижний край свёрнутой пилюли. Круглая капля тянется к курсору, пока он
+   рядом с нижним краем. Рисуется CSS по переменным --island-dip (диаметр, px) и --island-dip-x
+   (горизонталь от левого края, px), которые ставит лёгкий rAF в ConexyIsland — React не перерисовывается.
+   Верхняя половина капли ложится на плоский низ капсулы тем же цветом, поэтому шва не видно. */
+.island__dip {
+  position: absolute;
+  top: 40px; /* нижний край капсулы (высота свёрнутой пилюли) */
+  left: var(--island-dip-x, 50%);
+  width: var(--island-dip, 0px);
+  height: var(--island-dip, 0px);
+  transform: translate(-50%, -50%);
+  background: var(--island-bg);
+  border-radius: 50%;
+  pointer-events: none;
+  transition: width 160ms var(--island-spring), height 160ms var(--island-spring),
+    left 160ms var(--island-spring), background 520ms ease;
 }
