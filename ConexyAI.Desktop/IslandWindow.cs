@@ -412,10 +412,6 @@ internal static class IslandWindow
                 }
             };
 
-            // ISLAND_DIAG: смотрим, реально ли пилюля отрисована (rect/фон/opacity/вьюпорт).
-            WaitWithPump(controller.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                "try{setTimeout(function(){var w=window.chrome&&window.chrome.webview;if(!w||!w.postMessage)return;var el=document.querySelector('.island__content');var isl=document.querySelector('.island');var cs=el?getComputedStyle(el):null;var st=isl?getComputedStyle(isl):null;var r=el?el.getBoundingClientRect():null;w.postMessage(JSON.stringify({t:'diag',w:r?Math.round(r.width):-1,h:r?Math.round(r.height):-1,x:r?Math.round(r.left):-1,y:r?Math.round(r.top):-1,bg:cs?cs.backgroundColor:'none',op:cs?cs.opacity:'none',disp:cs?cs.display:'none',idlDisplay:st?st.display:'none',idlOpacity:st?st.opacity:'none',idlTransform:st?st.transform:'none',bodyBg:getComputedStyle(document.body).backgroundColor,vw:window.innerWidth,vh:window.innerHeight}));},6000);}catch(e){}"));
-
             controller.CoreWebView2.Navigate(url);
             connected = true;
             Log("страница островка загружается в WebView2: " + url);
