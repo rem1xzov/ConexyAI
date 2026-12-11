@@ -389,7 +389,10 @@ internal static class IslandWindow
             {
                 AdditionalBrowserArguments =
                     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection " +
-                    "--autoplay-policy=no-user-gesture-required",
+                    "--autoplay-policy=no-user-gesture-required " +
+                    // NO_PROXY: VPN-прокси (127.0.0.1:108xx) рвёт conexyai.ru и не маршрутизирует
+                    // api.open-meteo.com — островку нужен прямой доступ (погода + сама страница).
+                    "--no-proxy-server",
             };
             // ISLAND_WV2_PUMP: CreateCoreWebView2ControllerAsync завершается через сообщения окна;
             // блокирующий .GetResult() на STA-потоке ДО старта message-loop даёт deadlock. Поэтому во
