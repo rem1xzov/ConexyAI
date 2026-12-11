@@ -59,6 +59,20 @@ public sealed class ServerClient : IDisposable
         var handler = new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(20) };
         // HTTP_PROXY: корпоративная сеть без прокси не увидит conexyai.ru. Переменные окружения важнее файла.
         _proxy = NetProxy.FromUrl(ClientConfig.LoadHttpProxy());
+        if (_proxy is WebProxy wp)
+        {
+            // ISLAND_PROXY_BYPASS: к СВОЕМУ серверу ходим напрямую — локальный VPN-прокси (V2Ray/Clash)
+            // рвёт соединение с conexyai.ru (flaky handoff и загрузка страницы островка). Хост сервера
+            // добавляем в bypass-список (BypassList = регулярные выражения).
+            try
+            {
+                var host = new Uri(BaseUrl).Host.Replace(".", "\\.");
+                var list = wp.BypassList ?? Array.Empty<string>();
+                if (!list.Contains(host))
+                    wp.BypassList = list.Concat(new[] { host }).ToArray();
+            }
+            catch (UriFormatException) { }
+        }
         if (_proxy is not null)
         {
             handler.Proxy = _proxy;

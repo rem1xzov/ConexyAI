@@ -278,7 +278,15 @@ internal static class IslandWindow
         try
         {
             Directory.CreateDirectory(ProfileDir);
-            var handoff = server is null ? null : await server.CreateVisualHandoffAsync(ct);
+            // ISLAND_HANDOFF_RETRY: VPN-прокси рвёт соединение с сервером — desktop-handoff бывает
+            // null (connection closed). Пробуем несколько раз с паузой, чтобы островок не остался пустым.
+            string? handoff = null;
+            for (var attempt = 0; attempt < 5 && handoff is null; attempt++)
+            {
+                if (attempt > 0)
+                    await Task.Delay(800, ct);
+                handoff = server is null ? null : await server.CreateVisualHandoffAsync(ct);
+            }
             var url = BuildUrl(server?.BaseUrl, handoff);
 
             var closed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -359,7 +367,8 @@ internal static class IslandWindow
                 AdditionalBrowserArguments =
                     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection " +
                     "--autoplay-policy=no-user-gesture-required " +
-                    "--embedded-browser-webview-dpi-awareness=2",
+                    "--embedded-browser-webview-dpi-awareness=2 " +
+                    "--no-proxy-server",
             };
             // ISLAND_WV2_PUMP: CreateCoreWebView2ControllerAsync завершается через сообщения окна;
             // блокирующий .GetResult() на STA-потоке ДО старта message-loop даёт deadlock. Поэтому во
@@ -380,7 +389,11 @@ internal static class IslandWindow
             settings.IsStatusBarEnabled = false;
             settings.IsZoomControlEnabled = false;
 
-            controller.CoreWebView2.WebMessageReceived += (_, e) => OnWebMessage(controller, e, runCts);
+            controller.CoreWebView2.WebMessageReceived += (_, e) =>
+            {
+                try { Log("webmsg raw: " + e.WebMessageAsJson); } catch { }
+                OnWebMessage(controller, e, runCts);
+            };
             controller.CoreWebView2.NavigationCompleted += (_, e) =>
             {
                 Log("WebView2 NavigationCompleted: success=" + e.IsSuccess + " status=" + (int)e.HttpStatusCode + " err=" + e.WebErrorStatus);
