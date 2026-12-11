@@ -410,6 +410,12 @@ internal static class IslandWindow
                 }
             };
 
+            // ISLAND_SIZE_FALLBACK: фронтенд в некоторых WebView2-окружениях не шлёт size через свой
+            // postHost (console.log-фолбэк). Здесь страница сама опрашивает размер пилюли и шлёт size
+            // напрямую — демон ресайзит окно. Дедупликация по содержимому, шлём только при изменении.
+            WaitWithPump(controller.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                "try{var w=window.chrome&&window.chrome.webview;if(w&&w.postMessage){var last='';function send(){var e=document.querySelector('.island__content');if(!e)return;var r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)return;var rad=parseFloat(getComputedStyle(e).borderTopLeftRadius)||20;var msg=JSON.stringify({t:'size',w:Math.round(r.width),h:Math.round(r.height+8),r:Math.round(rad)});if(msg!==last){last=msg;w.postMessage(msg);}}setTimeout(function(){w.postMessage(JSON.stringify({t:'dbg',stand:!!document.querySelector('.island.island--standalone')}));},8000);setInterval(send,400);}}catch(e){}"));
+
             controller.CoreWebView2.Navigate(url);
             connected = true;
             Log("страница островка загружается в WebView2: " + url);
