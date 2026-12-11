@@ -83,6 +83,9 @@ internal static class IslandWindow
     private static volatile int _hitRad;
     private static volatile int _sized; // 0/1 — получили ли первый {t:'size'}
     private static volatile int _dpi = 96;
+    // ISLAND_CONTROL: кэш реальных громкости/яркости (обновляет фоновый поток, отдаём странице).
+    private static int _sysVolume = -1;
+    private static int _sysBright = -1;
 
     public static string LogPath => Path.Combine(ProjectStore.ConfigDir, "island-window.log");
     public static string ProfileDir => Path.Combine(ProjectStore.ConfigDir, ProfileFolderName);
@@ -341,6 +344,22 @@ internal static class IslandWindow
     {
         var connected = false;
         CoreWebView2Controller? controller = null;
+        // ISLAND_CONTROL: фоновый опрос реальных громкости/яркости ПК. WMI (яркость) медленный и
+        // блокировал бы STA-поток — поэтому читаем здесь, а странице отдаём из кэша.
+        _ = Task.Run(async () =>
+        {
+            while (!runCts.IsCancellationRequested)
+            {
+                try
+                {
+                    Volatile.Write(ref _sysVolume, SystemControl.GetVolume());
+                    Volatile.Write(ref _sysBright, SystemControl.GetBrightness());
+                }
+                catch { /* ignore */ }
+                try { await Task.Delay(4000, runCts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
+        });
         try
         {
             var wc = new WndClass
@@ -534,6 +553,25 @@ internal static class IslandWindow
                 break;
             case "center":
                 CenterWindow();
+                break;
+            case "control.get":
+                // ISLAND_CONTROL: страница запрашивает реальные громкость/яркость — отдаём из кэша,
+                // который обновляет фоновый поток (WMI/COM нельзя звать на STA-потоке — заморозит UI).
+                PostToPage(new { t = "control", volume = Volatile.Read(ref _sysVolume), brightness = Volatile.Read(ref _sysBright) });
+                break;
+            case "volume.set":
+                {
+                    var v = (int)GetDouble(payload, "v");
+                    if (v is >= 0 and <= 100)
+                        _ = Task.Run(() => { SystemControl.SetVolume(v); Volatile.Write(ref _sysVolume, v); });
+                }
+                break;
+            case "brightness.set":
+                {
+                    var v = (int)GetDouble(payload, "v");
+                    if (v is >= 0 and <= 100)
+                        _ = Task.Run(() => { SystemControl.SetBrightness(v); Volatile.Write(ref _sysBright, v); });
+                }
                 break;
             case "desktop":
                 // ISLAND_DESKTOP: «Открыть десктоп» — поднять главное окно приложения.
