@@ -598,7 +598,7 @@ internal static class AgentLoopGuardTests
     }
 
     // DATA_LOSS: обрезанный tool-call или пустой content не должны стирать уже написанный файл.
-    private static Task WriteGuardAsync()
+    private static async Task WriteGuardAsync()
     {
         var root = Path.Combine(AppContext.BaseDirectory, "write-guard-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(root);
@@ -606,22 +606,21 @@ internal static class AgentLoopGuardTests
         {
             var files = new FileTools(new PathGuard(root));
             var big = new string('x', 5_000);
-            files.Write(ToolArgs.Parse($$"""{"path":"game.js","content":"{{big}}"}"""));
+            await files.WriteAsync(ToolArgs.Parse($$"""{"path":"game.js","content":"{{big}}"}"""), CancellationToken.None);
 
             // Пустой content в непустой файл — отказ, файл цел.
-            Assert(Throws(() => files.Write(ToolArgs.Parse("""{"path":"game.js","content":""}"""))),
+            Assert(Throws(() => files.WriteAsync(ToolArgs.Parse("""{"path":"game.js","content":""}"""), CancellationToken.None).GetAwaiter().GetResult()),
                 "an empty content must not wipe a non-empty file");
             Assert(File.ReadAllText(Path.Combine(root, "game.js")).Length == big.Length, "the file must stay intact");
 
             // Обрезанный ответ (в разы короче) — тоже отказ.
-            Assert(Throws(() => files.Write(ToolArgs.Parse("""{"path":"game.js","content":"x"}"""))),
+            Assert(Throws(() => files.WriteAsync(ToolArgs.Parse("""{"path":"game.js","content":"x"}"""), CancellationToken.None).GetAwaiter().GetResult()),
                 "a sudden shrink must be refused");
 
             // Явное намерение — разрешено.
-            var explicitRewrite = files.Write(ToolArgs.Parse("""{"path":"game.js","content":"x","overwrite":true}"""));
+            var explicitRewrite = await files.WriteAsync(ToolArgs.Parse("""{"path":"game.js","content":"x","overwrite":true}"""), CancellationToken.None);
             Assert(!explicitRewrite.IsError, "overwrite=true must allow a deliberate replacement: " + explicitRewrite.Output);
             Assert(File.ReadAllText(Path.Combine(root, "game.js")) == "x", "the deliberate rewrite is written");
-            return Task.CompletedTask;
         }
         finally
         {
@@ -692,16 +691,16 @@ internal static class AgentLoopGuardTests
     }
 
     // TRUNCATED_ARGS: один write на 26 КБ не влезает в лимит вывода модели. Штатный путь — части.
-    private static Task AppendWriteAsync()
+    private static async Task AppendWriteAsync()
     {
         var root = Path.Combine(AppContext.BaseDirectory, "append-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(root);
         try
         {
             var files = new FileTools(new PathGuard(root));
-            files.Write(ToolArgs.Parse("""{"path":"game.js","content":"part1;"}"""));
-            files.Write(ToolArgs.Parse("""{"path":"game.js","content":"part2;","append":true}"""));
-            files.Write(ToolArgs.Parse("""{"path":"game.js","content":"part3;","append":true}"""));
+            await files.WriteAsync(ToolArgs.Parse("""{"path":"game.js","content":"part1;"}"""), CancellationToken.None);
+            await files.WriteAsync(ToolArgs.Parse("""{"path":"game.js","content":"part2;","append":true}"""), CancellationToken.None);
+            await files.WriteAsync(ToolArgs.Parse("""{"path":"game.js","content":"part3;","append":true}"""), CancellationToken.None);
             Assert(File.ReadAllText(Path.Combine(root, "game.js")) == "part1;part2;part3;",
                 "append must add to the end without wiping the file");
             // Аргумент, обрезанный лимитом вывода, объясняется модели прямо.
@@ -714,7 +713,6 @@ internal static class AgentLoopGuardTests
             {
                 Assert(ex.Message.Contains("обрезан"), "the message must say the call was truncated: " + ex.Message);
             }
-            return Task.CompletedTask;
         }
         finally
         {

@@ -21,8 +21,13 @@ public sealed class FileTools
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
     private readonly PathGuard _guard;
+    private readonly ICommandApprover? _approver;
 
-    public FileTools(PathGuard guard) => _guard = guard;
+    public FileTools(PathGuard guard, ICommandApprover? approver = null)
+    {
+        _guard = guard;
+        _approver = approver;
+    }
 
     public ToolResult Read(ToolArgs args)
     {
@@ -66,9 +71,9 @@ public sealed class FileTools
         return ToolResult.Ok(body + note);
     }
 
-    public ToolResult Write(ToolArgs args)
+    public async Task<ToolResult> WriteAsync(ToolArgs args, CancellationToken ct)
     {
-        var path = _guard.ResolveForWrite(args.Required("path", "file_write"));
+        var path = await WriteGate.ResolveWriteAsync(_guard, args, "file_write", _approver, ct);
         // WRITE_INTEGRITY: раньше отсутствующий content молча означал пустой файл — так и терялось
         // содержимое, если tool-call пришёл обрезанным или с другим именем поля.
         var content = args.Str("content")
@@ -130,9 +135,9 @@ public sealed class FileTools
         }
     }
 
-    public ToolResult Patch(ToolArgs args)
+    public async Task<ToolResult> PatchAsync(ToolArgs args, CancellationToken ct)
     {
-        var path = _guard.ResolveForWrite(args.Required("path", "file_patch"));
+        var path = await WriteGate.ResolveWriteAsync(_guard, args, "file_patch", _approver, ct);
         var search = args.Required("search_block", "file_patch");
         var replace = args.Str("replace_block") ?? string.Empty;
         if (!File.Exists(path))

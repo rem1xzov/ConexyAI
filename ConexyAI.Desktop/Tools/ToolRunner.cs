@@ -19,6 +19,8 @@ public sealed class ToolRunner
     private readonly Action<string> _log;
     private readonly Mcp.LocalTools? _local;
     private readonly ICommandApprover _approver;
+    // APP_CONSENT: согласие на запуск приложения на сессию (без повторных карточек для того же exe).
+    private readonly AppConsentStore _appConsent = new();
     // HOOKS: хуки проекта (.conexy/hooks.json) — только для доверенной папки.
     private readonly HookRunner? _hooks;
     // LOOP_GUARD: счётчик чтений без правок — заслон работает даже со старой версией сервера.
@@ -60,15 +62,15 @@ public sealed class ToolRunner
                 _buildFilesTouched = true;
         };
         _buildFingerprint = ProjectCommands.Fingerprint(_guard.Root);
-        _files = new FileTools(_guard);
+        _files = new FileTools(_guard, approver);
         _search = new SearchTools(_guard);
-        _editor = new EditorTool(_guard, _files);
+        _editor = new EditorTool(_guard, _files, approver);
         _patch = new PatchApplier(_guard);
         _shell = new ShellTool(_guard, approver, gitHubToken);
-        _pc = new PcTools(_guard, approver, _shell);
+        _pc = new PcTools(_guard, approver, _shell, _appConsent);
         _webVerify = new WebVerifyTool(_pc);
         _windows = new WindowTools(approver, _guard.Root);
-        _computer = new ComputerTools(approver, _guard.Root, log);
+        _computer = new ComputerTools(approver, _guard.Root, log, _appConsent);
         _repoMap = new ProjectMapTool(_guard.Root);
         _log = log;
     }
@@ -145,10 +147,10 @@ public sealed class ToolRunner
             {
                 "file_read" => _files.Read(args),
                 // Служебные: сервер собирает/разбирает .docx/.xlsx/.pptx/.pdf, а байты живут в папке проекта.
-                "file_write_bytes" => WriteBytes(args),
+                "file_write_bytes" => await WriteBytesAsync(args, ct),
                 "file_read_bytes" => ReadBytes(args),
-                "file_write" => _files.Write(args),
-                "file_patch" => _files.Patch(args),
+                "file_write" => await _files.WriteAsync(args, ct),
+                "file_patch" => await _files.PatchAsync(args, ct),
                 "workspace_list_files" => _files.List(args),
                 // REPO_MAP: карта проекта строится здесь, на ПК, где реально лежат файлы.
                 "repo_map" => _repoMap.Run(args),
@@ -156,7 +158,7 @@ public sealed class ToolRunner
                 "local_chat" => await _localModel.ChatAsync(args, ct),
                 "grep" => _search.Grep(args),
                 "glob" => _search.Glob(args),
-                "str_replace_editor" => _editor.Run(args),
+                "str_replace_editor" => await _editor.RunAsync(args, ct),
                 "apply_patch" => _patch.Apply(args.Required("patch", "apply_patch"), args.Str("path")),
                 "bash" or "terminal_exec" or "cmd_exec" => await _shell.RunAsync(args, tool, ct),
                 "bg_start" => await _pc.BgStartAsync(args, ct),
@@ -172,11 +174,12 @@ public sealed class ToolRunner
                 "window_keys" => await _windows.KeysAsync(args, ct),
                 // PC_CONTROL: мышь, клавиатура, запуск программ — как человек за компьютером.
                 _ when ComputerTools.IsComputerTool(tool) => await _computer.RunAsync(tool, args, ct),
-                "pc_list_dir" => await _pc.ListDirAsync(args, ct),
+                "pc_list_dir" => _pc.ListDir(args),
                 "pc_read_file" => await _pc.ReadFileAsync(args, ct),
                 "pc_copy_to_project" => await _pc.CopyToProjectAsync(args, ct),
                 "download_file" => await _pc.DownloadAsync(args, ct),
                 "install_software" => await _pc.InstallAsync(args, ct),
+                "app_launch" => await _pc.LaunchAppAsync(args, ct),
                 "run_tests" => await RunProjectAsync(args, test: true, ct),
                 "get_diagnostics" => await RunProjectAsync(args, test: false, ct),
                 _ => ToolResult.Fail($"Инструмент '{tool}' не поддерживается десктопным клиентом."),
@@ -244,7 +247,7 @@ public sealed class ToolRunner
     private static readonly HashSet<string> PlanWriteTools = new(StringComparer.Ordinal)
     {
         "file_write", "file_patch", "apply_patch", "file_write_bytes", "bg_start", "install_software",
-        "download_file", "pc_copy_to_project", "window_keys",
+        "download_file", "pc_copy_to_project", "window_keys", "app_launch",
         "computer_click", "computer_move", "computer_drag", "computer_scroll", "computer_type", "computer_key", "computer_open",
     };
 
@@ -312,9 +315,9 @@ public sealed class ToolRunner
         }));
     }
 
-    private ToolResult WriteBytes(ToolArgs args)
+    private async Task<ToolResult> WriteBytesAsync(ToolArgs args, CancellationToken ct)
     {
-        var path = _guard.ResolveForWrite(args.Required("path", "file_write_bytes"));
+        var path = await WriteGate.ResolveWriteAsync(_guard, args, "file_write_bytes", _approver, ct);
         byte[] bytes;
         try { bytes = Convert.FromBase64String(args.Required("content_base64", "file_write_bytes")); }
         catch (FormatException) { return ToolResult.Fail("Неверные данные файла."); }

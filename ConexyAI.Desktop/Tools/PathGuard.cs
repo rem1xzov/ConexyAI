@@ -109,6 +109,27 @@ public sealed class PathGuard
     public string Relative(string fullPath) =>
         Path.GetRelativePath(Root, fullPath).Replace('\\', '/');
 
+    /// <summary>Полный путь из произвольного (относительного/абсолютного, с ~ и переменными окружения) — без проверки границ.</summary>
+    public string ResolveAbsolute(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            throw new ToolException("Путь не указан.");
+        var expanded = Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'));
+        if (expanded.StartsWith('~'))
+            expanded = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), expanded[1..].TrimStart('\\', '/'));
+        return Path.GetFullPath(Path.IsPathRooted(expanded) ? expanded : Path.Combine(Root, expanded));
+    }
+
+    /// <summary>Путь находится внутри рабочей папки.</summary>
+    public bool IsInsideRoot(string full) => IsInside(Path.GetFullPath(full));
+
+    /// <summary>Запрещает запись в места с ключами/учётными данными (для записи вне проекта).</summary>
+    public void RejectSecretWrite(string full)
+    {
+        if (CommandPolicy.SecretPathReason(full) is { } secret)
+            throw new ToolException(secret);
+    }
+
     private bool IsInside(string full) =>
         full.Equals(Root, Cmp) || full.StartsWith(Root + Path.DirectorySeparatorChar, Cmp);
 

@@ -431,7 +431,7 @@ public static class SelfTest
             try
             {
                 var outsideJson = System.Text.Json.JsonSerializer.Serialize(new { path = outside, tail_lines = 2 });
-                await Check("pc read declined", runner, "pc_read_file", outsideJson, r => r.IsError && r.Output.Contains("отклонил"));
+                await Check("pc read outside free", runner, "pc_read_file", outsideJson, r => !r.IsError && r.Output.Contains("ERROR boom") && !r.Output.Contains("line1"));
                 await Check("pc read approved", approved, "pc_read_file", outsideJson, r => !r.IsError && r.Output.Contains("ERROR boom") && !r.Output.Contains("line1"));
                 await Check("pc copy to project", approved, "pc_copy_to_project",
                     System.Text.Json.JsonSerializer.Serialize(new { source = outside, destination = "logs/app.log" }),

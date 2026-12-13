@@ -21,13 +21,16 @@ public sealed class ClientConfig
 
     /// <summary>
     /// REMOTE_APPROVAL_POLICY: что демон может выполнить по подтверждению с сайта. «safe» (по умолчанию) — без
-    /// установки программ, отправки писем, команд с путями вне проекта, чтения вне проекта и сторонних MCP;
+    /// установки программ, отправки писем, команд с путями вне проекта и сторонних MCP;
     /// «full» — всё с подтверждения на сайте. Меняется только локально: `conexy remote safe|full`.
     /// </summary>
     public string? RemoteApprovalLevel { get; set; }
 
     /// <summary>PC_CONTROL: агент управляет мышью и клавиатурой без подтверждения каждого действия.</summary>
     public bool FullPcControl { get; set; }
+
+    /// <summary>WRITE_RESTRICTED_SANDBOX: bash/bg_start под write-restricted токеном (запись только в проект и temp).</summary>
+    public bool ShellSandbox { get; set; }
 
     /// <summary>
     /// VISUAL_DESKTOP: что открывать при обычном запуске `conexy` (двойной клик по exe без
@@ -280,6 +283,37 @@ public sealed class ClientConfig
             config = new ClientConfig();
         }
         config.FullPcControl = enabled;
+        config.Save();
+    }
+
+    /// <summary>WRITE_RESTRICTED_SANDBOX: читается на каждый вызов, как FullPcControl.</summary>
+    public static bool LoadShellSandbox()
+    {
+        try
+        {
+            return File.Exists(FilePath)
+                && JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(FilePath))?.ShellSandbox == true;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    public static void SaveShellSandbox(bool enabled)
+    {
+        ClientConfig config;
+        try
+        {
+            config = File.Exists(FilePath)
+                ? JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(FilePath)) ?? new ClientConfig()
+                : new ClientConfig();
+        }
+        catch (JsonException)
+        {
+            config = new ClientConfig();
+        }
+        config.ShellSandbox = enabled;
         config.Save();
     }
 

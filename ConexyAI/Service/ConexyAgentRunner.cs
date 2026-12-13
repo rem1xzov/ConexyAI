@@ -110,7 +110,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         "file_read", "file_write", "file_patch", "str_replace_editor", "apply_patch",
         "workspace_list_files", "grep", "glob", "bash", "terminal_exec", "run_tests", "get_diagnostics",
         "cmd_exec", "bg_start", "bg_logs", "bg_stop", "http_request", "page_screenshot", "web_verify",
-        "pc_list_dir", "pc_read_file", "pc_copy_to_project", "download_file", "install_software",
+        "pc_list_dir", "pc_read_file", "pc_copy_to_project", "download_file", "install_software", "app_launch",
         "window_list", "window_focus", "screen_capture", "window_keys", "web_verify", AskUserTool,
         "computer_screen", "computer_click", "computer_move", "computer_drag", "computer_scroll",
         "computer_type", "computer_key", "computer_open", "computer_wait",
@@ -255,7 +255,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
     private static readonly HashSet<string> DesktopOnlyTools = new(StringComparer.Ordinal)
     {
         "cmd_exec", "bg_start", "bg_logs", "bg_stop", "http_request", "page_screenshot", "web_verify",
-        "pc_list_dir", "pc_read_file", "pc_copy_to_project", "download_file", "install_software",
+        "pc_list_dir", "pc_read_file", "pc_copy_to_project", "download_file", "install_software", "app_launch",
         "screen_capture", "window_keys", "web_verify",
     };
 
@@ -343,12 +343,12 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 steps = new { type = "array", description = "Шаги проверки по порядку (до 15). Пример: [{\"action\":\"fill\",\"selector\":\"#name\",\"value\":\"Роза\"},{\"action\":\"click\",\"selector\":\"#add\"},{\"action\":\"expect_count\",\"selector\":\".plant-card\",\"count\":1}]", items = new { type = "object", description = "Действие: click / fill / press / expect_text / expect_visible / expect_count / expect_value / expect_url" } },
                 timeout_seconds = new { type = "integer", description = "Общий таймаут проверки (по умолчанию 60, макс 180)" }
             }, required = new[] { "url" } }),
-        Function("pc_list_dir", "Содержимое любой папки на ПК (абсолютный путь, например C:\\Users\\me\\Downloads). Только чтение, с подтверждением пользователя.",
+        Function("pc_list_dir", "Содержимое любой папки на ПК (абсолютный путь, например C:\\Users\\me\\Downloads). Только чтение, без подтверждения.",
             new { type = "object", properties = new {
                 path = new { type = "string" },
                 pattern = new { type = "string", description = "Фильтр, например *.log" }
             }, required = new[] { "path" } }),
-        Function("pc_read_file", "Читает текстовый файл в любом месте ПК (логи, конфиги). Только чтение, с подтверждением. Для больших логов используй tail_lines.",
+        Function("pc_read_file", "Читает текстовый файл в любом месте ПК (логи, конфиги). Только чтение, без подтверждения. Для больших логов используй tail_lines.",
             new { type = "object", properties = new {
                 path = new { type = "string" },
                 tail_lines = new { type = "integer", description = "Только последние N строк" },
@@ -369,6 +369,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
             new { type = "object", properties = new {
                 package = new { type = "string", description = "Id пакета winget: Python.Python.3.12, OpenJS.NodeJS.LTS, Docker.DockerDesktop, Git.Git, PostgreSQL.PostgreSQL.16" }
             }, required = new[] { "package" } }),
+        Function("app_launch", "Запускает приложение, файл или ссылку на ПК напрямую через процесс — без /control on и без управления экраном (как запуск из терминала). Программы, скрипты и имена программ требуют подтверждения; документы, папки и http(s)/mailto открываются сразу. Если имя программы не разрешается — передай полный путь к .exe. Перед запуском вызови window_list и не запускай второй экземпляр уже открытого.",
+            new { type = "object", properties = new {
+                target = new { type = "string", description = "Абсолютный путь к .exe/файлу/папке, http(s):// или mailto:, либо имя программы" }
+            }, required = new[] { "target" } }),
     };
 
     // EXISTING_WINDOW_FIRST: окна — отдельный каталог, потому что они нужны ВСЕМ режимам, которые управляют
@@ -3342,6 +3346,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         "computer_click" or "computer_move" or "computer_drag" or "computer_scroll" => "Работаю мышью на ПК…",
         "computer_type" or "computer_key" => "Печатаю на ПК…",
         "computer_open" => "Открываю на ПК…",
+        "app_launch" => "Запускаю приложение на ПК…",
         "computer_wait" => "Жду на ПК…",
         "download_file" => "Скачиваю файл на ПК…",
         "http_request" => "Запрашиваю сайт с ПК…",
@@ -6931,6 +6936,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     command = from.Length > 0 && to.Length > 0 ? $"{from} → {to}" : from.Length > 0 ? from : to;
                     break;
                 case "computer_open":
+                case "app_launch":
                     command = DeviceFeedArg(root, "target");
                     break;
                 case "computer_wait":

@@ -43,7 +43,6 @@ internal static class DownloadApprovalTests
         {
             ("download_file", "Скачивание", "https://example.com/model.bin\n→ D:\\models\\model.bin"),
             ("install_software", "Установка программы", "winget install --id Python.Python.3.12"),
-            ("pc_read_file", "Чтение вне проекта", @"C:\Users\me\AppData\Local\app\log.txt"),
             ("pc_copy_to_project", "Копирование в проект", @"C:\models\a.bin\n→ models\a.bin"),
             ("bg_start", "Фоновый процесс", "node server.js"),
             ("get_diagnostics", "Команда проверки", "dotnet build"),

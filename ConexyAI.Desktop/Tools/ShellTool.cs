@@ -386,6 +386,8 @@ public sealed partial class ShellTool
     public static ProcessStartInfo CreateShell(string command, bool useCmd, bool wrapExitCode = true)
     {
         var psi = BuildStartInfo(command, useCmd, wrapExitCode);
+        // ENV_SCRUB: дочернему процессу не передаём секреты из окружения клиента (ключи, токены, CONEXY_*).
+        ScrubSecretEnvironment(psi);
         if (OperatingSystem.IsWindows())
         {
             // Переменные окружения из реестра заново: установщики прописывают JAVA_HOME, GRADLE_HOME, ANDROID_HOME и т.п.,
@@ -408,6 +410,24 @@ public sealed partial class ShellTool
         }
         return psi;
     }
+
+    // ENV_SCRUB: добавлено 2026-12-13 — как scrubbedParentEnv в DeepSeek Harness: дочерние процессы не
+    // наследуют секреты из окружения клиента (CONEXY_KEY, API-токены, пароли). Идентичность Conexy
+    // (CONEXY_*) тоже не утекает в выполняемые команды.
+    private static void ScrubSecretEnvironment(ProcessStartInfo psi)
+    {
+        foreach (var key in psi.Environment.Keys.Cast<string>().Where(IsSecretEnvName).ToList())
+            psi.Environment.Remove(key);
+    }
+
+    private static bool IsSecretEnvName(string name) =>
+        name.Contains("KEY", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("TOKEN", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("SECRET", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("PASSWORD", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("PASSWD", StringComparison.OrdinalIgnoreCase)
+        || name.Contains("CREDENTIAL", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("CONEXY_", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Команда, собранная самим клиентом (тесты/диагностика) — без вопроса.</summary>
     public Task<ToolResult> RunTrustedAsync(string command, int timeoutSeconds, CancellationToken ct) =>
@@ -456,6 +476,15 @@ public sealed partial class ShellTool
             psi.Environment["GIT_CONFIG_COUNT"] = "1";
             psi.Environment["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader";
             psi.Environment["GIT_CONFIG_VALUE_0"] = "AUTHORIZATION: basic " + basic;
+        }
+
+        // WRITE_RESTRICTED_SANDBOX: опционально — команда под write-restricted токеном (пишет только в
+        // проект и выделенный temp). Не удалось применить — обычный запуск ниже.
+        if (!useCmd && ClientConfig.LoadShellSandbox() && RestrictedLaunch.Available)
+        {
+            var sandboxed = await RunSandboxedAsync(psi, command, timeoutSeconds, ct);
+            if (sandboxed is not null)
+                return sandboxed;
         }
 
         using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
@@ -530,6 +559,76 @@ public sealed partial class ShellTool
         var inputHint = CommandTimeoutPolicy.InputWaitingHint(text);
         var finalText = string.IsNullOrWhiteSpace(inputHint) ? text : text + "\n" + inputHint;
         return new ToolResult($"{finalText}\nExit code: {code}".TrimStart(), code != 0);
+    }
+
+    /// <summary>WRITE_RESTRICTED_SANDBOX: запуск под write-restricted токеном. null — песочницу применить не удалось (fallback к обычному запуску).</summary>
+    private async Task<ToolResult?> RunSandboxedAsync(ProcessStartInfo psi, string command, int timeoutSeconds, CancellationToken ct)
+    {
+        var privateTemp = Path.Combine(Path.GetTempPath(), "conexy-sandbox-" + Guid.NewGuid().ToString("N"));
+        RestrictedResult? sandbox;
+        try
+        {
+            sandbox = RestrictedLaunch.Start(psi, _guard.Root, privateTemp);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            sandbox = null;
+        }
+
+        if (sandbox is null)
+        {
+            try { Directory.Delete(privateTemp, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            return null;
+        }
+
+        using (sandbox)
+        using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+            var timedOut = false;
+            try
+            {
+                await sandbox.Process.WaitForExitAsync(timeoutCts.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                timedOut = !ct.IsCancellationRequested;
+                try { sandbox.Process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                if (!timedOut)
+                    throw;
+            }
+
+            var stdout = ReadFileOrEmpty(sandbox.OutputFile);
+            var stderr = ReadFileOrEmpty(sandbox.ErrorFile);
+            try { Directory.Delete(privateTemp, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+
+            var text = Compress(command, (stdout + "\n" + stderr).Trim());
+            if (timedOut)
+            {
+                var timeoutNote = CommandTimeoutPolicy.TimeoutMessage(command, timeoutSeconds);
+                var waitingNote = CommandTimeoutPolicy.InputWaitingHint(text);
+                return ToolResult.Fail(string.IsNullOrWhiteSpace(waitingNote)
+                    ? $"{text}\n{timeoutNote}".Trim()
+                    : $"{text}\n{timeoutNote}\n{waitingNote}".Trim());
+            }
+
+            var code = sandbox.Process.ExitCode;
+            var inputHint = CommandTimeoutPolicy.InputWaitingHint(text);
+            var finalText = string.IsNullOrWhiteSpace(inputHint) ? text : text + "\n" + inputHint;
+            return new ToolResult($"{finalText}\nExit code: {code}".TrimStart(), code != 0);
+        }
+    }
+
+    private static string ReadFileOrEmpty(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? File.ReadAllText(path) : string.Empty;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return string.Empty;
+        }
     }
 
     private static ProcessStartInfo BuildStartInfo(string command, bool useCmd, bool wrapExitCode)

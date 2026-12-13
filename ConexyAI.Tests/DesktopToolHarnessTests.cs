@@ -31,6 +31,10 @@ internal static class DesktopToolHarnessTests
         // EXISTING_WINDOW_FIRST: window_focus по несуществующему окну — ошибка с подсказкой, без открытия чего-либо.
         TestRegistry.Add("desktop tools: window_focus of a missing window errors and points at window_list", WindowFocusMissingAsync,
             () => OperatingSystem.IsWindows() ? null : "requires Windows desktop");
+        // APP_LAUNCH: запуск приложения через терминал — опасные цели отклоняются классификатором, ничего не запускается.
+        TestRegistry.Add("desktop tools: app_launch refuses dangerous targets without launching", AppLaunchAsync);
+        // WRITE_ESCALATION: запись вне проекта только через danger-full-access с одноразовым подтверждением.
+        TestRegistry.Add("desktop tools: write outside requires danger-full-access escalation", WriteEscalationAsync);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -132,6 +136,42 @@ internal static class DesktopToolHarnessTests
             Assert(File.ReadAllText(Path.Combine(h.Root, "copied.txt")) == "outside", "pc_copy_to_project must copy the content");
         }
         finally { File.Delete(outside); }
+    }
+
+    // APP_LAUNCH: классификатор цели общий с computer_open — проверяем, что опасные формы отклоняются,
+    // а до Process.Start (реального запуска) дело не доходит.
+    private static async Task AppLaunchAsync()
+    {
+        using var h = new Harness();
+        await h.Fail("app_launch", new { target = @"\\host\share\x" });
+        await h.Fail("app_launch", new { target = "file:///C:/x.txt" });
+        await h.Fail("app_launch", new { target = @"C:\Users\me\.ssh\id_rsa" });
+    }
+
+    // WRITE_ESCALATION: лестница эскалации как в DSH — вне проекта запись отклоняется без
+    // sandbox_permissions, а с ним идёт через одноразовое подтверждение; секреты запрещены всегда.
+    private static async Task WriteEscalationAsync()
+    {
+        using var h = new Harness();
+        var parent = Path.GetDirectoryName(h.Root)!;
+        var outside = Path.Combine(parent, "conexy_outside_" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            var denied = await h.Run("file_write", new { path = outside, content = "x" });
+            Assert(denied.IsError && denied.Output.Contains("danger-full-access", StringComparison.Ordinal),
+                "an outside write without escalation must be refused: " + denied.Output);
+
+            await h.Ok("file_write", new { path = outside, content = "ok", sandbox_permissions = "danger-full-access", justification = "test" });
+            Assert(File.ReadAllText(outside) == "ok", "the escalated outside write must land");
+
+            var secret = Path.Combine(parent, ".ssh", "id_rsa");
+            var secretDenied = await h.Run("file_write", new { path = secret, content = "x", sandbox_permissions = "danger-full-access", justification = "test" });
+            Assert(secretDenied.IsError, "a secret path must never be written");
+        }
+        finally
+        {
+            File.Delete(outside);
+        }
     }
 
     // TOKEN_ECONOMY: целый файл — это десятки тысяч токенов в контексте на каждом шаге.

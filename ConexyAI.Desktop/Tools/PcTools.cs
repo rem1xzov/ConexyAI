@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Text;
@@ -8,7 +9,8 @@ namespace ConexyAI.Desktop.Tools;
 /// <summary>
 /// Инструменты ПК за пределами рабочей папки: фоновые процессы (dev-серверы, БД, docker), HTTP к localhost,
 /// скриншот страницы в браузере ПК, чтение файлов по всему диску (только чтение), копирование в проект,
-/// скачивание и установка программ. Всё, что меняет систему или читает вне проекта, — с подтверждением.
+/// скачивание, установка и запуск программ. Чтение вне проекта — без подтверждения; всё, что меняет
+/// систему или запускает код, — с подтверждением.
 /// </summary>
 public sealed class PcTools : IDisposable
 {
@@ -22,15 +24,12 @@ public sealed class PcTools : IDisposable
     private readonly PathGuard _guard;
     private readonly ICommandApprover _approver;
     private readonly ShellTool _shell;
+    private readonly AppConsentStore? _consent;
     // HTTP_REDIRECTS: редиректы следуем вручную — иначе разрешённый хост (или localhost) пересылал бы запрос
     // с данными на любой другой хост без вопроса.
     private const int MaxRedirects = 5;
     private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(30) };
 
-    // READ_GRANTS: разрешение на чтение вне проекта — ровно на тот файл (или список той папки), что видел
-    // пользователь. Раньше одно «да» открывало всю папку с подпапками (например, весь профиль).
-    private readonly HashSet<string> _readableFiles = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _listableDirs = new(StringComparer.OrdinalIgnoreCase);
     // Внешние хосты, запросы к которым пользователь уже разрешил в этой сессии.
     private readonly HashSet<string> _allowedHosts = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Background> _background = new();
@@ -53,11 +52,12 @@ public sealed class PcTools : IDisposable
         }
     }
 
-    public PcTools(PathGuard guard, ICommandApprover approver, ShellTool shell)
+    public PcTools(PathGuard guard, ICommandApprover approver, ShellTool shell, AppConsentStore? consent = null)
     {
         _guard = guard;
         _approver = approver;
         _shell = shell;
+        _consent = consent;
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Dispose();
     }
 
@@ -489,49 +489,25 @@ public sealed class PcTools : IDisposable
         return Path.TrimEndingDirectorySeparator(current.Length == 0 ? full : current);
     }
 
-    private static bool IsBroadRoot(string path)
-    {
-        var trimmed = Path.TrimEndingDirectorySeparator(path);
-        var profile = Path.TrimEndingDirectorySeparator(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-        return Path.GetPathRoot(path) is { } driveRoot && Path.TrimEndingDirectorySeparator(driveRoot).Equals(trimmed, Cmp)
-               || trimmed.Equals(profile, Cmp)
-               || trimmed.Equals(Path.GetDirectoryName(profile) ?? string.Empty, Cmp);
-    }
-
-    private async Task EnsureReadable(string full, bool isDirectory, CancellationToken ct)
+    // READ_OUTSIDE_FREE: добавлено 2026-12-13 — чтение вне проекта больше не спрашивает подтверждение:
+    // модель свободно читает логи и конфиги на ПК (как в DeepSeek Harness, где чтение не гейтится).
+    // Запрет остаётся только на места с ключами/учётными данными (SECRET_PATHS). Изменение вне проекта
+    // по-прежнему идёт через подтверждение (download_file / pc_copy_to_project / install_software / app_launch).
+    private void EnsureReadable(string full)
     {
         var real = RealPath(full);
         if (IsInsideProject(full) && IsInsideProject(real))
             return;
-        // Ключи и секреты не читаем ни с каким подтверждением.
         if (CommandPolicy.ForbiddenReason(full) is not null || CommandPolicy.SecretPathReason(real + Path.DirectorySeparatorChar) is not null)
             throw new ToolException("Чтение этого места запрещено политикой (ключи, учётные данные).");
-
-        var grants = isDirectory ? _listableDirs : _readableFiles;
-        lock (grants)
-        {
-            if (grants.Contains(real))
-                return;
-        }
-
-        // Корень диска и профиль пользователя не запоминаем: спрашиваем каждый раз.
-        var remember = !(isDirectory && IsBroadRoot(real));
-        var scope = !remember ? "только этот раз"
-            : isDirectory ? "на список этой папки до конца сессии (не на файлы в ней)"
-            : "на этот файл до конца сессии";
-        var shown = real.Equals(full, Cmp) ? full : $"{full}\n→ {real}";
-        await Require("Чтение вне проекта", $"{shown}\n(разрешение действует {scope})", ct);
-        if (remember)
-            lock (grants)
-                grants.Add(real);
     }
 
-    public async Task<ToolResult> ListDirAsync(ToolArgs args, CancellationToken ct)
+    public ToolResult ListDir(ToolArgs args)
     {
         var dir = Absolute(args.Required("path", "pc_list_dir"));
         if (!Directory.Exists(dir))
             return ToolResult.Fail($"Папка не найдена: {dir}");
-        await EnsureReadable(dir, isDirectory: true, ct);
+        EnsureReadable(dir);
 
         var pattern = args.Str("pattern") is { Length: > 0 } p ? p : "*";
         var sb = new StringBuilder(dir).AppendLine();
@@ -562,7 +538,7 @@ public sealed class PcTools : IDisposable
         var file = Absolute(args.Required("path", "pc_read_file"));
         if (!File.Exists(file))
             return ToolResult.Fail($"Файл не найден: {file}");
-        await EnsureReadable(file, isDirectory: false, ct);
+        EnsureReadable(file);
 
         // Логи часто держит открытыми их программа — читаем с общим доступом.
         string[] lines;
@@ -743,6 +719,51 @@ public sealed class PcTools : IDisposable
         if (result.Output.Contains("winget") && result.Output.Contains("не распознано", StringComparison.OrdinalIgnoreCase))
             return ToolResult.Fail("winget не найден на этом ПК. Используй download_file с официальным установщиком (затем запуск — с подтверждением).");
         return new ToolResult(result.Output + "\nPATH обновляется автоматически: новые команды доступны в следующих вызовах bash.", result.IsError);
+    }
+
+    // ── Запуск приложения через терминал ────────────────────────────────────
+
+    // APP_LAUNCH: добавлено 2026-12-13 — запуск приложения без /control on и без управления экраном:
+    // прямое Process.Start (как dsh-native-command в DeepSeek Harness), а не набор имени в «Пуске» с
+    // эмуляцией клавиатуры. Классификацию цели и подтверждение запускающего кода берём у computer_open.
+    public async Task<ToolResult> LaunchAppAsync(ToolArgs args, CancellationToken ct)
+    {
+        var target = args.Required("target", "app_launch");
+        if (!ComputerTools.TryClassifyOpenTarget(target, _guard.Root, out var parsed, out var why))
+            return ToolResult.Fail(why ?? "Цель для запуска не разрешена.");
+
+        // Запускающий код целевой объект (exe, ярлык, скрипт, имя программы) — с подтверждением;
+        // документы, каталоги и сайты открываются сразу (это просмотр, как в computer_open).
+        if (ComputerTools.NeedsOpenApproval(parsed))
+        {
+            // APP_CONSENT: один раз разрешили приложение — на сессию больше не спрашиваем.
+            if (_consent?.IsConsented(parsed.Launch) != true)
+            {
+                if (!await _approver.ApproveSensitiveAsync(
+                        parsed.Kind == ComputerTools.ComputerOpenKind.LocalPath ? "Открыть файл на ПК" : "Запуск программы",
+                        $"Запустить на ПК?\n{parsed.Launch}",
+                        _guard.Root, ct))
+                    return ToolResult.Fail("Пользователь не разрешил запуск. Не повторяй его; предложи другой способ.");
+                _consent?.Grant(parsed.Launch);
+            }
+        }
+
+        try
+        {
+            // ShellExecute без оболочки: документы/сайты открываются ассоциированной программой, exe запускается.
+            // Возвращается сразу (не блокируем агента, пока приложение работает) — как фоновый запуск из терминала.
+            var psi = new ProcessStartInfo(parsed.Launch) { UseShellExecute = true };
+            using var process = Process.Start(psi);
+            if (process is null)
+                return ToolResult.Fail($"Не удалось запустить «{parsed.Launch}».");
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or FileNotFoundException)
+        {
+            return ToolResult.Fail(
+                $"Не удалось запустить «{parsed.Launch}»: {ex.Message}. " +
+                "Если это программа по имени, уточни полный путь к .exe или используй computer_open.");
+        }
+        return ToolResult.Ok($"Запущено: {parsed.Launch}");
     }
 
     public void Dispose()

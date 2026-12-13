@@ -227,8 +227,8 @@ public sealed class RoutingApprover(
         else if (title is "Bash" or "cmd" or "Фоновый процесс" && ctx is { ProjectRoot: { } root }
                  && CommandPolicy.ReferencesOutside(details, root))
             category = "команды с путями вне проекта";
-        else if (title is "Чтение вне проекта" or "Копирование в проект")
-            category = "чтение файлов вне проекта";
+        else if (title is "Копирование в проект")
+            category = "копирование файлов в проект";
         return category is null
             ? null
             : $"Действие отклонено клиентом: {category} по подтверждению с сайта запрещены настройками этого ПК. " +

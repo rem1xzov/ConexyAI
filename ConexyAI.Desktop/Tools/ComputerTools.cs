@@ -34,6 +34,7 @@ public sealed class ComputerTools
     private readonly ICommandApprover _approver;
     private readonly string _root;
     private readonly Action<string> _log;
+    private readonly AppConsentStore? _consent;
 
     // Масштаб последнего снимка: модель называет координаты в пикселях снимка, а не экрана.
     private double _scale = 1;
@@ -51,11 +52,12 @@ public sealed class ComputerTools
     private IntPtr _shotForeground;
     private string? _shotForegroundTitle;
 
-    public ComputerTools(ICommandApprover approver, string root, Action<string> log)
+    public ComputerTools(ICommandApprover approver, string root, Action<string> log, AppConsentStore? consent = null)
     {
         _approver = approver;
         _root = root;
         _log = log;
+        _consent = consent;
     }
 
     public static bool IsComputerTool(string tool) => tool.StartsWith("computer_", StringComparison.Ordinal);
@@ -147,14 +149,21 @@ public sealed class ComputerTools
             // ярлыков (.lnk/.url), сценариев (.hta/.jse), файлов по ассоциации и голых имён программ
             // из «Пуска». Поэтому подтверждение нужно для всего, что не каталог и не документ из
             // белого списка; иначе агент мог бы создать payload.lnk через file_write и выполнить его.
-            if (NeedsOpenApproval(openTarget.Value)
-                && !await _approver.ApproveSensitiveAsync(
-                    openTarget.Value.Kind == ComputerOpenKind.LocalPath ? "Открыть файл на ПК" : "Запуск программы",
-                    $"Открыть на ПК?\n{openTarget.Value.Launch}",
-                    _root, ct))
+            if (NeedsOpenApproval(openTarget.Value))
             {
-                throw new ToolException(
-                    "Пользователь не разрешил открытие этого файла/программы. Не повторяй действие; предложи другой способ.");
+                // APP_CONSENT: один раз разрешили приложение — на сессию больше не спрашиваем.
+                if (_consent?.IsConsented(openTarget.Value.Launch) != true)
+                {
+                    if (!await _approver.ApproveSensitiveAsync(
+                            openTarget.Value.Kind == ComputerOpenKind.LocalPath ? "Открыть файл на ПК" : "Запуск программы",
+                            $"Открыть на ПК?\n{openTarget.Value.Launch}",
+                            _root, ct))
+                    {
+                        throw new ToolException(
+                            "Пользователь не разрешил открытие этого файла/программы. Не повторяй действие; предложи другой способ.");
+                    }
+                    _consent?.Grant(openTarget.Value.Launch);
+                }
             }
         }
 

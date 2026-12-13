@@ -9,16 +9,18 @@ public sealed class EditorTool
 
     private readonly PathGuard _guard;
     private readonly FileTools _files;
+    private readonly ICommandApprover? _approver;
     // Последняя версия файла до правки — для undo (в памяти, на время сессии).
     private readonly Dictionary<string, string?> _undo = new();
 
-    public EditorTool(PathGuard guard, FileTools files)
+    public EditorTool(PathGuard guard, FileTools files, ICommandApprover? approver = null)
     {
         _guard = guard;
         _files = files;
+        _approver = approver;
     }
 
-    public ToolResult Run(ToolArgs args)
+    public async Task<ToolResult> RunAsync(ToolArgs args, CancellationToken ct)
     {
         var command = args.Required("command", "str_replace_editor");
         var rawPath = args.Required("path", "str_replace_editor");
@@ -26,9 +28,9 @@ public sealed class EditorTool
         return command switch
         {
             "view" => View(rawPath, args),
-            "create" => Create(rawPath, args),
-            "str_replace" => StrReplace(rawPath, args),
-            "insert" => Insert(rawPath, args),
+            "create" => await CreateAsync(rawPath, args, ct),
+            "str_replace" => await StrReplaceAsync(rawPath, args, ct),
+            "insert" => await InsertAsync(rawPath, args, ct),
             "undo" => Undo(rawPath),
             _ => throw new ToolException($"Неизвестная команда '{command}'. Допустимо: view, create, str_replace, insert, undo."),
         };
@@ -60,9 +62,9 @@ public sealed class EditorTool
         return ToolResult.Ok(text.Length > FileTools.MaxReadChars ? text[..FileTools.MaxReadChars] + "\n[... обрезано, используй view_range ...]" : text);
     }
 
-    private ToolResult Create(string rawPath, ToolArgs args)
+    private async Task<ToolResult> CreateAsync(string rawPath, ToolArgs args, CancellationToken ct)
     {
-        var path = _guard.ResolveForWrite(rawPath);
+        var path = await WriteGate.ResolveWriteAsync(_guard, args, "str_replace_editor", _approver, ct);
         if (File.Exists(path))
             throw new ToolException($"Файл '{rawPath}' уже существует. Для правки используй str_replace.");
 
@@ -72,9 +74,9 @@ public sealed class EditorTool
         return ToolResult.Ok($"File '{rawPath}' created.");
     }
 
-    private ToolResult StrReplace(string rawPath, ToolArgs args)
+    private async Task<ToolResult> StrReplaceAsync(string rawPath, ToolArgs args, CancellationToken ct)
     {
-        var path = _guard.ResolveForWrite(rawPath);
+        var path = await WriteGate.ResolveWriteAsync(_guard, args, "str_replace_editor", _approver, ct);
         if (!File.Exists(path))
             throw new ToolException($"Файл '{rawPath}' не найден.");
 
@@ -86,9 +88,9 @@ public sealed class EditorTool
         return ToolResult.Ok($"Replaced in '{rawPath}'.");
     }
 
-    private ToolResult Insert(string rawPath, ToolArgs args)
+    private async Task<ToolResult> InsertAsync(string rawPath, ToolArgs args, CancellationToken ct)
     {
-        var path = _guard.ResolveForWrite(rawPath);
+        var path = await WriteGate.ResolveWriteAsync(_guard, args, "str_replace_editor", _approver, ct);
         if (!File.Exists(path))
             throw new ToolException($"Файл '{rawPath}' не найден.");
 
