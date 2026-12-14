@@ -41,6 +41,10 @@ const APP_SCHEME = 'conexy.app://auth';
 const MOBILE_LOGIN_URL = '/api/auth/mobile?redirect=conexy.app://auth';
 const APK_ASSET = 'conexy-android.apk';
 const RELEASES_API = 'https://api.github.com/repos/rem1xzov/ConexyAI/releases?per_page=20';
+// MOBILE_UPDATE_SOURCE: основной источник версии APK — манифест рядом с APK на зеркале
+// (`/downloads/mobile.json`). Его пишет публикация APK; GitHub-релиз с ассетом conexy-android.apk
+// остаётся запасным путём. Так кнопка обновления не зависит от того, создан ли GitHub-релиз.
+const MOBILE_MANIFEST_URL = '/downloads/mobile.json';
 
 function bridge(): CapacitorBridge | undefined {
   return (window as unknown as { Capacitor?: CapacitorBridge }).Capacitor;
@@ -205,34 +209,96 @@ function isNewer(candidate: string, current: string): boolean {
   return false;
 }
 
+interface MobileManifest {
+  version?: string;
+  url?: string;
+}
+
+async function fetchMobileManifest(): Promise<AppUpdate | null> {
+  const response = await fetch(MOBILE_MANIFEST_URL, {
+    cache: 'no-store',
+    headers: { Accept: 'application/json' },
+  });
+  if (!response.ok) return null;
+  const data = (await response.json()) as MobileManifest;
+  const version = (data.version ?? '').trim().replace(/^v/i, '');
+  const url = (data.url ?? '').trim();
+  return version && url ? { version, url } : null;
+}
+
+async function fetchGithubUpdate(current: string): Promise<AppUpdate | null> {
+  const response = await fetch(RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } });
+  if (!response.ok) return null;
+  const releases = (await response.json()) as {
+    tag_name?: string;
+    draft?: boolean;
+    assets?: { name?: string; browser_download_url?: string }[];
+  }[];
+  if (!Array.isArray(releases)) return null;
+  for (const release of releases) {
+    if (release.draft) continue;
+    const version = (release.tag_name ?? '').replace(/^v/, '');
+    const asset = release.assets?.find((item) => item.name === APK_ASSET);
+    if (!version || !asset?.browser_download_url) continue;
+    return isNewer(version, current) ? { version, url: asset.browser_download_url } : null;
+  }
+  return null;
+}
+
 /**
- * AUTO_UPDATE: как в десктопном клиенте — при запуске ищем свежий релиз на GitHub.
- * Приложение и десктоп выпускаются независимо, поэтому берём не просто последний релиз,
- * а первый по времени, в котором есть APK: релиз только с exe — не наше обновление.
+ * AUTO_UPDATE: как в десктопном клиенте — при запуске ищем свежий APK. Сначала манифест на зеркале
+ * (`/downloads/mobile.json`), затем GitHub-релиз с ассетом `conexy-android.apk`. Версия сравнивается
+ * с `versionName` установленной сборки; если новее — показываем полосу «Доступно обновление».
  */
 export async function checkMobileUpdate(): Promise<AppUpdate | null> {
   const app = bridge()?.Plugins?.App;
   if (!app) return null;
+  let current: string;
   try {
-    const info = await app.getInfo();
-    const response = await fetch(RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } });
-    if (!response.ok) return null;
-    const releases = (await response.json()) as {
-      tag_name?: string;
-      draft?: boolean;
-      assets?: { name?: string; browser_download_url?: string }[];
-    }[];
-    if (!Array.isArray(releases)) return null;
-    for (const release of releases) {
-      if (release.draft) continue;
-      const version = (release.tag_name ?? '').replace(/^v/, '');
-      const asset = release.assets?.find((item) => item.name === APK_ASSET);
-      if (!version || !asset?.browser_download_url) continue;
-      return isNewer(version, info.version) ? { version, url: asset.browser_download_url } : null;
-    }
-    return null;
+    current = ((await app.getInfo()).version ?? '').trim();
   } catch {
     return null;
+  }
+  if (!current) return null;
+
+  try {
+    const manifest = await fetchMobileManifest();
+    if (manifest && isNewer(manifest.version, current)) return manifest;
+  } catch {
+    // Манифест недоступен — пробуем запасной источник.
+  }
+  try {
+    const github = await fetchGithubUpdate(current);
+    if (github && isNewer(github.version, current)) return github;
+  } catch {
+    // Нет сети / GitHub недоступен — обновление не предлагаем.
+  }
+  return null;
+}
+
+/** Версия установленного приложения (нативный App plugin); null — мы не в приложении. */
+export async function currentAppVersion(): Promise<string | null> {
+  const app = bridge()?.Plugins?.App;
+  if (!app) return null;
+  try {
+    return ((await app.getInfo()).version ?? '').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export type UpdateInstallResult = 'started' | 'permission' | 'failed';
+
+/** APK_UPDATER: запускает нативную загрузку и установку обновления (кнопка «Обновить приложение»). */
+export async function installAppUpdate(update: AppUpdate): Promise<UpdateInstallResult> {
+  const updater = bridge()?.Plugins?.ApkUpdater;
+  if (!updater) return 'failed';
+  try {
+    await updater.downloadAndInstall({ url: update.url });
+    return 'started';
+  } catch (error) {
+    const code = (error as { code?: string } | undefined)?.code;
+    return code === 'INSTALL_PERMISSION_DENIED' ? 'permission' : 'failed';
   }
 }
 

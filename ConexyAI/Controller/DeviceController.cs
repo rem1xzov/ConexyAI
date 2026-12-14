@@ -52,6 +52,10 @@ public class DeviceController : ControllerBase
     private const string MobileFallbackUrl =
         "https://github.com/rem1xzov/ConexyAI/releases/latest/download/" + MobileAssetName;
 
+    // MOBILE_UPDATE_SOURCE: манифест рядом с APK на зеркале — основной источник версии мобильного
+    // приложения. Пишется при публикации APK; GitHub-релиз с ассетом остаётся запасным путём.
+    private const string DefaultMobileManifestUrl = "https://conexyai.ru/downloads/mobile.json";
+
     // Один запрос к GitHub — версии и ссылки обоих клиентов.
     private sealed record LatestReleases(string? DesktopVersion, string? DesktopUrl, string? MobileVersion, string? MobileUrl);
     private static LatestReleases? _cachedReleases;
@@ -137,6 +141,15 @@ public class DeviceController : ControllerBase
                 _logger.LogWarning("Could not read the latest releases: {Message}", ex.Message);
             }
 
+            // MOBILE_UPDATE_SOURCE: манифест на зеркале — основной источник версии APK. Он не зависит
+            // от GitHub-релизов и лимитов API; GitHub-вариант выше остаётся запасным.
+            var manifest = await ReadMobileManifestAsync(ct);
+            if (manifest.Version is not null && manifest.Url is not null)
+            {
+                var merged = _cachedReleases ?? new LatestReleases(null, null, null, null);
+                _cachedReleases = merged with { MobileVersion = manifest.Version, MobileUrl = manifest.Url };
+            }
+
             // При ошибке тоже запоминаем момент, чтобы не бить по GitHub каждый запрос.
             _cachedReleasesAtUtc = DateTime.UtcNow;
             return _cachedReleases ?? new LatestReleases(null, null, null, null);
@@ -144,6 +157,53 @@ public class DeviceController : ControllerBase
         finally
         {
             VersionLock.Release();
+        }
+    }
+
+    private async Task<(string? Version, string? Url)> ReadMobileManifestAsync(CancellationToken ct)
+    {
+        try
+        {
+            var http = _httpFactory.CreateClient();
+            http.Timeout = TimeSpan.FromSeconds(5);
+            var configured = _configuration["Desktop:MobileManifestUrl"];
+            var url = string.IsNullOrWhiteSpace(configured) ? DefaultMobileManifestUrl : configured.Trim();
+            using var response = await http.GetAsync(url, ct);
+            if (!response.IsSuccessStatusCode)
+                return (null, null);
+            return ParseMobileManifest(await response.Content.ReadAsStringAsync(ct));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            _logger.LogDebug("Could not read the mobile manifest: {Message}", ex.Message);
+            return (null, null);
+        }
+    }
+
+    // MOBILE_UPDATE_SOURCE: { "version": "1.0.8", "url": "https://…/conexy-1.0.8.apk" }.
+    internal static (string? Version, string? Url) ParseMobileManifest(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return (null, null);
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return (null, null);
+            var root = doc.RootElement;
+            var version = root.TryGetProperty("version", out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String
+                ? v.GetString()?.Trim().TrimStart('v', 'V')
+                : null;
+            var url = root.TryGetProperty("url", out var u) && u.ValueKind == System.Text.Json.JsonValueKind.String
+                ? u.GetString()?.Trim()
+                : null;
+            if (string.IsNullOrWhiteSpace(version) || string.IsNullOrWhiteSpace(url))
+                return (null, null);
+            return (version, url);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return (null, null);
         }
     }
 

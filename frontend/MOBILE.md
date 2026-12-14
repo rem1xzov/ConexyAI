@@ -127,10 +127,13 @@ Capacitor доступен не только главному фрейму:
 
 ## Обновления
 
-При старте приложение читает список релизов на GitHub (`releases`) и берёт первый по времени,
-в котором есть `conexy-android.apk`, — десктоп и телефон выпускаются независимо, поэтому релиз
-только с `conexy.exe` обновлением для приложения не считается. Версия сравнивается
-с `versionName` сборки, и если она новее, показывается ненавязчивая полоса «Доступно обновление».
+При старте приложение сверяет `versionName` сборки с манифестом зеркала
+`https://conexyai.ru/downloads/mobile.json` (`{ "version": "1.0.8", "url": "https://…/conexy-1.0.8.apk" }`).
+Если манифеста нет или он не новее, запасной путь — список релизов на GitHub (`releases`): берётся
+первый по времени релиз с ассетом `conexy-android.apk`. Если версия новее установленной, показывается
+ненавязчивая полоса «Доступно обновление», а в настройках → «Приложение» появляется кнопка
+«Обновить приложение». Без манифеста и без GitHub-релиза с APK обновление не предлагается — поэтому
+при публикации APK обязательно обновляйте `mobile.json` (и по возможности создавайте релиз `v<версия>`).
 
 Кнопка обновления не открывает браузер: `@capacitor/browser` (Custom Tab) умел только показывать
 страницы и висел в бесконечной загрузке, потому что Chrome не устанавливает APK. Вместо этого
@@ -275,6 +278,16 @@ npm run build; npm run mobile:sync; npm run mobile:apk:release
 # 2. положить на сервер: стабильное имя для постоянной ссылки + версия для истории
 scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy.apk
 scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy-1.0.8.apk
+
+# 3. обновить манифест обновлений (его читают приложение и сервер)
+'{"version":"1.0.8","url":"https://conexyai.ru/downloads/conexy-1.0.8.apk"}' |
+  Set-Content -Encoding ascii mobile.json
+scp mobile.json root@<host>:/root/conexyai/downloads/mobile.json
+
+# 4. (запасной путь) GitHub-релиз с ассетом conexy-android.apk; --latest=false,
+#    чтобы не перебить «latest» у десктопного релиза (v1.0.7.0)
+gh release create v1.0.8 android/app/build/outputs/apk/release/app-release.apk#conexy-android.apk `
+  --title "ConexyAI Android 1.0.8" --notes "Android 1.0.8" --latest=false
 ```
 
 Ссылка: `https://conexyai.ru/downloads/conexy.apk` (отдаётся статикой nginx, Content-Type

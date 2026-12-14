@@ -60,7 +60,14 @@ import type { SubscriptionUsage, McpServerInput } from '../types/api';
 // LEGAL_DOCS: добавлено 2026-09-25 — правовые документы доступны всегда, в том числе из настроек.
 import { LEGAL_PATHS } from './legal/LegalPage';
 // MCP_OAUTH: внешняя ссылка открывается системным браузером в приложении и новой вкладкой в вебе.
-import { openExternalUrl } from '../utils/mobile';
+import {
+  checkMobileUpdate,
+  currentAppVersion,
+  installAppUpdate,
+  isMobileApp,
+  openExternalUrl,
+  type AppUpdate,
+} from '../utils/mobile';
 import { triggerHaptic } from '../utils/haptics';
 
 export type SettingsSection = 'general' | 'limits' | 'account' | 'personalization' | 'memory' | 'github' | 'mcp' | 'telegram' | 'desktop' | 'app' | 'phone';
@@ -1467,12 +1474,20 @@ function PhoneSection() {
 }
 
 // MOBILE_APP: раздел телефона — вместо «Десктопа» на мобилках. Здесь лежит свежий APK:
-// ссылка берётся с сервера, а версия — из последнего релиза на GitHub.
+// ссылка берётся с сервера, а версия — из манифеста зеркала / последнего релиза на GitHub.
+// UPDATE_BUTTON: в самом приложении здесь же показываем установленную версию и кнопку
+// «Обновить приложение», когда доступна более новая сборка.
 function AppSection({ active }: { active: boolean }) {
   const { t } = useTranslation();
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [version, setVersion] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [installed, setInstalled] = useState<string | null>(null);
+  const [update, setUpdate] = useState<AppUpdate | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [updateNote, setUpdateNote] = useState<'started' | 'permission' | 'failed' | null>(null);
+  const native = isMobileApp();
   const requestedRef = useRef(false);
 
   useEffect(() => {
@@ -1484,33 +1499,87 @@ function AppSection({ active }: { active: boolean }) {
         setVersion(info.version);
       })
       .catch(() => setError(t('settings.desktopError')));
+    if (!native) return;
+    setChecking(true);
+    Promise.all([currentAppVersion(), checkMobileUpdate()])
+      .then(([installedVersion, available]) => {
+        setInstalled(installedVersion);
+        setUpdate(available);
+      })
+      .catch(() => undefined)
+      .finally(() => setChecking(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
+
+  async function applyUpdate() {
+    if (!update || updating) return;
+    setUpdating(true);
+    setUpdateNote(null);
+    setUpdateNote(await installAppUpdate(update));
+    setUpdating(false);
+  }
 
   return (
     <div className="settings-panel">
       <div className="settings-modal__section">
         <div className="settings-modal__label">{t('settings.appTitle')}</div>
         <p className="settings-github__hint">{t('settings.appHint')}</p>
-        <ol className="desktop-steps">
-          <li>{t('settings.appStep1')}</li>
-          <li>{t('settings.appStep2')}</li>
-          <li>{t('settings.appStep3')}</li>
-          <li>{t('settings.appStep4')}</li>
-        </ol>
-        {downloadUrl && (
-          <a className="dialog-btn dialog-btn--primary" href={downloadUrl} rel="noopener noreferrer">
-            {t('settings.appDownload')}
-            {version ? ` · v${version}` : ''}
-          </a>
+        {native ? (
+          <>
+            {installed && (
+              <p className="settings-github__hint">
+                {t('settings.appInstalledVersion')}: <strong>v{installed}</strong>
+              </p>
+            )}
+            {checking ? (
+              <p className="settings-github__hint">{t('settings.appChecking')}</p>
+            ) : update ? (
+              <>
+                <p className="settings-github__hint">{t('settings.appUpdateAvailable', { version: update.version })}</p>
+                <button
+                  type="button"
+                  className="dialog-btn dialog-btn--primary"
+                  onClick={() => void applyUpdate()}
+                  disabled={updating}
+                >
+                  {updating ? t('settings.appUpdating') : t('settings.appUpdateButton')}
+                </button>
+                {updateNote === 'started' && <p className="settings-github__hint">{t('settings.appUpdateStarted')}</p>}
+                {updateNote === 'permission' && (
+                  <p className="settings-github__hint">{t('settings.appUpdatePermission')}</p>
+                )}
+                {updateNote === 'failed' && (
+                  <span className="settings-github__error">{t('settings.appUpdateError')}</span>
+                )}
+              </>
+            ) : (
+              <p className="settings-github__hint">{t('settings.appUpToDate')}</p>
+            )}
+            {error && <span className="settings-github__error">{error}</span>}
+          </>
+        ) : (
+          <>
+            <ol className="desktop-steps">
+              <li>{t('settings.appStep1')}</li>
+              <li>{t('settings.appStep2')}</li>
+              <li>{t('settings.appStep3')}</li>
+              <li>{t('settings.appStep4')}</li>
+            </ol>
+            {downloadUrl && (
+              <a className="dialog-btn dialog-btn--primary" href={downloadUrl} rel="noopener noreferrer">
+                {t('settings.appDownload')}
+                {version ? ` · v${version}` : ''}
+              </a>
+            )}
+            {version && (
+              <p className="settings-github__hint">
+                {t('settings.appVersion')}: <strong>v{version}</strong>
+              </p>
+            )}
+            <p className="settings-github__hint">{t('settings.appUpdateHint')}</p>
+            {error && <span className="settings-github__error">{error}</span>}
+          </>
         )}
-        {version && (
-          <p className="settings-github__hint">
-            {t('settings.appVersion')}: <strong>v{version}</strong>
-          </p>
-        )}
-        <p className="settings-github__hint">{t('settings.appUpdateHint')}</p>
-        {error && <span className="settings-github__error">{error}</span>}
       </div>
     </div>
   );
