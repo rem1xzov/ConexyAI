@@ -197,6 +197,11 @@ public class DeviceController : ControllerBase
             var url = root.TryGetProperty("url", out var u) && u.ValueKind == System.Text.Json.JsonValueKind.String
                 ? u.GetString()?.Trim()
                 : null;
+            // MOBILE_UPDATE_SOURCE: если в манифесте только updateUrl (для нативного апдейтера) —
+            // используем его как ссылку на скачивание.
+            if (string.IsNullOrWhiteSpace(url)
+                && root.TryGetProperty("updateUrl", out var uu) && uu.ValueKind == System.Text.Json.JsonValueKind.String)
+                url = uu.GetString()?.Trim();
             if (string.IsNullOrWhiteSpace(version) || string.IsNullOrWhiteSpace(url))
                 return (null, null);
             return (version, url);

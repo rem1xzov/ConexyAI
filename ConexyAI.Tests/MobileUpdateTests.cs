@@ -22,6 +22,10 @@ internal static class MobileUpdateTests
 
         Assert(DeviceController.ParseMobileManifest("""{"version":"1.0.8"}""") == (null, null),
             "a manifest without a URL is ignored");
+        var (uVersion, uUrl) = DeviceController.ParseMobileManifest(
+            """{"version":"1.0.8","updateUrl":"https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk"}""");
+        Assert(uVersion == "1.0.8" && uUrl == "https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk",
+            $"updateUrl is used when url is missing: {uVersion} / {uUrl}");
         Assert(DeviceController.ParseMobileManifest("""{"url":"https://x/y.apk"}""") == (null, null),
             "a manifest without a version is ignored");
         Assert(DeviceController.ParseMobileManifest("not json") == (null, null), "broken JSON is ignored");

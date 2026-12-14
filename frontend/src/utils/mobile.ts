@@ -211,7 +211,14 @@ function isNewer(candidate: string, current: string): boolean {
 
 interface MobileManifest {
   version?: string;
+  /** Прямая ссылка на APK (зеркало) — для скачивания браузером. */
   url?: string;
+  /**
+   * updateUrl: ссылка для нативного апдейтера. Нативный ApkUpdater разрешает только хосты
+   * GitHub (константа ALLOWED_HOSTS в ApkUpdaterPlugin), поэтому это должен быть ассет релиза
+   * GitHub. Если поля нет — берём url.
+   */
+  updateUrl?: string;
 }
 
 async function fetchMobileManifest(): Promise<AppUpdate | null> {
@@ -222,7 +229,8 @@ async function fetchMobileManifest(): Promise<AppUpdate | null> {
   if (!response.ok) return null;
   const data = (await response.json()) as MobileManifest;
   const version = (data.version ?? '').trim().replace(/^v/i, '');
-  const url = (data.url ?? '').trim();
+  // Нативное обновление качаем с разрешённого хоста (GitHub); для браузера остаётся url.
+  const url = (data.updateUrl ?? data.url ?? '').trim();
   return version && url ? { version, url } : null;
 }
 

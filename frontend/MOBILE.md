@@ -128,12 +128,17 @@ Capacitor доступен не только главному фрейму:
 ## Обновления
 
 При старте приложение сверяет `versionName` сборки с манифестом зеркала
-`https://conexyai.ru/downloads/mobile.json` (`{ "version": "1.0.8", "url": "https://…/conexy-1.0.8.apk" }`).
+`https://conexyai.ru/downloads/mobile.json`:
+`{ "version": "1.0.8", "url": "https://conexyai.ru/downloads/conexy-1.0.8.apk", "updateUrl": "https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk" }`.
+`url` — ссылка на зеркало (для браузера), `updateUrl` — ассет GitHub-релиза для нативного
+`ApkUpdater` (он разрешает загрузку только с хостов GitHub, поэтому без `updateUrl` старые сборки
+отклонят ссылку зеркала с `URL_NOT_ALLOWED`). Если `updateUrl` не задан — берётся `url`.
 Если манифеста нет или он не новее, запасной путь — список релизов на GitHub (`releases`): берётся
 первый по времени релиз с ассетом `conexy-android.apk`. Если версия новее установленной, показывается
 ненавязчивая полоса «Доступно обновление», а в настройках → «Приложение» появляется кнопка
 «Обновить приложение». Без манифеста и без GitHub-релиза с APK обновление не предлагается — поэтому
-при публикации APK обязательно обновляйте `mobile.json` (и по возможности создавайте релиз `v<версия>`).
+при публикации APK обязательно обновляйте `mobile.json` (и создавайте релиз `v<версия>` с ассетом
+`conexy-android.apk`).
 
 Кнопка обновления не открывает браузер: `@capacitor/browser` (Custom Tab) умел только показывать
 страницы и висел в бесконечной загрузке, потому что Chrome не устанавливает APK. Вместо этого
@@ -279,8 +284,9 @@ npm run build; npm run mobile:sync; npm run mobile:apk:release
 scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy.apk
 scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy-1.0.8.apk
 
-# 3. обновить манифест обновлений (его читают приложение и сервер)
-'{"version":"1.0.8","url":"https://conexyai.ru/downloads/conexy-1.0.8.apk"}' |
+# 3. обновить манифест обновлений (его читают приложение и сервер);
+#    url — зеркало для браузера, updateUrl — ассет GitHub-релиза для нативного ApkUpdater
+'{"version":"1.0.8","url":"https://conexyai.ru/downloads/conexy-1.0.8.apk","updateUrl":"https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk"}' |
   Set-Content -Encoding ascii mobile.json
 scp mobile.json root@<host>:/root/conexyai/downloads/mobile.json
 
