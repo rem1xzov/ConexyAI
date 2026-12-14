@@ -34,6 +34,11 @@ import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -59,11 +64,13 @@ public class ApkUpdaterPlugin extends Plugin {
     private static final String CHANNEL_ID = "conexy_app_update";
     private static final int NOTIFICATION_ID = 7712;
     /**
-     * APK_SOURCE_ALLOWLIST: скачиваем только релизы GitHub (и их CDN — цели редиректа). Переходы
-     * DownloadManager не контролируем, поэтому сам файл дополнительно проверяется в {@link #verifyApk}.
+     * APK_SOURCE_ALLOWLIST: скачиваем только релизы GitHub (и их CDN — цели редиректа), плюс
+     * зеркало conexyai.ru. Переходы DownloadManager не контролируем, поэтому сам файл
+     * дополнительно проверяется в {@link #verifyApk}.
      */
     private static final Set<String> ALLOWED_HOSTS = new HashSet<>(Arrays.asList(
-            "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"));
+            "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com",
+            "conexyai.ru", "www.conexyai.ru"));
 
     private BroadcastReceiver downloadReceiver;
 
@@ -239,9 +246,23 @@ public class ApkUpdaterPlugin extends Plugin {
             notifyListeners("updateFailed", new JSObject().put("reason", "verification").put("message", problem));
             return;
         }
+        // APK_FUSE: Android 11+ не даёт системному установщику читать APK из /Android/data/<pkg>
+        // (FUSE: "Invalid other package file access"), поэтому копируем файл во внутреннее
+        // хранилище приложения и отдаём установщику уже его — оно доступно через FileProvider.
+        File installFile = apk;
+        try {
+            File internal = copyToInternal(apk);
+            if (internal != null) {
+                installFile = internal;
+                //noinspection ResultOfMethodCallIgnored
+                apk.delete();
+            }
+        } catch (Exception copyError) {
+            Log.w(TAG, "Не удалось скопировать APK во внутреннее хранилище, пробую исходный файл", copyError);
+        }
         try {
             Uri contentUri = FileProvider.getUriForFile(
-                    getContext(), getContext().getPackageName() + ".fileprovider", apk);
+                    getContext(), getContext().getPackageName() + ".fileprovider", installFile);
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(contentUri, APK_MIME);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -251,9 +272,39 @@ public class ApkUpdaterPlugin extends Plugin {
         } catch (Exception error) {
             // Например, установщик недоступен или Android заблокировал запуск активности из фона.
             Log.w(TAG, "Не удалось открыть установщик, показываю уведомление", error);
-            postInstallNotification(apk);
+            postInstallNotification(installFile);
             notifyListeners("updateFailed", new JSObject().put("reason", "installer"));
         }
+    }
+
+    /**
+     * APK_FUSE: копия APK в приватном внутреннем каталоге (`files/apk-updates`), который
+     * FileProvider отдаёт установщику без ограничений FUSE на `/Android/data`.
+     */
+    private File copyToInternal(File source) throws IOException {
+        File dir = new File(getContext().getFilesDir(), "apk-updates");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("не удалось создать каталог " + dir);
+        }
+        File target = new File(dir, APK_NAME);
+        if (target.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            target.delete();
+        }
+        try (InputStream in = new FileInputStream(source);
+             OutputStream out = new FileOutputStream(target)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+        }
+        if (target.length() != source.length()) {
+            //noinspection ResultOfMethodCallIgnored
+            target.delete();
+            throw new IOException("размер копии не совпадает с исходным APK");
+        }
+        return target;
     }
 
     private void postInstallNotification(File apk) {

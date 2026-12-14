@@ -66,6 +66,7 @@ import {
   installAppUpdate,
   isMobileApp,
   openExternalUrl,
+  usesBrowserUpdateFallback,
   type AppUpdate,
 } from '../utils/mobile';
 import { triggerHaptic } from '../utils/haptics';
@@ -1486,8 +1487,9 @@ function AppSection({ active }: { active: boolean }) {
   const [update, setUpdate] = useState<AppUpdate | null>(null);
   const [checking, setChecking] = useState(false);
   const [updating, setUpdating] = useState(false);
-  const [updateNote, setUpdateNote] = useState<'started' | 'permission' | 'failed' | null>(null);
+  const [updateNote, setUpdateNote] = useState<'started' | 'permission' | 'failed' | 'browser' | null>(null);
   const native = isMobileApp();
+  const legacyUpdater = usesBrowserUpdateFallback(installed);
   const requestedRef = useRef(false);
 
   useEffect(() => {
@@ -1542,9 +1544,15 @@ function AppSection({ active }: { active: boolean }) {
                   onClick={() => void applyUpdate()}
                   disabled={updating}
                 >
-                  {updating ? t('settings.appUpdating') : t('settings.appUpdateButton')}
+                  {updating
+                    ? t('settings.appUpdating')
+                    : legacyUpdater
+                      ? t('settings.appUpdateButtonBrowser')
+                      : t('settings.appUpdateButton')}
                 </button>
+                {legacyUpdater && <p className="settings-github__hint">{t('settings.appUpdateBrowserHint')}</p>}
                 {updateNote === 'started' && <p className="settings-github__hint">{t('settings.appUpdateStarted')}</p>}
+                {updateNote === 'browser' && <p className="settings-github__hint">{t('settings.appUpdateBrowser')}</p>}
                 {updateNote === 'permission' && (
                   <p className="settings-github__hint">{t('settings.appUpdatePermission')}</p>
                 )}

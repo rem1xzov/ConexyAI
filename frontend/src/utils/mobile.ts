@@ -45,6 +45,13 @@ const RELEASES_API = 'https://api.github.com/repos/rem1xzov/ConexyAI/releases?pe
 // (`/downloads/mobile.json`). Его пишет публикация APK; GitHub-релиз с ассетом conexy-android.apk
 // остаётся запасным путём. Так кнопка обновления не зависит от того, создан ли GitHub-релиз.
 const MOBILE_MANIFEST_URL = '/downloads/mobile.json';
+/**
+ * UPDATE_LEGACY_PATH: в сборках до 1.0.9 нативный установщик кладёт APK в /Android/data/<pkg>,
+ * откуда системный установщик Android 11+ его не читает (FUSE: «Invalid other package file
+ * access») — «Возникла проблема с файлом приложения». Для таких сборок обновление один раз
+ * качаем через браузер; начиная с 1.0.9 плагин копирует APK во внутреннее хранилище и ставит сам.
+ */
+const MIN_NATIVE_UPDATE_VERSION = '1.0.9';
 
 function bridge(): CapacitorBridge | undefined {
   return (window as unknown as { Capacitor?: CapacitorBridge }).Capacitor;
@@ -195,7 +202,10 @@ export function listenForMobileAuth(onCode: (code: string) => void): boolean {
 
 export interface AppUpdate {
   version: string;
+  /** Ссылка для нативного апдейтера (GitHub-ассет). */
   url: string;
+  /** Ссылка для скачивания браузером (зеркало); если нет — берётся url. */
+  browserUrl?: string;
 }
 
 function isNewer(candidate: string, current: string): boolean {
@@ -209,14 +219,18 @@ function isNewer(candidate: string, current: string): boolean {
   return false;
 }
 
+/** true, если сборка ещё не умеет ставить APK сама (нативный установщик читает /Android/data). */
+export function usesBrowserUpdateFallback(installed: string | null): boolean {
+  return !installed || isNewer(MIN_NATIVE_UPDATE_VERSION, installed);
+}
+
 interface MobileManifest {
   version?: string;
   /** Прямая ссылка на APK (зеркало) — для скачивания браузером. */
   url?: string;
   /**
    * updateUrl: ссылка для нативного апдейтера. Нативный ApkUpdater разрешает только хосты
-   * GitHub (константа ALLOWED_HOSTS в ApkUpdaterPlugin), поэтому это должен быть ассет релиза
-   * GitHub. Если поля нет — берём url.
+   * GitHub (плюс зеркало conexyai.ru), поэтому это ассет релиза GitHub. Если поля нет — берём url.
    */
   updateUrl?: string;
 }
@@ -231,7 +245,8 @@ async function fetchMobileManifest(): Promise<AppUpdate | null> {
   const version = (data.version ?? '').trim().replace(/^v/i, '');
   // Нативное обновление качаем с разрешённого хоста (GitHub); для браузера остаётся url.
   const url = (data.updateUrl ?? data.url ?? '').trim();
-  return version && url ? { version, url } : null;
+  const browserUrl = (data.url ?? '').trim() || undefined;
+  return version && url ? { version, url, browserUrl } : null;
 }
 
 async function fetchGithubUpdate(current: string): Promise<AppUpdate | null> {
@@ -295,10 +310,36 @@ export async function currentAppVersion(): Promise<string | null> {
   }
 }
 
-export type UpdateInstallResult = 'started' | 'permission' | 'failed';
+export type UpdateInstallResult = 'started' | 'permission' | 'failed' | 'browser';
 
-/** APK_UPDATER: запускает нативную загрузку и установку обновления (кнопка «Обновить приложение»). */
+/** Открывает ссылку на APK в системном браузере (Chrome скачает файл в «Загрузки»). */
+async function openUpdateInBrowser(url: string): Promise<boolean> {
+  const browser = bridge()?.Plugins?.Browser;
+  if (browser) {
+    try {
+      await browser.open({ url });
+      return true;
+    } catch {
+      // Попробуем обычное окно ниже.
+    }
+  }
+  try {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * APK_UPDATER: запускает установку обновления (кнопка «Обновить приложение»).
+ * На сборках до 1.0.9 — через браузер (см. UPDATE_LEGACY_PATH), на новых — нативный плагин.
+ */
 export async function installAppUpdate(update: AppUpdate): Promise<UpdateInstallResult> {
+  const installed = await currentAppVersion();
+  if (usesBrowserUpdateFallback(installed)) {
+    return (await openUpdateInBrowser(update.browserUrl ?? update.url)) ? 'browser' : 'failed';
+  }
   const updater = bridge()?.Plugins?.ApkUpdater;
   if (!updater) return 'failed';
   try {
@@ -357,6 +398,12 @@ export function showUpdateBanner(update: AppUpdate): void {
   const text = document.createElement('span');
   text.textContent = `Доступно обновление ${update.version}`;
   text.style.cssText = 'flex:1 1 auto';
+  // Старые сборки не ставят APK сами — предупреждаем, что откроется браузер.
+  void currentAppVersion().then((installed) => {
+    if (usesBrowserUpdateFallback(installed)) {
+      text.textContent = `Доступно обновление ${update.version} — скачайте APK в браузере`;
+    }
+  });
 
   const button = document.createElement('button');
   button.type = 'button';
@@ -366,15 +413,22 @@ export function showUpdateBanner(update: AppUpdate): void {
     'background:#0e7490', 'color:#fff', 'font:inherit', 'font-weight:600', 'cursor:pointer',
   ].join(';');
   button.addEventListener('click', () => {
-    const updater = bridge()?.Plugins?.ApkUpdater;
-    if (updater) {
-      installWithPlugin(updater, update, button);
-      return;
-    }
-    // Сайт и старые сборки: там нативного установщика нет, остаётся скачивание браузером.
-    const browser = bridge()?.Plugins?.Browser;
-    if (browser) void browser.open({ url: update.url });
-    else window.location.href = update.url;
+    void (async () => {
+      const installed = await currentAppVersion();
+      if (usesBrowserUpdateFallback(installed)) {
+        await openUpdateInBrowser(update.browserUrl ?? update.url);
+        return;
+      }
+      const updater = bridge()?.Plugins?.ApkUpdater;
+      if (updater) {
+        installWithPlugin(updater, update, button);
+        return;
+      }
+      // Сайт: нативного установщика нет, остаётся скачивание браузером.
+      const browser = bridge()?.Plugins?.Browser;
+      if (browser) void browser.open({ url: update.browserUrl ?? update.url });
+      else window.location.href = update.browserUrl ?? update.url;
+    })();
   });
 
   const close = document.createElement('button');

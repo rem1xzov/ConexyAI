@@ -4,6 +4,9 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- APK_UPDATER: сюда DownloadManager кладёт скачанный APK, отсюда его забирает установщик. -->
     <external-files-path name="apk_updates" path="Download/" />
+    <!-- APK_FUSE: установщик Android 11+ не читает файлы из /Android/data, поэтому перед установкой
+         копируем APK во внутреннее хранилище и отдаём установщику эту копию. -->
+    <files-path name="apk_updates_internal" path="apk-updates/" />
     <!-- CAMERA_CAPTURE: <input capture> в WebView (BridgeWebChromeClient) пишет снимок сюда. -->
     <external-files-path name="camera_captures" path="Pictures/" />
     <!-- PHONE_AGENT: phone_share — рабочая папка агента (без «доступа ко всем файлам»). -->

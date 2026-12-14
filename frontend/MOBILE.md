@@ -129,28 +129,30 @@ Capacitor доступен не только главному фрейму:
 
 При старте приложение сверяет `versionName` сборки с манифестом зеркала
 `https://conexyai.ru/downloads/mobile.json`:
-`{ "version": "1.0.8", "url": "https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk", "updateUrl": "https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk" }`.
-Нативный `ApkUpdater` разрешает загрузку только с хостов GitHub (`ALLOWED_HOSTS` в
-`ApkUpdaterPlugin`), поэтому `updateUrl` (и `url` — для совместимости со старыми сборками, которые
-читают только его) должен указывать на ассет GitHub-релиза; ссылку на зеркало плагин отклонит с
-`URL_NOT_ALLOWED`. Зеркало (`https://conexyai.ru/downloads/conexy.apk`) остаётся стабильной прямой
-ссылкой для ручного скачивания. Если `updateUrl` не задан — берётся `url`.
-Если манифеста нет или он не новее, запасной путь — список релизов на GitHub (`releases`): берётся
-первый по времени релиз с ассетом `conexy-android.apk`. Если версия новее установленной, показывается
-ненавязчивая полоса «Доступно обновление», а в настройках → «Приложение» появляется кнопка
-«Обновить приложение». Без манифеста и без GitHub-релиза с APK обновление не предлагается — поэтому
-при публикации APK обязательно обновляйте `mobile.json` (и создавайте релиз `v<версия>` с ассетом
-`conexy-android.apk`).
+`{ "version": "1.0.9", "url": "https://conexyai.ru/downloads/conexy-1.0.9.apk", "updateUrl": "https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.9/conexy-android.apk" }`.
+`url` — ссылка для скачивания браузером (зеркало), `updateUrl` — ассет GitHub-релиза для нативного
+`ApkUpdater` (он разрешает только хосты GitHub и `conexyai.ru`). Если `updateUrl` не задан — берётся
+`url`. Если манифеста нет или он не новее, запасной путь — список релизов на GitHub (`releases`):
+берётся первый по времени релиз с ассетом `conexy-android.apk`. Если версия новее установленной,
+показывается ненавязчивая полоса «Доступно обновление», а в настройках → «Приложение» появляется
+кнопка «Обновить приложение». Без манифеста и без GitHub-релиза с APK обновление не предлагается —
+поэтому при публикации APK обязательно обновляйте `mobile.json` (и создавайте релиз `v<версия>` с
+ассетом `conexy-android.apk`).
 
-Кнопка обновления не открывает браузер: `@capacitor/browser` (Custom Tab) умел только показывать
-страницы и висел в бесконечной загрузке, потому что Chrome не устанавливает APK. Вместо этого
-локальный плагин `ApkUpdaterPlugin`:
+Кнопка обновления в сборках **1.0.9+** не открывает браузер: локальный плагин `ApkUpdaterPlugin`:
 
 1. при необходимости открывает системный экран «Установка неизвестных приложений»
    (`REQUEST_INSTALL_PACKAGES`), а после возврата продолжает сам;
 2. скачивает APK через `DownloadManager` — прогресс виден в шторке, загрузка переживает
    сворачивание приложения;
-3. по завершении отдаёт файл системному установщику через `FileProvider`.
+3. копирует APK во внутреннее хранилище (`files/apk-updates`) и отдаёт копию системному
+   установщику через `FileProvider`.
+
+Почему копия: Android 11+ (FUSE) не даёт системному установщику читать файлы из
+`/Android/data/<pkg>` — без копии установщик показывает «Возникла проблема с файлом приложения».
+Сборки **до 1.0.9** (1.0.7, 1.0.8) уже не исправить: для них JS определяет старую версию
+(`usesBrowserUpdateFallback`) и открывает ссылку на APK в системном браузере (Chrome скачивает в
+«Загрузки» и ставит файл). Это одноразовый шаг: после установки 1.0.9 обновления снова в одно касание.
 
 Номер скачанного обновления хранится в `SharedPreferences`: если систему убьёт приложение посреди
 загрузки, установка догонится при следующем запуске.
@@ -284,18 +286,19 @@ npm run build; npm run mobile:sync; npm run mobile:apk:release
 
 # 2. положить на сервер: стабильное имя для постоянной ссылки + версия для истории
 scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy.apk
-scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy-1.0.8.apk
+scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy-1.0.9.apk
 
 # 3. обновить манифест обновлений (его читают приложение и сервер);
-#    url и updateUrl — ассет GitHub-релиза (нативный ApkUpdater разрешает только хосты GitHub)
-'{"version":"1.0.8","url":"https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk","updateUrl":"https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk"}' |
+#    url — зеркало для браузера, updateUrl — ассет GitHub-релиза для нативного ApkUpdater
+'{"version":"1.0.9","url":"https://conexyai.ru/downloads/conexy-1.0.9.apk","updateUrl":"https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.9/conexy-android.apk"}' |
   Set-Content -Encoding ascii mobile.json
 scp mobile.json root@<host>:/root/conexyai/downloads/mobile.json
 
-# 4. (запасной путь) GitHub-релиз с ассетом conexy-android.apk; --latest=false,
-#    чтобы не перебить «latest» у десктопного релиза (v1.0.7.0)
-gh release create v1.0.8 android/app/build/outputs/apk/release/app-release.apk#conexy-android.apk `
-  --title "ConexyAI Android 1.0.8" --notes "Android 1.0.8" --latest=false
+# 4. GitHub-релиз с ассетом conexy-android.apk; имя ассета = имя файла, поэтому копируем файл
+#    (суффикс # в gh задаёт только label, а не имя ассета). --latest=false — чтобы не перебить
+#    «latest» у десктопного релиза (v1.0.7.0)
+Copy-Item android/app/build/outputs/apk/release/app-release.apk conexy-android.apk
+gh release create v1.0.9 conexy-android.apk --title "ConexyAI Android 1.0.9" --notes "Android 1.0.9" --latest=false
 ```
 
 Ссылка: `https://conexyai.ru/downloads/conexy.apk` (отдаётся статикой nginx, Content-Type
