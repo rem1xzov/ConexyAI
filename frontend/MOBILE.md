@@ -274,7 +274,7 @@ npm run build; npm run mobile:sync; npm run mobile:apk:release
 
 # 2. положить на сервер: стабильное имя для постоянной ссылки + версия для истории
 scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy.apk
-scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy-1.0.7.apk
+scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy-1.0.8.apk
 ```
 
 Ссылка: `https://conexyai.ru/downloads/conexy.apk` (отдаётся статикой nginx, Content-Type
