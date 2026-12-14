@@ -301,6 +301,17 @@ public sealed class AgentSession : IAsyncDisposable
             Environment.MachineName,
             System.Runtime.InteropServices.RuntimeInformation.OSDescription + (Tools.ShellTool.HasPwsh ? " · PowerShell 7" : string.Empty),
             _tools?.Root ?? _device.DefaultRoot ?? string.Empty);
+        // PROMPT_FOLDER: список проектов регистрируем сразу после устройства: иначе между RegisterDevice
+        // и RegisterDeviceProjects сервер считает, что проектов нет, и промпт агента берёт папку по
+        // умолчанию вместо выбранной пользователем.
+        try
+        {
+            await _hub.InvokeAsync(HubMethods.RegisterDeviceProjects, _device.Projects.ToJson());
+        }
+        catch (Microsoft.AspNetCore.SignalR.HubException)
+        {
+            // Старый сервер без проектов устройства — работаем без них.
+        }
         // LOCAL_GIT: от наличия git на ПК зависит, пойдут ли GitHub-операции локальным git (без токена)
         // или через `github_api` с Personal Access Token.
         try
@@ -338,14 +349,7 @@ public sealed class AgentSession : IAsyncDisposable
         {
             // Старый сервер без этого метода.
         }
-        try
-        {
-            await _hub.InvokeAsync(HubMethods.RegisterDeviceProjects, _device.Projects.ToJson());
-        }
-        catch (Microsoft.AspNetCore.SignalR.HubException)
-        {
-            // Старый сервер без проектов устройства — работаем без них.
-        }
+        // (список проектов регистрируется сразу после RegisterDevice — см. выше)
         // LOCAL_MCP: инструменты Google, почты и локальных MCP — только на этом ПК, но агент с сайта должен
         // знать их имена и схемы, иначе он их не увидит и ответит «почтовых инструментов нет».
         if (Local is not null)

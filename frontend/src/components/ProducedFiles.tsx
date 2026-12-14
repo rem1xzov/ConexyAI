@@ -1,7 +1,7 @@
 import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { downloadWorkspaceRaw } from '../api/conexyApi';
-import { triggerDownload } from '../utils/download';
+import { saveBlobFile } from '../utils/download';
 import type { ProducedFile } from '../utils/producedFiles';
 import { FileTypeIcon } from './FileTypeIcon';
 import { DownloadIcon, FolderIcon } from './Icons';
@@ -47,7 +47,9 @@ function FileCard({ file, chatId, onOpenFile }: FileCardProps) {
     setBusy(true);
     setFailed(false);
     try {
-      triggerDownload(await downloadWorkspaceRaw(chatId, file.path), file.name);
+      // DOWNLOAD_NATIVE: в Android-приложении файл сохраняет нативный плагин, в вебе — браузер.
+      const saved = await saveBlobFile(await downloadWorkspaceRaw(chatId, file.path), file.name);
+      if (!saved.ok) setFailed(true);
     } catch {
       setFailed(true);
     } finally {

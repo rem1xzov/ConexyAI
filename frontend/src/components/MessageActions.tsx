@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { copyText } from '../utils/clipboard';
 import { exportDocument, type OfficeFormat } from '../api/conexyApi';
-import { triggerDownload } from '../utils/download';
+import { saveBlobFile } from '../utils/download';
 import {
   CheckIcon,
   CopyIcon,
@@ -79,7 +79,12 @@ export function MessageActions({ content, onRegenerate, onContinue }: MessageAct
     setExportFailed(false);
     try {
       const name = exportFileName(content);
-      triggerDownload(await exportDocument(format, content, name), `${name}.${format}`);
+      // DOWNLOAD_NATIVE: в Android-приложении файл сохраняет нативный плагин, в вебе — браузер.
+      const saved = await saveBlobFile(await exportDocument(format, content, name), `${name}.${format}`);
+      if (!saved.ok) {
+        setExportFailed(true);
+        return;
+      }
       setMenuOpen(false);
     } catch {
       setExportFailed(true);

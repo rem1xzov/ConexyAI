@@ -8,6 +8,9 @@ export const DRAFT_CHAT_KEY = 'draft';
 
 const TARGET_PREFIX = 'conexy.deviceTarget.';
 const PROJECT_PREFIX = 'conexy.deviceProject.';
+// FORGET_FOLDER: последняя выбранная папка помнится глобально — новый чат не откатывается к первой
+// папке (обычно «Downloads»), если пользователь уже выбрал рабочую область в другом чате.
+const LAST_PROJECT_KEY = 'conexy.deviceProject.last';
 
 function read(key: string): string | null {
   try {
@@ -36,11 +39,13 @@ export function writeExecutionTarget(chatId: string | null | undefined, target: 
 }
 
 export function readDeviceProject(chatId: string | null | undefined): string | null {
-  return read(PROJECT_PREFIX + (chatId || DRAFT_CHAT_KEY));
+  return read(PROJECT_PREFIX + (chatId || DRAFT_CHAT_KEY)) ?? read(LAST_PROJECT_KEY);
 }
 
 export function writeDeviceProject(chatId: string | null | undefined, projectId: string | null) {
   write(PROJECT_PREFIX + (chatId || DRAFT_CHAT_KEY), projectId);
+  // FORGET_FOLDER: запоминаем последнюю выбранную папку — её подхватит новый чат.
+  if (projectId) write(LAST_PROJECT_KEY, projectId);
 }
 
 /**

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ChatMessage, DeviceQuestion } from '../types/chat';
 import type { DeviceDiffFile, DeviceDiffPayload } from '../types/signalr';
 import { diffStats } from '../utils/deviceTarget';
+import { saveBlobFile } from '../utils/download';
 import { HighlightedCode } from './markdown/HighlightedCode';
 import { ChevronDownIcon, CheckIcon, CloseIcon, CopyIcon, SendIcon } from './Icons';
 
@@ -295,14 +296,10 @@ function DeviceDiffBlock({ diff }: { diff: DeviceDiffPayload }) {
     void navigator.clipboard?.writeText(combinedPatch());
   }
 
-  function downloadPatch() {
+  async function downloadPatch() {
     const blob = new Blob([combinedPatch()], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `changes-${Date.now()}.patch`;
-    a.click();
-    URL.revokeObjectURL(url);
+    // DOWNLOAD_NATIVE: в Android-приложении сохраняет нативный плагин, в вебе — браузер.
+    await saveBlobFile(blob, `changes-${Date.now()}.patch`);
   }
 
   return (
@@ -319,7 +316,7 @@ function DeviceDiffBlock({ diff }: { diff: DeviceDiffPayload }) {
             <button type="button" className="device-diff__action" onClick={copyPatch}>
               <CopyIcon size={13} /> {t('device.copyDiff')}
             </button>
-            <button type="button" className="device-diff__action" onClick={downloadPatch}>
+            <button type="button" className="device-diff__action" onClick={() => void downloadPatch()}>
               ⤓ {t('device.downloadDiff')}
             </button>
           </div>

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ChatMessage } from '../types/chat';
 import type { TodoItem } from '../types/signalr';
 import { CopyIcon, CloseIcon } from './Icons';
+import { saveBlobFile } from '../utils/download';
 
 /**
  * CHAT_EXTRAS: источники ответа, follow-up подсказки и артефакт с кодом.
@@ -68,14 +69,10 @@ function ArtifactModal({
   const block = blocks[Math.min(active, blocks.length - 1)];
   const fileName = `artifact-${active + 1}.${extensionFor(block.lang)}`;
 
-  function download() {
+  async function download() {
     const blob = new Blob([block.code], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = fileName;
-    a.click();
-    URL.revokeObjectURL(url);
+    // DOWNLOAD_NATIVE: в Android-приложении сохраняет нативный плагин, в вебе — браузер.
+    await saveBlobFile(blob, fileName);
   }
 
   return (
@@ -111,7 +108,7 @@ function ArtifactModal({
           >
             <CopyIcon size={14} /> {t('extras.copy')}
           </button>
-          <button className="dialog-btn dialog-btn--primary" type="button" onClick={download}>
+          <button className="dialog-btn dialog-btn--primary" type="button" onClick={() => void download()}>
             {t('extras.download')}
           </button>
         </div>

@@ -1,12 +1,8 @@
 // ATTACHMENT_ORIGINALS: открыть отправленный пользователем файл. В вебе безопасные для показа типы
 // открываются во вкладке, остальные скачиваются; в Android-приложении файл уходит в системное
 // приложение через нативный плагин FileOpener (WebView не умеет скачивать blob-ссылки).
-import { triggerDownload } from './download';
+import { blobToBase64, saveBlobFile, type FileOpener } from './download';
 import { getNativePlugin } from './mobile';
-
-interface FileOpener {
-  open: (options: { fileName: string; contentType: string; base64: string }) => Promise<{ opened: boolean }>;
-}
 
 /**
  * Что можно показать прямо во вкладке. HTML/SVG/XML сюда не входят: blob-URL живёт в origin сайта,
@@ -19,19 +15,6 @@ function inlineType(contentType: string): string | null {
   if (type.startsWith('audio/') || type.startsWith('video/')) return type;
   if (type.startsWith('text/') || type === 'application/json') return 'text/plain;charset=utf-8';
   return null;
-}
-
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result ?? '');
-      const comma = result.indexOf(',');
-      resolve(comma >= 0 ? result.slice(comma + 1) : result);
-    };
-    reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
-    reader.readAsDataURL(blob);
-  });
 }
 
 /**
@@ -69,20 +52,18 @@ export async function openAttachment(
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     return true;
   }
-  triggerDownload(blob, fileName);
-  return true;
+  const saved = await saveBlobFile(blob, fileName, contentType || blob.type);
+  return saved.ok;
 }
 
-/** Скачивание оригинала (в приложении — тоже через системное приложение). */
+/** Скачивание оригинала: в приложении — в «Загрузки» через FileOpener.save, в вебе — браузером. */
 export async function downloadAttachment(
   fileName: string,
   contentType: string,
   load: () => Promise<Blob | undefined>,
 ): Promise<boolean> {
-  const opener = getNativePlugin<FileOpener>('FileOpener');
-  if (opener) return openAttachment(fileName, contentType, load);
   const blob = await load();
   if (!blob) return false;
-  triggerDownload(blob, fileName);
-  return true;
+  const saved = await saveBlobFile(blob, fileName, contentType || blob.type);
+  return saved.ok;
 }

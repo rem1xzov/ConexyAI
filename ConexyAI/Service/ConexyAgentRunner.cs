@@ -446,6 +446,42 @@ public class ConexyAgentRunner : IConexyAgentRunner
     /// <inheritdoc />
     public string GetSystemPrompt(ConexyModelType modelType) => ProfileFor(modelType).BuildSystemPrompt();
 
+    // PROMPT_FOLDER: добавлено 2026-12-14 — жалоба «агент забывает, какую папку ему вписали».
+    // Рабочая папка прогона: проект на ПК (device-режим) или воркспейс чата. Повторяется в runtime-context
+    // на каждом шаге и в промпте помощников, чтобы не терялась в длинном прогоне/после сжатия истории.
+    private string? RunWorkspacePath()
+    {
+        if (_job.UseDevice && _deviceBridge is not null)
+        {
+            var info = _deviceBridge.GetInfo(_job.UserId);
+            var project = string.IsNullOrWhiteSpace(_job.DeviceProjectId)
+                ? null
+                : info?.Projects?.FirstOrDefault(p => p.Id == _job.DeviceProjectId);
+            return !string.IsNullOrEmpty(project?.Path) ? project.Path : info?.Workspace;
+        }
+        return _workspaceService.GetTaskWorkspacePathIfExists(_job.ChatId);
+    }
+
+    /// <summary>
+    /// PROMPT_FOLDER: блок «рабочая папка + пути из задания» для системного промпта помощника
+    /// (у помощника нет DesktopEnvironment, поэтому он мог не знать папку и работать «в песочнице»).
+    /// </summary>
+    private string WorkerWorkspaceBlock(string? brief)
+    {
+        var builder = new StringBuilder();
+        var workspace = RunWorkspacePath();
+        if (!string.IsNullOrWhiteSpace(workspace))
+        {
+            builder.Append(_job.UseDevice
+                ? $"\n\n[Рабочая папка] Ты работаешь на ПК пользователя. Рабочая папка: `{workspace}`. Все относительные пути инструментов — от неё; файлы и команды реально выполняются на этом ПК. Если пользователь назвал другую папку — держись её."
+                : $"\n\n[Рабочая папка] `{workspace}`. Все относительные пути инструментов — от неё.");
+        }
+        var paths = PromptPaths.Extract(brief);
+        if (paths.Count > 0)
+            builder.Append("\n\n").Append(PromptPaths.Prompt(paths));
+        return builder.ToString();
+    }
+
     // COWORK_MODE: добавлено 2026-09-23
     /// <summary>
     /// Everything that distinguishes one agent mode from another. The loop itself — streaming, the
@@ -1295,6 +1331,13 @@ public class ConexyAgentRunner : IConexyAgentRunner
         "отправь любое", "следующим сообщением", "начни новый ход", "начните новый ход",
         "что нужно от тебя", "жду от тебя", "инструменты снова доступны",
         "did not implement", "not implemented", "not wired up", "not connected",
+        // ABANDON: агент оставлял работу «на потом» / бросал на половине — это не финал, а брошенная работа.
+        "оставил на потом", "отложил на потом", "перенёс на потом", "оставим на потом",
+        "продолжу позже", "сделаю позже", "доделаю позже", "вернусь к этому позже",
+        "не доделал", "не довёл до конца", "не довел до конца", "не закончил", "не завершил",
+        "не успел", "не приступил", "на половине пути",
+        "осталось доделать", "осталось добавить", "осталось только",
+        "не осилил", "не взялся", "не смог доделать", "не смог завершить", "не смог закончить",
     };
 
     // AGENT_STALL: агент объявлял инструменты «отключёнными» после пары ошибок и на этом заканчивал ход
@@ -1996,19 +2039,27 @@ public class ConexyAgentRunner : IConexyAgentRunner
         lock (_screenshotHistory)
             _screenshotHistory.Clear();
 
+        // PROMPT_FOLDER: явные пути из задания пользователя — повторяем в runtime-context на каждом шаге.
+        var taskPaths = PromptPaths.Extract(_job.Prompt);
         for (var step = 1; step <= stepLimit; step++)
         {
             completedSteps = step;
             ct.ThrowIfCancellationRequested();
 
             // RUNTIME_CONTEXT: снимок состояния — только при изменении (как в harness).
-            var runtimeDelta = runtimeDigest.Delta(new[]
+            // PROMPT_FOLDER: рабочая папка и пути из задания повторяются каждый шаг — агент не теряет их
+            // в длинном прогоне и после сжатия истории.
+            var runtimeSnapshot = new List<string>
             {
                 "step: " + step,
                 "изменено файлов: " + changedFiles.Count
                     + (changedFiles.Count > 0 ? " (" + string.Join(", ", changedFiles.Take(5)) + ")" : string.Empty),
                 "выполнено команд: " + executedCommands.Count,
-            });
+                "рабочая папка: " + (RunWorkspacePath() is { Length: > 0 } runWorkspace ? runWorkspace : "(не определена)"),
+            };
+            if (taskPaths.Count > 0)
+                runtimeSnapshot.Add("пути из задания: " + string.Join("; ", taskPaths));
+            var runtimeDelta = runtimeDigest.Delta(runtimeSnapshot);
             if (runtimeDelta is not null)
                 messages.Add(new ChatMessage("system", runtimeDelta));
 
@@ -4784,7 +4835,9 @@ public class ConexyAgentRunner : IConexyAgentRunner
         var system = $"{TeamWorkerCharter}\n\nТвоя роль: {identity.Role}.\n" +
             $"Твоя область (scope) — менять можно только эти пути: {string.Join(", ", identity.Scope)}.\n" +
             // WORKER_PRESETS: явно говорим, что за набор инструментов у помощника.
-            $"Режим помощника: {WorkerPresets.Describe(preset)}.{boardText}";
+            $"Режим помощника: {WorkerPresets.Describe(preset)}.{boardText}" +
+            // PROMPT_FOLDER: помощник должен знать рабочую папку и пути из задания (у него нет DesktopEnvironment).
+            WorkerWorkspaceBlock(brief);
 
         var messages = new List<ChatMessage>
         {

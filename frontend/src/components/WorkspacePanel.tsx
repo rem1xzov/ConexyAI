@@ -23,7 +23,7 @@ import type { TodoItem } from '../types/signalr';
 import { signalrService } from '../services/signalrService';
 import { changedLineNumbers } from '../utils/diff';
 import { humanError } from '../utils/humanError';
-import { triggerDownload } from '../utils/download';
+import { saveBlobFile } from '../utils/download';
 import { formatCode, formatterSupports } from '../utils/formatter';
 import { matchesHotkey, useEditorSettings } from '../utils/editorSettings';
 import { CodeEditor, disposeEditorModels, editorModelUri } from './CodeEditor';
@@ -1251,7 +1251,9 @@ export function WorkspacePanel({
     setZipping(true);
     try {
       const blob = await downloadWorkspaceZip(chatId);
-      triggerDownload(blob, 'workspace.zip');
+      // DOWNLOAD_NATIVE: в Android-приложении архив сохраняет нативный плагин, в вебе — браузер.
+      const saved = await saveBlobFile(blob, 'workspace.zip');
+      if (!saved.ok) throw new Error(t('render.downloadFailed'));
     } catch (e) {
       if (isCurrentChat(chatId)) setError(humanError(e, t));
     } finally {
@@ -1883,7 +1885,10 @@ export function WorkspacePanel({
                       className="workspace__conflict-btn"
                       onClick={() => {
                         void downloadWorkspaceRaw(sessionId, activeTab.path)
-                          .then((blob) => triggerDownload(blob, fileName(activeTab.path)))
+                          .then(async (blob) => {
+                            const saved = await saveBlobFile(blob, fileName(activeTab.path));
+                            if (!saved.ok) throw new Error(t('render.downloadFailed'));
+                          })
                           .catch((e: unknown) => notify(humanError(e, t)));
                       }}
                     >

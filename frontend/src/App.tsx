@@ -125,6 +125,7 @@ import {
 } from './utils/deviceTarget';
 import { getStoredTheme, setTheme, type Theme } from './theme';
 import { setLanguage } from './i18n';
+import { saveBlobFile } from './utils/download';
 import type { ChatSummary, ConexyModel, ConexyRequest, ConexyResponse, DeviceOfflinePolicy, LimitExceededInfo, ReasoningEffort, SendOutcome, ShareToAdminRequest, SubscriptionUsage, TaskAttachment } from './types/api';
 import type { ChatMessage, ChatSession, ChatSessionKind, AgentStep, TurnBlock, AgentAction, TeamAgent } from './types/chat';
 import type { PendingActionPayload, SignalrCallbacks, ToolActionEvent, WorkspaceAddResultPayload } from './types/signalr';
@@ -2662,20 +2663,17 @@ export default function App() {
   }, [shortcutBlocked]);
 
   // CHAT_EXPORT: выгрузка текущего диалога в Markdown (пункт в меню чата).
-  function handleExportChat(session: ChatSession | null) {
+  async function handleExportChat(session: ChatSession | null) {
     if (!session) return;
     const lines: string[] = [`# ${session.title}`, ''];
     for (const m of session.messages) {
       lines.push(m.role === 'user' ? '## Вы' : '## ConexyAI', '', m.content || '', '');
     }
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${(session.title || 'chat').replace(/[\\/:*?"<>|]+/g, '').slice(0, 60) || 'chat'}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast(t('message.exported'));
+    const name = `${(session.title || 'chat').replace(/[\\/:*?"<>|]+/g, '').slice(0, 60) || 'chat'}.md`;
+    // DOWNLOAD_NATIVE: в Android-приложении сохраняет нативный плагин, в вебе — браузер.
+    const saved = await saveBlobFile(blob, name);
+    showToast(saved.ok ? t('message.exported') : t('render.downloadFailed'));
   }
 
   // QUICK_ACTIONS: палитра Ctrl+K — те же действия, что в шапке/настройках, без поиска по меню.

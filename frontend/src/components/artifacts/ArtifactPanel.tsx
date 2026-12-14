@@ -9,7 +9,7 @@ import {
   type ArtifactKind,
 } from '../../utils/artifacts';
 import { artifactSandbox } from '../../utils/artifactSandbox';
-import { triggerDownload } from '../../utils/download';
+import { saveBlobFile } from '../../utils/download';
 import { ChevronDownIcon, CloseIcon, DownloadIcon } from '../Icons';
 import { Markdown } from '../Markdown';
 import { CopyButton } from '../markdown/CodeBlock';
@@ -85,6 +85,11 @@ function ArtifactPanel() {
   const { t } = useTranslation();
   const state = useArtifactState();
   const resolved = resolveOpenArtifact(state);
+  // DOWNLOAD_NATIVE: «Скачать» на Android идёт через нативный плагин, поэтому кнопка асинхронная.
+  // Состояние привязано к открытому артефакту: при переключении версии/артефакта старая ошибка
+  // не должна висеть на новом файле.
+  const activeKey = resolved?.current?.key ?? resolved?.artifact.identifier ?? resolved?.artifact.title ?? '';
+  const [saveState, setSaveState] = useState<{ key: string; status: 'saving' | 'failed' } | null>(null);
   const mobile = useIsMobile();
   const panelRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -163,15 +168,20 @@ function ArtifactPanel() {
   const title = artifact.title || t('render.artifactUntitled');
   const versionIndex = current ? versions.findIndex((v) => v.key === current.key) : -1;
   const codeLanguage = CODE_LANGUAGE[artifact.type] ?? artifact.language;
+  const saving = saveState?.key === activeKey && saveState.status === 'saving';
+  const downloadFailed = saveState?.key === activeKey && saveState.status === 'failed';
 
-  function download() {
+  async function download() {
+    if (saving) return;
     const name = artifactFileName({
       title: artifact.title,
       identifier: artifact.identifier ?? 'artifact',
       type: artifact.type,
       language: artifact.language,
     });
-    triggerDownload(new Blob([artifact.content], { type: artifactMime(artifact.type) }), name);
+    setSaveState({ key: activeKey, status: 'saving' });
+    const result = await saveBlobFile(new Blob([artifact.content], { type: artifactMime(artifact.type) }), name);
+    setSaveState(result.ok ? null : { key: activeKey, status: 'failed' });
   }
 
   let preview;
@@ -276,12 +286,13 @@ function ArtifactPanel() {
             <button
               type="button"
               className="artifact-panel__btn"
-              onClick={download}
-              disabled={!artifact.complete}
-              title={t('render.download')}
+              onClick={() => void download()}
+              disabled={!artifact.complete || saving}
+              aria-busy={saving || undefined}
+              title={downloadFailed ? t('render.downloadFailed') : t('render.download')}
             >
               <DownloadIcon size={14} />
-              <span>{t('render.download')}</span>
+              <span>{saving ? '…' : downloadFailed ? t('render.downloadFailed') : t('render.download')}</span>
             </button>
           </div>
         </div>
