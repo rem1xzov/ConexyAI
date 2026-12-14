@@ -129,10 +129,12 @@ Capacitor доступен не только главному фрейму:
 
 При старте приложение сверяет `versionName` сборки с манифестом зеркала
 `https://conexyai.ru/downloads/mobile.json`:
-`{ "version": "1.0.8", "url": "https://conexyai.ru/downloads/conexy-1.0.8.apk", "updateUrl": "https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk" }`.
-`url` — ссылка на зеркало (для браузера), `updateUrl` — ассет GitHub-релиза для нативного
-`ApkUpdater` (он разрешает загрузку только с хостов GitHub, поэтому без `updateUrl` старые сборки
-отклонят ссылку зеркала с `URL_NOT_ALLOWED`). Если `updateUrl` не задан — берётся `url`.
+`{ "version": "1.0.8", "url": "https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk", "updateUrl": "https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk" }`.
+Нативный `ApkUpdater` разрешает загрузку только с хостов GitHub (`ALLOWED_HOSTS` в
+`ApkUpdaterPlugin`), поэтому `updateUrl` (и `url` — для совместимости со старыми сборками, которые
+читают только его) должен указывать на ассет GitHub-релиза; ссылку на зеркало плагин отклонит с
+`URL_NOT_ALLOWED`. Зеркало (`https://conexyai.ru/downloads/conexy.apk`) остаётся стабильной прямой
+ссылкой для ручного скачивания. Если `updateUrl` не задан — берётся `url`.
 Если манифеста нет или он не новее, запасной путь — список релизов на GitHub (`releases`): берётся
 первый по времени релиз с ассетом `conexy-android.apk`. Если версия новее установленной, показывается
 ненавязчивая полоса «Доступно обновление», а в настройках → «Приложение» появляется кнопка
@@ -285,8 +287,8 @@ scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/cone
 scp android/app/build/outputs/apk/release/app-release.apk root@<host>:/root/conexyai/downloads/conexy-1.0.8.apk
 
 # 3. обновить манифест обновлений (его читают приложение и сервер);
-#    url — зеркало для браузера, updateUrl — ассет GitHub-релиза для нативного ApkUpdater
-'{"version":"1.0.8","url":"https://conexyai.ru/downloads/conexy-1.0.8.apk","updateUrl":"https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk"}' |
+#    url и updateUrl — ассет GitHub-релиза (нативный ApkUpdater разрешает только хосты GitHub)
+'{"version":"1.0.8","url":"https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk","updateUrl":"https://github.com/rem1xzov/ConexyAI/releases/download/v1.0.8/conexy-android.apk"}' |
   Set-Content -Encoding ascii mobile.json
 scp mobile.json root@<host>:/root/conexyai/downloads/mobile.json
 
