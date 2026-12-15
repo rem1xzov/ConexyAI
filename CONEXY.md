@@ -266,6 +266,8 @@ desktop pagination) — они падают так же на чистом `main`
 | Промпты и поведение модели | `Service/Prompts/PromptFragments.cs`, `Service/PromptEconomy.cs`, уставы в раннере |
 | LLM/маршруты/локальная модель | `Service/ConexyLlmClient.cs`, `Service/LlmRoute.cs`, `Configuration/AiUpstreamOptions.cs` |
 | Субагенты и команда | `Service/SubagentPolicy.cs`, `Service/AgentExecutionContext.cs`, `SpawnAgentsAsync` |
+| Вопрос человеку (ask_user) | `Service/UserQuestionService.cs` (общий стор), `Hub/ConexyHub.cs` (`JoinTask` переотправляет, `AnswerDeviceQuestion`), `Desktop/RemoteApprover.cs` (`QuestionTarget`) |
+| Обрыв по лимиту вывода | `PromptFragments.LengthContinue`, `ConexyAgentRunner` (LENGTH_CONTINUE), `ConexyBackgroundWorker.StreamWithLengthContinuationAsync`, лимит — `AiUpstream:DeepSeek:MaxTokens` |
 | ПК пользователя (device) | `Service/Device/DeviceToolBridge.cs`, `Hub/ConexyHub.cs`, `Desktop/AgentSession.cs`, `Desktop/Tools/*` |
 | Компьютер и экран | `Desktop/Tools/ComputerTools.cs`, `Service/ScreenState.cs`, `Service/ComputerUseGuard.cs`, `Service/ComputerCursors.cs` |
 | Контекст и экономия токенов | `Service/AgentContextCompressor.cs`, `Service/ToolResultSpill.cs`, `Service/AgentHistoryCompactor.cs`, `Service/TokenMeter.cs` |
