@@ -5,10 +5,7 @@ using System.Text;
 namespace ConexyAI.Desktop;
 
 // AGENT_CURSOR: добавлено 2026-11-19 — оверлей с разноцветными курсорами агентов поверх рабочего стола.
-// CURSOR_REMOVED: добавлено 2026-12-08 — оверлей ОТКЛЮЧЁН (см. Start): кастомные курсоры убраны,
-// системный курсор больше не подменяется. Скрипты/геометрия ниже сохранены как справочный материал
-// и для тестов формата; сам PowerShell-оверлей не запускается.
-// Отдельный powershell.exe рисовал прозрачное click-through окно на весь виртуальный экран и читал
+// Оверлей запускается при управлении ПК и читает свежие события из
 // %APPDATA%\ConexyAI\cursors.txt (его пишет CursorFeed). Своя мышь у пользователя одна, поэтому оверлей —
 // единственный способ видеть, что по экрану работают несколько агентов и кто именно где.
 // CURSOR_ARROW: добавлено 2026-11-30 — курсор рисуется стрелкой-указателем (остриё ровно в точке агента),
@@ -25,6 +22,7 @@ namespace ConexyAI.Desktop;
 public static class CursorOverlay
 {
     private static Process? _process;
+    private static bool _exitHookInstalled;
     private static readonly object Sync = new();
 
     internal const string ScriptFileName = "cursor-overlay.ps1";
@@ -33,13 +31,7 @@ public static class CursorOverlay
     internal static string ScriptPath => Path.Combine(ProjectStore.ConfigDir, ScriptFileName);
     internal static string WatchdogPath => Path.Combine(ProjectStore.ConfigDir, WatchdogFileName);
 
-    /// <summary>
-    /// CURSOR_REMOVED: добавлено 2026-12-08 — кастомные курсоры агентов убраны по просьбе владельца:
-    /// стрелка была плохо нарисована, слишком крупная и не работала с субагентами как задумано.
-    /// Оверлей больше НЕ запускается; системный курсор никогда не подменяется. Метод оставлен как
-    /// точка входа для страховки: если прошлая версия клиента упала, оставив системный курсор
-    /// скрытым (маркер cursor-hidden.marker), возвращаем обычную курсорную схему.
-    /// </summary>
+    /// <summary>При запуске клиента восстанавливаем курсор после аварии. Рендерер запускается лениво.</summary>
     public static void Start()
     {
         if (!OperatingSystem.IsWindows())
@@ -56,6 +48,94 @@ public static class CursorOverlay
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                        or System.ComponentModel.Win32Exception or InvalidOperationException)
             {
+            }
+        }
+    }
+
+    /// <summary>Запускает оверлей один раз; ошибки не мешают работе клиента.</summary>
+    internal static void EnsureRunning()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        lock (Sync)
+        {
+            if (_process is { HasExited: false })
+                return;
+
+            _process?.Dispose();
+            _process = null;
+            try
+            {
+                // CONEXY_HOME: оверлей живёт рядом с настройками клиента (портативная установка/тесты).
+                var directory = ProjectStore.ConfigDir;
+                Directory.CreateDirectory(directory);
+                // UTF-8 с BOM: Windows PowerShell 5.1 читает .ps1 без BOM как ANSI и калечит кириллицу.
+                // CRLF — Windows PowerShell 5.1 надёжнее разбирает here-string'и в скриптах с CRLF.
+                File.WriteAllText(ScriptPath, Script.ReplaceLineEndings("\r\n"), new UTF8Encoding(true));
+                File.WriteAllText(WatchdogPath, WatchdogScript.ReplaceLineEndings("\r\n"), new UTF8Encoding(true));
+
+                // STALE_HIDE: прошлый оверлей мог упасть, оставив системный курсор скрытым, — вернём его
+                // до запуска нового. Чужой живой оверлей (демон) маркером защищён: его не трогаем.
+                CursorOverlayNative.RestoreIfHidden(expectedPid: null);
+
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                    Arguments = $"-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{ScriptPath}\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                };
+                // Скрипт читает файл курсоров по этому пути, а не по жёстко прописанному %APPDATA%.
+                startInfo.Environment["CONEXY_CURSORS"] = Tools.CursorFeed.FilePath;
+                // CURSOR_TTL: то же окно жизни, что и в CursorFeed, чтобы C# и оверлей не расходились.
+                startInfo.Environment["CONEXY_CURSOR_TTL_MS"] =
+                    Tools.CursorFeed.DefaultTtlMs.ToString(CultureInfo.InvariantCulture);
+                // CURSOR_REAL: маркер «курсор скрыт», heartbeat для watchdog и путь к самому watchdog.
+                startInfo.Environment["CONEXY_CURSOR_MARKER"] = CursorOverlayNative.HiddenMarkerPath;
+                startInfo.Environment["CONEXY_CURSOR_HEARTBEAT"] = CursorOverlayNative.HeartbeatPath;
+                startInfo.Environment["CONEXY_CURSOR_WATCHDOG"] = WatchdogPath;
+                // PARENT_GUARD: если клиент убьют, его ProcessExit не сработает — оверлей сам заметит,
+                // что родитель исчез, вернёт курсоры и выйдет.
+                startInfo.Environment["CONEXY_CURSOR_PARENT_PID"] = Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
+
+                var process = Process.Start(startInfo);
+                _process = process;
+                if (process is not null)
+                {
+                    try
+                    {
+                        // CURSOR_RESTORE: если оверлей умер, пока курсоры были скрыты, возвращаем их сразу.
+                        var overlayPid = process.Id;
+                        process.EnableRaisingEvents = true;
+                        process.Exited += (_, _) =>
+                        {
+                            try
+                            {
+                                CursorOverlayNative.RestoreIfHidden(overlayPid);
+                            }
+                            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                            {
+                            }
+                        };
+                    }
+                    catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+                    {
+                        // Оверлей уже завершился / процесс отсоединён — восстановим маркером позже.
+                    }
+                }
+
+                if (!_exitHookInstalled)
+                {
+                    _exitHookInstalled = true;
+                    AppDomain.CurrentDomain.ProcessExit += (_, _) => Stop();
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+                                       or System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                _process = null;
             }
         }
     }
@@ -210,7 +290,25 @@ public static class CursorOverlay
         $script:brushCache = @{}
         $script:penCache = @{}
 
-        $script:form = New-Object System.Windows.Forms.Form
+        # WinForms активирует обычную Form при первом Show даже с WS_EX_NOACTIVATE.
+        # Создаём окно с нужными стилями сразу, в том числе при пересоздании HWND.
+        Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+        public sealed class ConexyPointerWindow : System.Windows.Forms.Form
+        {
+            protected override bool ShowWithoutActivation { get { return true; } }
+            protected override System.Windows.Forms.CreateParams CreateParams
+            {
+                get
+                {
+                    var p = base.CreateParams;
+                    p.ExStyle |= 0x20 | 0x80000 | 0x80 | 0x08000000;
+                    return p;
+                }
+            }
+        }
+        '@
+        $script:form = New-Object ConexyPointerWindow
+        if ($null -eq $script:form) { exit 1 }
         $script:form.FormBorderStyle = 'None'
         $script:form.ShowInTaskbar = $false
         $script:form.TopMost = $true
@@ -471,6 +569,35 @@ public static class CursorOverlay
             $script:watchdogStarted = $false
         }
 
+        # Рамки кэшируем: на быстрых тиках перерисовывается только область указателя.
+        function New-RoundedPath {
+            param([float]$X, [float]$Y, [float]$W, [float]$H, [float]$D)
+            $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
+            $path.AddArc($X, $Y, $D, $D, 180, 90)
+            $path.AddArc(($X + $W - $D), $Y, $D, $D, 270, 90)
+            $path.AddArc(($X + $W - $D), ($Y + $H - $D), $D, $D, 0, 90)
+            $path.AddArc($X, ($Y + $H - $D), $D, $D, 90, 90)
+            $path.CloseFigure()
+            return $path
+        }
+
+        $script:frames = @(foreach ($display in [System.Windows.Forms.Screen]::AllScreens) {
+            $bounds = $display.Bounds
+            $bounds.Offset(-$script:originX, -$script:originY)
+            $stroke = [float][Math]::Max(2.0, 2.5 * $script:dpiScale)
+            $inset = $stroke / 2
+            $borderPath = New-RoundedPath ($bounds.X + $inset) ($bounds.Y + $inset) ($bounds.Width - $stroke) ($bounds.Height - $stroke) (24 * $script:dpiScale)
+            $cyan = [System.Drawing.ColorTranslator]::FromHtml('#51D8FF')
+            $rose = [System.Drawing.ColorTranslator]::FromHtml('#FF81B9')
+            $violet = [System.Drawing.ColorTranslator]::FromHtml('#9277FF')
+            $gradient = [System.Drawing.Drawing2D.LinearGradientBrush]::new($bounds, $cyan, $rose, [float]28)
+            $blend = [System.Drawing.Drawing2D.ColorBlend]::new(3)
+            $blend.Colors = [System.Drawing.Color[]]@($cyan, $violet, $rose)
+            $blend.Positions = [single[]]@(0, 0.53, 1)
+            $gradient.InterpolationColors = $blend
+            [pscustomobject]@{ Path = $borderPath; Pen = [System.Drawing.Pen]::new($gradient, $stroke); Brush = $gradient; Bounds = $bounds }
+        })
+
         function Draw-AgentCursor {
             param($G, $Cursor, [bool]$IsActive, [double]$TipX, [double]$TipY)
             $dpi = $script:dpiScale
@@ -524,8 +651,18 @@ public static class CursorOverlay
             }
             $script:paintedTips += [System.Drawing.PointF]::new([float]$TipX, [float]$TipY)
             $rect = [System.Drawing.RectangleF]::new($labelX, $labelY, [float]($textSize.Width + $script:labelPadX * $dpi), [float]($textSize.Height + $script:labelPadY * $dpi))
-            $G.FillRectangle((Get-CachedBrush 'pill' $script:pill), $rect)
-            $G.DrawRectangle((Get-CachedPen ("label|" + $color.ToArgb()) $color ($script:labelBorderWidth * $dpi) $false), $rect.X, $rect.Y, $rect.Width, $rect.Height)
+            foreach ($frame in $script:frames) {
+                $b = $frame.Bounds
+                if (-not $b.Contains([int]$TipX, [int]$TipY)) { continue }
+                if ($rect.Right -gt $b.Right - 6) { $labelX = [float]($TipX - $rect.Width - 9 * $dpi) }
+                if ($rect.Bottom -gt $b.Bottom - 6) { $labelY = [float]($TipY - $rect.Height - 8 * $dpi) }
+                break
+            }
+            $pillPath = New-RoundedPath $labelX $labelY $rect.Width $rect.Height $rect.Height
+            try {
+                $G.FillPath((Get-CachedBrush 'pill' $script:pill), $pillPath)
+                $G.DrawPath((Get-CachedPen ("label|" + $color.ToArgb()) $color ($script:labelBorderWidth * $dpi) $false), $pillPath)
+            } finally { $pillPath.Dispose() }
             $G.DrawString($label, $font, (Get-CachedBrush ("text|" + $color.ToArgb()) $color), [float]($labelX + $script:labelTextX * $dpi), [float]($labelY + $script:labelTextY * $dpi))
         }
 
@@ -700,7 +837,8 @@ public static class CursorOverlay
             $moved = (-not $hadPos) -or ([math]::Abs($script:drawX - $oldX) -ge 0.01) -or ([math]::Abs($script:drawY - $oldY) -ge 0.01)
             if (-not $moved) { return }
             # Инвалидируем только область вокруг старой и новой стрелки: полный экран на 30 fps не нужен.
-            $pad = 12
+            # У правого и нижнего краёв подпись отражается относительно указателя.
+            $pad = [int][math]::Ceiling($script:activeRectW * $script:dpiScale)
             $left = [int][math]::Floor([math]::Min($oldX, $script:drawX) - $pad)
             $top = [int][math]::Floor([math]::Min($oldY, $script:drawY) - $pad)
             $right = [int][math]::Ceiling([math]::Max($oldX, $script:drawX) + $script:activeRectW * $script:dpiScale)
@@ -715,6 +853,11 @@ public static class CursorOverlay
             $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
             $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAlias
             $script:paintedTips = @()
+            if ($script:live.Count -gt 0) {
+                foreach ($frame in $script:frames) {
+                    $g.DrawPath($frame.Pen, $frame.Path)
+                }
+            }
             # Фоновые агенты — первыми, мельче и приглушённо.
             foreach ($c in $script:others) {
                 Draw-AgentCursor -G $g -Cursor $c -IsActive $false -TipX ([double]$c.X) -TipY ([double]$c.Y)
@@ -756,6 +899,11 @@ public static class CursorOverlay
             Restore-SystemCursors
             $script:fastTimer.Stop()
             $slowTimer.Stop()
+            foreach ($frame in $script:frames) {
+                $frame.Pen.Dispose()
+                $frame.Brush.Dispose()
+                $frame.Path.Dispose()
+            }
         }
         """;
 

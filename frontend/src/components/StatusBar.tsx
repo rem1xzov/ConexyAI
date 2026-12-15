@@ -53,9 +53,9 @@ export function StatusBar({ agentStatus, activity, cursor }: StatusBarProps) {
     <footer className="statusbar">
       <div className="statusbar__left">
         <span className={`statusbar__conn statusbar__conn--${status}`} />
-        <span className="statusbar__agent" title={label}>
-          {label}
-        </span>
+        {(agentStatus !== 'Ready' || status === 'connected') && (
+          <span className="statusbar__agent" title={label}>{label}</span>
+        )}
       </div>
       <div className="statusbar__right">
         {cursor && (

@@ -77,9 +77,16 @@ public sealed class WebVerifyTool
         // PROFILE_DIR: профиль браузера держим в LOCALAPPDATA, а не в TEMP процесса: если TEMP указывает
         // внутрь рабочей папки (сборка/CI), Edge/Chrome не отдают CDP-ответы. Пользовательская папка работает всегда.
         var profileRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp", "conexy-webverify");
-        Directory.CreateDirectory(profileRoot);
-        var temp = Path.Combine(profileRoot, "run-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(temp);
+        string temp;
+        try
+        {
+            temp = Directory.CreateDirectory(Path.Combine(profileRoot, "run-" + Guid.NewGuid().ToString("N"))).FullName;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // В изолированной среде LOCALAPPDATA может быть доступна только для чтения.
+            temp = Directory.CreateTempSubdirectory("conexy-webverify-").FullName;
+        }
         var port = GetFreePort();
         var psi = new ProcessStartInfo(browser)
         {
@@ -91,7 +98,7 @@ public sealed class WebVerifyTool
         foreach (var arg in new[]
                  {
                      "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--remote-allow-origins=*",
-                     "--no-default-browser-check", "--disable-background-networking",
+                     "--no-default-browser-check", "--disable-background-networking", "--disable-extensions",
                      "--remote-debugging-port=" + port, "--user-data-dir=" + temp,
                      "--window-size=1280,900", "about:blank",
                  })
@@ -102,6 +109,9 @@ public sealed class WebVerifyTool
         {
             if (!process.Start())
                 return ToolResult.Fail("web_verify: не удалось запустить headless-браузер.");
+            // Не оставляем перенаправленные каналы заполненными: Chromium может заблокироваться до Page.enable.
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
             await using var cdp = await CdpClient.ConnectAsync(port, cts.Token);
             stage = "navigate";
             await cdp.SendAsync("Page.enable", null, cts.Token);
@@ -156,7 +166,7 @@ public sealed class WebVerifyTool
         {
             return ToolResult.Fail($"web_verify: таймаут {timeoutSeconds} с (этап: {stage}). Упрости шаги или проверь, что сервер отвечает (http_request).");
         }
-        catch (Exception ex) when (ex is WebSocketException or IOException or HttpRequestException or InvalidOperationException or JsonException)
+        catch (Exception ex) when (ex is WebSocketException or IOException or HttpRequestException or InvalidOperationException or JsonException or TimeoutException)
         {
             return ToolResult.Fail("web_verify: браузер не смог проверить страницу: " + ex.Message);
         }

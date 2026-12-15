@@ -653,8 +653,7 @@ static async Task<int> ChatAsync(string[] args)
     // WINDOW_TITLE: по заголовку клиент находит своё окно, чтобы поднять его
     // (GetConsoleWindow в Windows Terminal возвращает невидимое окно).
     try { Console.Title = ClientWindow.WindowTitle; } catch (IOException) { }
-    // CURSOR_REMOVED: кастомные курсоры агентов отключены; Start лишь возвращает системный курсор,
-    // если прошлая версия клиента оставила его скрытым.
+    // Восстановление после аварии. Сам оверлей включается при работе с экраном.
     CursorOverlay.Start();
     Attention.Watch();
     // UPDATE_TAKES_EFFECT: демон после обновления крутил старую версию — перезапускаем его.

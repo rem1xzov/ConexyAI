@@ -45,6 +45,8 @@ public sealed class ComputerTools
     // SCREEN_STATE: добавлено 2026-11-19 — воспринимаемый отпечаток кадра и номер снимка. Сервер по нему
     // отличает «клик реально что-то изменил» от «клик в пустоту», не сравнивая base64 картинок.
     private ulong? _lastFrameBits;
+    private byte[]? _previousSamples;
+    private (int X, int Y, int Width, int Height) _desktop;
     private long _shotSeq;
     // POSITION_CONTRACT: окно, активное в момент последнего снимка. Клик/текст/клавиши адресуются
     // активному окну, поэтому после window_focus/screen_capture/любой смены окна старый снимок
@@ -104,6 +106,7 @@ public sealed class ComputerTools
             await EnsurePcControlApprovalAsync(tool, "Снимок экрана", ClientConfig.LoadFullPcControl(), ct);
             _log("🖱 Снимок экрана");
             ControlLog("Снимок экрана");
+            CursorOverlay.EnsureRunning();
             return ToolResult.Ok(Capture());
         }
 
@@ -124,6 +127,8 @@ public sealed class ComputerTools
         {
             if (_shotWidth == 0)
                 throw new ToolException("Сначала сделай снимок экрана (`computer_screen`): без него неизвестно, какое окно активно и в какой системе координат действовать.");
+            if (_desktop != (GetSystemMetrics(76), GetSystemMetrics(77), GetSystemMetrics(78), GetSystemMetrics(79)))
+                throw new ToolException("Изменилась конфигурация мониторов. Обнови computer_screen перед вводом.");
             if (_shotForeground != IntPtr.Zero && foreground?.Handle != _shotForeground)
                 throw new ToolException(
                     $"Активное окно сменилось после последнего снимка: сейчас «{foreground?.Title}» ({foreground?.Process}.exe), " +
@@ -186,6 +191,7 @@ public sealed class ComputerTools
 
         _log("🖱 " + description);
         ControlLog(description);
+        CursorOverlay.EnsureRunning();
         switch (tool)
         {
             case "computer_click": Click(args); break;
@@ -375,6 +381,14 @@ public sealed class ComputerTools
         }
         // SCREEN_STATE: отпечаток считается ДО отрисовки курсора — иначе движущийся красный крестик
         // делал бы каждый кадр «изменённым» и защита от циклов не видела бы застывший экран.
+        var geometry = (_originX, _originY, width, height);
+        if (_desktop != geometry)
+        {
+            _previousSamples = null;
+            _lastFrameBits = null;
+            _desktop = geometry;
+        }
+        var region = DescribeChanges(rgb, _shotWidth, _shotHeight, ref _previousSamples, out var detailChanged);
         var bits = FrameBits(rgb);
         var changed = _lastFrameBits is { } previous ? HammingDistance(bits, previous) > 6 : (bool?)null;
         _lastFrameBits = bits;
@@ -383,16 +397,28 @@ public sealed class ComputerTools
         var shotForeground = Foreground();
         _shotForeground = shotForeground?.Handle ?? IntPtr.Zero;
         _shotForegroundTitle = shotForeground?.Title;
-        DrawCursor(rgb);
+        var cursor = GetCursorPos(out var point)
+            ? ToShot(point.X, point.Y, _originX, _originY, _scale, _shotWidth, _shotHeight)
+            : null;
+        if (cursor is { } tip)
+        {
+            DrawCursor(rgb, tip.X, tip.Y);
+            var caller = ToolCallContext.Current;
+            var id = caller?.Agent?.Id ?? "lead";
+            var role = caller?.Agent?.Role ?? "Conexy";
+            var color = CursorFeed.Snapshot().FirstOrDefault(c => c.AgentId == id)?.Color ?? "#FF8787";
+            CursorFeed.Update(new AgentCursorEntry(id, role, color, caller?.Tool ?? "computer_screen",
+                tip.X, tip.Y, null, null, changed, DateTime.UtcNow));
+        }
 
         var png = WindowTools.EncodePng(rgb, _shotWidth, _shotHeight);
-        GetCursorPos(out var cursor);
-        var note = $"{prefix} Экран {_shotWidth}×{_shotHeight} (координаты для computer_click — в пикселях ЭТОГО снимка; красный крестик — курсор; курсор {cursor.X},{cursor.Y}).".Trim();
+        var position = cursor is { } c ? $"красный крестик {c.X},{c.Y}" : "позиция курсора неизвестна";
+        var note = $"{prefix} Экран {_shotWidth}×{_shotHeight} (координаты для computer_click — в пикселях ЭТОГО снимка; {position}). {region}".Trim();
         // AGENT_CURSOR: остальные агенты на экране видны пользователю цветными метками оверлея, а модели —
         // текстовой легендой: иначе она не знает, что по экрану работает ещё кто-то.
         if (CursorFeed.Legend() is { Length: > 0 } legend)
             note += $" Агенты на экране: {legend}.";
-        return $"IMAGE_BASE64:image/png:{Convert.ToBase64String(png)}\n{note}\n{StateLine(changed, cursor.X, cursor.Y, bits)}";
+        return $"IMAGE_BASE64:image/png:{Convert.ToBase64String(png)}\n{note}\n{StateLine(changed, cursor?.X, cursor?.Y, bits, detailChanged)}";
     }
 
     // ── Состояние кадра для защиты от циклов ────────────────────────────────
@@ -437,13 +463,14 @@ public sealed class ComputerTools
     private static int HammingDistance(ulong a, ulong b) => System.Numerics.BitOperations.PopCount(a ^ b);
 
     /// <summary>Модели и серверу: отпечаток кадра, изменился ли он после действия, и активное окно.</summary>
-    private string StateLine(bool? changed, int? cursorX = null, int? cursorY = null, ulong? bits = null)
+    private string StateLine(bool? changed, int? cursorX = null, int? cursorY = null, ulong? bits = null, bool detailChanged = false)
     {
         var foreground = Foreground();
         var state = new
         {
             frame = (bits ?? _lastFrameBits)?.ToString("X16"),
             changed,
+            detailChanged,
             shot = _shotSeq,
             size = $"{_shotWidth}x{_shotHeight}",
             cursor = cursorX is null ? null : new[] { cursorX.Value, cursorY ?? 0 },
@@ -459,11 +486,45 @@ public sealed class ComputerTools
     }
 
     /// <summary>Курсор на снимке — модель видит, куда наведена мышь.</summary>
-    private void DrawCursor(byte[] rgb)    {
-        if (!GetCursorPos(out var p))
-            return;
-        var cx = (int)((p.X - _originX) * _scale);
-        var cy = (int)((p.Y - _originY) * _scale);
+    internal static (int X, int Y)? ToShot(int x, int y, int left, int top, double scale, int width, int height)
+    {
+        if (x < left || y < top || width <= 0 || height <= 0) return null;
+        return (Math.Min(width - 1, (int)((x - left) * scale)), Math.Min(height - 1, (int)((y - top) * scale)));
+    }
+
+    // Мелкие изменения (ввод текста, флажок) не всегда видны грубому хешу всего экрана.
+    // Это подсказка модели, а не подтверждение успеха или повод сбрасывать защиту от циклов.
+    internal static string DescribeChanges(byte[] rgb, int width, int height, ref byte[]? previous, out bool detailChanged)
+    {
+        const int stride = 4;
+        var length = ((width + stride - 1) / stride) * ((height + stride - 1) / stride);
+        var compare = previous?.Length == length;
+        if (!compare) previous = new byte[length];
+        var samples = previous!;
+        int left = width, top = height, right = 0, bottom = 0, count = 0, index = 0;
+        for (var y = 0; y < height; y += stride)
+        for (var x = 0; x < width; x += stride)
+        {
+            var i = (y * width + x) * 3;
+            var value = (byte)((rgb[i] + 2 * rgb[i + 1] + rgb[i + 2]) / 4);
+            if (compare && Math.Abs(value - samples[index]) > 32)
+            {
+                left = Math.Min(left, x);
+                right = Math.Max(right, x);
+                top = Math.Min(top, y);
+                bottom = y;
+                count++;
+            }
+            samples[index++] = value;
+        }
+        detailChanged = compare && count >= 4;
+        if (!compare) return "";
+        if (count < 4) return "Заметных изменений нет. Проверь цель перед повтором.";
+        return $"Область изменений ≈ ({left},{top})–({right},{bottom}). Сверь с ожидаемым результатом.";
+    }
+
+    private void DrawCursor(byte[] rgb, int cx, int cy)
+    {
         for (var d = -7; d <= 7; d++)
         {
             Plot(rgb, cx + d, cy);

@@ -24,7 +24,7 @@ const THINKING =
 const BEFORE_QUESTION = 'Собираю структуру презентации. Уточню один момент, чтобы не переделывать.\n\n';
 
 const ARTIFACT =
-  '<conexy_artifact identifier="obzr-deck" type="text/html" title="Презентация ОБЗР" language="html">' +
+  '<conexy_artifact identifier="obzr-deck" type="text/html" title="Предпросмотр слайдов ОБЗР" language="html">' +
   '<!doctype html><html><head><style>body{font-family:sans-serif;margin:24px}h1{font-size:22px}</style></head>' +
   '<body><h1>Основы безопасности жизнедеятельности</h1><p>Слайд 1. Что такое чрезвычайная ситуация</p>' +
   '<p>Слайд 2. Классификация ЧС</p><p>Слайд 3. Правила поведения</p></body></html></conexy_artifact>';
@@ -141,7 +141,7 @@ function Demo() {
     }));
     setStage('answer');
     const agentId = agentIdRef.current;
-    const tail = `\n\nПринято: ${answer}. Допишю слайды и встрою картинки.\n\n`;
+    const tail = `\n\nПринято: ${answer}. Показываю HTML-превью слайдов. В этом демо файл не создаётся.\n\n`;
     let ci = 0;
     const stream = () => {
       ci = Math.min(tail.length + ARTIFACT.length, ci + 12 + Math.floor(Math.random() * 16));
@@ -170,7 +170,7 @@ function Demo() {
 
   return (
     <DeviceTurnContext.Provider value={actions}>
-      <div className="app">
+      <div className="app" style={{ paddingTop: 62, paddingBottom: 52, boxSizing: 'border-box' }}>
         <div style={{ flex: 1, minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
           <ChatFeed session={session} followStream={false} />
 
@@ -207,9 +207,9 @@ function Demo() {
 
       <div
         style={{
-          position: 'fixed', bottom: 92, left: '50%', transform: 'translateX(-50%)', zIndex: 9998,
+          position: 'fixed', bottom: 4, width: 'min(96vw, 680px)', maxHeight: 44, overflowY: 'auto', left: '50%', transform: 'translateX(-50%)', zIndex: 9998,
           fontSize: 12, color: 'var(--muted)', background: 'rgba(0,0,0,.6)', padding: '4px 12px',
-          borderRadius: 8, pointerEvents: 'none', whiteSpace: 'nowrap', textAlign: 'center',
+          borderRadius: 8, whiteSpace: 'normal', textAlign: 'center',
         }}
       >
         {stage === 'idle' && 'Нажмите «Начать ход»: агент дойдёт до вопроса и выпадет в док над композером'}

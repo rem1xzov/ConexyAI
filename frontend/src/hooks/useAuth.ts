@@ -378,10 +378,12 @@ export function useAuth() {
           setAuthUnavailable(false);
           setError(null);
           setInitializing(false);
-          window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+          query.delete('handoff');
+          window.history.replaceState(null, '', window.location.pathname + (query.size ? '?' + query.toString() : '') + window.location.hash);
           return;
         } catch (e) {
-          console.warn('[useAuth] mobile handoff failed', e);
+          if (cancelled) return;
+          console.warn('[useAuth] handoff failed', statusOf(e));
           window.history.replaceState(null, '', window.location.pathname + window.location.hash);
         }
       }
@@ -444,7 +446,8 @@ export function useAuth() {
       setInitializing(false);
     };
 
-    void init();
+    // StrictMode повторно монтирует эффект. Первый запуск не должен расходовать одноразовый код.
+    queueMicrotask(() => { if (!cancelled) void init(); });
 
     return () => {
       cancelled = true;

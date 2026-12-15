@@ -4424,6 +4424,11 @@ html[data-plain-code='true'] .markdown strong.chat-term {
   gap: 14px;
 }
 
+@media (max-height: 620px) {
+  .dialog-card.auth-modal { padding: 14px 16px; gap: 8px; overflow-y: auto; }
+  .auth-modal .auth-modal__form { gap: 8px; }
+}
+
 .auth-modal__head {
   display: flex;
   align-items: center;

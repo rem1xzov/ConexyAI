@@ -1,11 +1,41 @@
 using ConexyAI.Desktop.Tools;
 using System.Security.Cryptography;
+using System.Net;
+using System.Net.Sockets;
 
 namespace ConexyAI.Desktop;
 
 /// <summary>`conexy selftest` — проверка локальных инструментов во временной папке, без сервера.</summary>
 public static class SelfTest
 {
+    // Реальная навигация через HTTP. Только статическая тестовая страница на случайном локальном порту.
+    private static async Task ServeFixtureAsync(TcpListener listener, string page, CancellationToken ct)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(page);
+        var headers = System.Text.Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n");
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                using var client = await listener.AcceptTcpClientAsync(ct);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                deadline.CancelAfter(TimeSpan.FromSeconds(2));
+                try
+                {
+                    using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream);
+                    while (await reader.ReadLineAsync(deadline.Token) is { Length: > 0 }) { }
+                    await stream.WriteAsync(headers, deadline.Token);
+                    await stream.WriteAsync(bytes, deadline.Token);
+                }
+                catch (IOException) { }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
     private sealed class FixedApprover(bool answer) : ICommandApprover
     {
         public Task<bool> ApproveAsync(string command, string workingDirectory, CancellationToken ct) => Task.FromResult(answer);
@@ -170,10 +200,14 @@ public static class SelfTest
                 Directory.CreateDirectory(pageRoot);
                 var pagePath = Path.Combine(pageRoot, "index.html");
                 File.WriteAllText(pagePath, "<!doctype html><html><body><button id=\"go\">Go</button><div id=\"out\"></div><script>document.getElementById('go').onclick=function(){document.getElementById('out').textContent='clicked';};</script></body></html>");
+                using var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                using var fixture = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+                var serving = ServeFixtureAsync(listener, File.ReadAllText(pagePath), fixture.Token);
                 var webRunner = new ToolRunner(pageRoot, new FixedApprover(true), _ => { });
                 var webArgs = System.Text.Json.JsonSerializer.Serialize(new
                 {
-                    url = new Uri(pagePath).AbsoluteUri,
+                    url = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/",
                     steps = new object[] { new { action = "click", selector = "#go" }, new { action = "expect_text", text = "clicked" } },
                     timeout_seconds = 60,
                 });
@@ -185,6 +219,11 @@ public static class SelfTest
                 catch (Exception webEx)
                 {
                     webResult = ToolResult.Fail("exception: " + webEx.GetType().Name + ": " + webEx.Message);
+                }
+                finally
+                {
+                    fixture.Cancel();
+                    await serving;
                 }
                 var webOk = !webResult.IsError && webResult.Output.Contains("PASS", StringComparison.Ordinal);
                 Console.WriteLine($"{(webOk ? "PASS" : "FAIL")}  web_verify clicks a button in a real headless browser" + (webOk ? string.Empty : "\n      -> " + webResult.Output));

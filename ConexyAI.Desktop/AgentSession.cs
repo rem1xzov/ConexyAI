@@ -14,7 +14,7 @@ public sealed class AgentSession : IAsyncDisposable
     // WEB_DEVICE: добавлено 2026-10-18 — в режиме демона нет ни своего ToolRunner, ни чата.
     private readonly ToolRunner? _tools;
     private readonly Guid? _chatId;
-    private readonly HubConnection _hub;
+    private HubConnection _hub;
     private readonly DeviceTools _device;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -131,26 +131,37 @@ public sealed class AgentSession : IAsyncDisposable
         _chatId = chatId;
         _device = device;
 
-        _hub = new HubConnectionBuilder()
+        _hub = CreateHub(false);
+    }
+
+    private HubConnection CreateHub(bool directWebSocket)
+    {
+        var server = _server;
+        var hub = new HubConnectionBuilder()
             .WithUrl($"{server.BaseUrl}{HubProtocol.Path}", options =>
             {
-                options.AccessTokenProvider = async () => (string?)await server.GetHubTicketAsync();
+                if (directWebSocket)
+                {
+                    // Если прокси потерял id между negotiate и upgrade (404), подключаемся одним запросом.
+                    options.Transports = Microsoft.AspNetCore.Http.Connections.HttpTransportType.WebSockets;
+                    options.SkipNegotiation = true;
+                }
+                options.AccessTokenProvider = async () => (string?)await server.GetHubTicketAsync(_lifetime.Token);
                 // HTTP_PROXY: SignalR и WebSocket идут через тот же прокси, что и HTTP-запросы.
-                if (server.Proxy is { } proxy)
-                    options.Proxy = proxy;
+                options.Proxy = server.HubProxy;
             })
             // WEB_DEVICE: изменено 2026-10-18 — переподключаемся бесконечно (демон живёт сутками).
             .WithAutomaticReconnect(new ForeverRetryPolicy())
             .Build();
-        _hub.ServerTimeout = TimeSpan.FromSeconds(120);
-        _hub.Closed += _ => { _closed.TrySetResult(); return Task.CompletedTask; };
-        device.Remote.Attach(_hub);
-        _hub.On<Guid, string>(HubEvents.ToolProject, (callId, projectId) =>
+        hub.ServerTimeout = TimeSpan.FromSeconds(120);
+        hub.Closed += _ => { if (ReferenceEquals(_hub, hub)) _closed.TrySetResult(); return Task.CompletedTask; };
+        _device.Remote.Attach(hub);
+        hub.On<Guid, string>(HubEvents.ToolProject, (callId, projectId) =>
         {
             _callProjects[callId] = projectId;
             return Task.CompletedTask;
         });
-        _hub.On<Guid>(HubEvents.ToolRemote, callId =>
+        hub.On<Guid>(HubEvents.ToolRemote, callId =>
         {
             _callRemote[callId] = true;
             return Task.CompletedTask;
@@ -159,15 +170,15 @@ public sealed class AgentSession : IAsyncDisposable
         // Обработчик события исполняется в цикле приёма SignalR: пока он ждёт долгую команду (npm install,
         // сборка, подтверждение человеком), клиент не читает ping сервера и через 30 с рвёт соединение —
         // это и было «bash отваливается». Поэтому инструмент запускаем в фоне и сразу освобождаем цикл.
-        _hub.On<Guid, string, string>(HubEvents.ToolAgent, (callId, agentId, role) =>
+        hub.On<Guid, string, string>(HubEvents.ToolAgent, (callId, agentId, role) =>
         {
             _callAgents[callId] = (agentId, role);
             return Task.CompletedTask;
         });
-        _hub.On<Guid, Guid, string, string>(HubEvents.ExecuteTool, (callId, taskId, tool, args) =>
+        hub.On<Guid, Guid, string, string>(HubEvents.ExecuteTool, (callId, taskId, tool, args) =>
             InScope(() => { _ = Task.Run(() => OnExecuteToolAsync(callId, taskId, tool, args)); }));
         // Последний аргумент событий группы — id группы (scopeId); он нам не нужен.
-        _hub.On<string, string?>(HubEvents.OnContentToken, (delta, _) => InScope(() =>
+        hub.On<string, string?>(HubEvents.OnContentToken, (delta, _) => InScope(() =>
         {
             if (!_inTurn)
                 return;
@@ -188,7 +199,7 @@ public sealed class AgentSession : IAsyncDisposable
         }));
         // VISUAL_DESKTOP: кнопка «В консоль» в визуальном окне просит клиент свернуть окно и вернуть
         // терминал. Событие приходит от сервера на активное устройство пользователя.
-        _hub.On<JsonElement>(HubEvents.SwitchToConsole, _ =>
+        hub.On<JsonElement>(HubEvents.SwitchToConsole, _ =>
         {
             VisualDesktop.ShowConsole();
             return Task.CompletedTask;
@@ -198,7 +209,7 @@ public sealed class AgentSession : IAsyncDisposable
         // WORKSPACE_ADD_REQUEST: сервер присылает requestId своего запроса. Он возвращается в
         // WorkspaceAddResult, чтобы исход попал ровно в ту вкладку, которая открыла диалог (несколько
         // вкладок и повторные клики не перетирают друг друга).
-        _hub.On<JsonElement>(HubEvents.AddWorkspace, payload => InScope(() =>
+        hub.On<JsonElement>(HubEvents.AddWorkspace, payload => InScope(() =>
         {
             if (!TryReadRequestId(payload, out var requestId))
             {
@@ -214,7 +225,7 @@ public sealed class AgentSession : IAsyncDisposable
         }));
         // VISUAL_DESKTOP: пилюля режима доступа в окне — «Запись в рабочей области» / «Полный доступ».
         // Настройка хранится локально на ПК (как /control) и сразу уходит на сервер.
-        _hub.On<JsonElement>(HubEvents.SetDeviceControl, payload => InScope(() =>
+        hub.On<JsonElement>(HubEvents.SetDeviceControl, payload => InScope(() =>
         {
             var full = payload.ValueKind == JsonValueKind.Object
                        && payload.TryGetProperty("fullControl", out var value)
@@ -232,11 +243,11 @@ public sealed class AgentSession : IAsyncDisposable
                 : "  ◦ доступ к ПК: запись в рабочей области с подтверждениями");
         }));
         // DESKTOP_DEFAULT: «открывать консоль/окно по умолчанию» из визуального окна. Регистрация обязана
-        // быть на верхнем уровне, рядом с остальными _hub.On: раньше она лежала ВНУТРИ обработчика
+        // быть на верхнем уровне, рядом с остальными hub.On: раньше она лежала ВНУТРИ обработчика
         // SetDeviceControl, поэтому до первого переключения режима доступа этого обработчика не
         // существовало вовсе — выбор из веба молча не сохранялся (а повторный SetDeviceControl
         // регистрировал его ещё раз). Сохраняем настройку локально и сразу сообщаем её серверу.
-        _hub.On<JsonElement>(HubEvents.SetDesktopDefault, payload => InScope(() =>
+        hub.On<JsonElement>(HubEvents.SetDesktopDefault, payload => InScope(() =>
         {
             var visual = payload.ValueKind == JsonValueKind.Object
                          && payload.TryGetProperty("visual", out var value)
@@ -253,20 +264,21 @@ public sealed class AgentSession : IAsyncDisposable
                 ? "  ◦ по умолчанию будет открываться визуальный десктоп"
                 : "  ◦ по умолчанию будет открываться консоль");
         }));
-        _hub.On<JsonElement, string?>(HubEvents.ToolAction, (payload, _) => InScope(() => OnServerToolAction(payload)));
-        _hub.On<JsonElement, string?>(HubEvents.AgentTeam, (payload, _) => InScope(() => OnTeam(payload)));
-        _hub.On<JsonElement, string?>(HubEvents.OnAgentStatus, (payload, _) => InScope(() => OnAgentStatus(payload)));
+        hub.On<JsonElement, string?>(HubEvents.ToolAction, (payload, _) => InScope(() => OnServerToolAction(payload)));
+        hub.On<JsonElement, string?>(HubEvents.AgentTeam, (payload, _) => InScope(() => OnTeam(payload)));
+        hub.On<JsonElement, string?>(HubEvents.OnAgentStatus, (payload, _) => InScope(() => OnAgentStatus(payload)));
         // AGENT_CURSOR: где каждый агент действует на экране — оверлей рисует разноцветные курсоры.
-        _hub.On<JsonElement, string?>(HubEvents.AgentCursor, (payload, _) => InScope(() => OnAgentCursor(payload)));
-        _hub.On<JsonElement, string?>(HubEvents.OnCompleted, (payload, _) => InScope(() =>
+        hub.On<JsonElement, string?>(HubEvents.AgentCursor, (payload, _) => InScope(() => OnAgentCursor(payload)));
+        hub.On<JsonElement, string?>(HubEvents.OnCompleted, (payload, _) => InScope(() =>
         {
             FeedReportTail(payload);
             _turn?.TrySetResult(null);
         }));
-        _hub.On<string, string?>(HubEvents.OnError, (message, _) => _turn?.TrySetResult(message));
-        _hub.On<Guid, string?>(HubEvents.OnStopped, (_, _) => _turn?.TrySetResult("Остановлено."));
+        hub.On<string, string?>(HubEvents.OnError, (message, _) => _turn?.TrySetResult(message));
+        hub.On<Guid, string?>(HubEvents.OnStopped, (_, _) => _turn?.TrySetResult("Остановлено."));
 
-        _hub.Reconnected += async _ => await RegisterAsync();
+        hub.Reconnected += _ => RestoreSessionAsync(_lifetime.Token);
+        return hub;
     }
 
     // DESKTOP_SESSION_STATE: обработчики событий исполняются в цикле приёма SignalR, а не в контексте
@@ -285,10 +297,39 @@ public sealed class AgentSession : IAsyncDisposable
         // Цикл приёма SignalR наследует ExecutionContext, поэтому входит в скоуп сеанса и сам — события,
         // которые он обрабатывает, тоже видят состояние этого сеанса.
         using var scope = DesktopSessionScope.Enter(_state);
-        await _hub.StartAsync(ct);
+        // Повторяем только установку соединения, никогда не отправку задания.
+        for (var attempt = 1; ; attempt++)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(20));
+            try
+            {
+                await _hub.StartAsync(timeout.Token);
+                break;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && attempt < 3 &&
+                ex is HttpRequestException or AggregateException or OperationCanceledException or TimeoutException or System.Net.WebSockets.WebSocketException)
+            {
+                var failed = _hub;
+                _hub = CreateHub(directWebSocket: attempt == 1);
+                await failed.DisposeAsync();
+                await Task.Delay(TimeSpan.FromMilliseconds(500 * attempt), ct);
+            }
+            catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException("Не удалось подключиться к SignalR за три попытки.", ex);
+            }
+        }
+        await RestoreSessionAsync(ct);
+    }
+
+    private async Task RestoreSessionAsync(CancellationToken ct)
+    {
         await RegisterAsync();
         if (_chatId is { } chatId)
             await _hub.InvokeAsync(HubMethods.JoinTask, chatId, ct);
+        if (_turnCts is { IsCancellationRequested: false } && LastTaskId is { } taskId && taskId != _chatId)
+            await _hub.InvokeAsync(HubMethods.JoinTask, taskId, ct);
     }
 
     // WEB_DEVICE: изменено 2026-10-18 — после устройства регистрируем и список проектов. Демон вызывает это раз в минуту:
@@ -413,30 +454,31 @@ public sealed class AgentSession : IAsyncDisposable
         if (!Headless)
             Ui.Busy();
 
-        _tools!.Checkpoints.BeginTurn(prompt);
-        // LOOP_GUARD: новый ход — новый счётчик чтений.
-        _tools.ResetReadGuard();
-        if (PendingNote is { } note)
-        {
-            prompt = note + "\n\n" + prompt;
-            PendingNote = null;
-        }
-        if (PlanMode)
-            prompt = PlanPrefix + prompt;
-
-        var taskId = await _server.StartRunAsync(
-            prompt, _chatId!.Value, Orchestra && Mode == "coder", Attachments.Pending.ToList(), ct,
-            model: Mode == "cowork" ? "conexy-cowork" : "conexy-coder",
-            deviceTools: Local?.Specs(), effort: Effort);
-        LastTaskId = taskId;
-        Attachments.Clear(); // ушли с этим ходом — следующему сообщению не нужны
-        await _hub.InvokeAsync(HubMethods.JoinTask, taskId, ct);
-
-        // Страховка: событие завершения могло прийти до подписки на группу задачи.
-        _ = Task.Run(() => WatchdogAsync(taskId, _turnCts.Token));
-
+        LastTaskId = null;
         try
         {
+            _tools!.Checkpoints.BeginTurn(prompt);
+            // LOOP_GUARD: новый ход — новый счётчик чтений.
+            _tools.ResetReadGuard();
+            if (PendingNote is { } note)
+            {
+                prompt = note + "\n\n" + prompt;
+                PendingNote = null;
+            }
+            if (PlanMode)
+                prompt = PlanPrefix + prompt;
+
+            var taskId = await _server.StartRunAsync(
+                prompt, _chatId!.Value, Orchestra && Mode == "coder", Attachments.Pending.ToList(), ct,
+                model: Mode == "cowork" ? "conexy-cowork" : "conexy-coder",
+                deviceTools: Local?.Specs(), effort: Effort);
+            LastTaskId = taskId;
+            Attachments.Clear(); // ушли с этим ходом — следующему сообщению не нужны
+            await _hub.InvokeAsync(HubMethods.JoinTask, taskId, ct);
+
+            // Страховка: событие завершения могло прийти до подписки на группу задачи.
+            _ = WatchdogAsync(taskId, _turnCts.Token);
+
             await using var registration = ct.Register(() =>
             {
                 _ = _hub.InvokeAsync(HubMethods.StopGeneration, taskId);
@@ -531,7 +573,20 @@ public sealed class AgentSession : IAsyncDisposable
             while (!ct.IsCancellationRequested)
             {
                 await Task.Delay(TimeSpan.FromSeconds(4), ct);
-                var run = await _server.GetRunAsync(taskId, ct);
+                RunResult? run;
+                try
+                {
+                    using var poll = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    poll.CancelAfter(TimeSpan.FromSeconds(8));
+                    run = await _server.GetRunAsync(taskId, poll.Token);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested &&
+                                           ex is HttpRequestException or OperationCanceledException or IOException)
+                {
+                    // Один сбой HTTP не должен выключить страховку до конца хода.
+                    continue;
+                }
+                if (ct.IsCancellationRequested || LastTaskId != taskId) return;
                 if (run is null || run.Status is not ("Completed" or "Failed" or "Cancelled"))
                     continue;
 
@@ -642,7 +697,8 @@ public sealed class AgentSession : IAsyncDisposable
             Number("toY"),
             Boolean("changed"),
             DateTime.UtcNow);
-        Tools.CursorFeed.Update(entry);
+        // События снимка, прокрутки и клавиш приходят без координат. Оставляем локальную позицию.
+        if (entry.X is not null && entry.Y is not null) Tools.CursorFeed.Update(entry);
     }
 
     private void OnTeam(JsonElement payload)
@@ -954,7 +1010,7 @@ public sealed class AgentSession : IAsyncDisposable
                 result = routeError ?? ToolResult.Fail("Нет рабочей папки для вызова.");
             else
             {
-                ToolCallContext.Current = new ToolCallInfo(taskId, remote, runner.Root);
+                ToolCallContext.Current = new ToolCallInfo(taskId, remote, runner.Root) { Agent = agent };
                 var token = remote ? _lifetime.Token : _turnCts?.Token ?? CancellationToken.None;
                 result = await runner.RunAsync(tool, argumentsJson, token);
             }

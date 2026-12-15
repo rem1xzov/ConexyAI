@@ -16,6 +16,22 @@ internal static class DesktopCursorOverlayTests
     [ModuleInitializer]
     internal static void Register()
     {
+        TestRegistry.Add("computer use: screenshot coordinates and small changes", () =>
+        {
+            Assert(ComputerTools.ToShot(-800, 200, -1600, 0, 0.5, 1600, 540) == (400, 100), "virtual origin and scale");
+            Assert(ComputerTools.ToShot(1919, 1079, 0, 0, 0.66, 1267, 712) == (1266, 711), "edge rounding");
+            byte[]? samples = null;
+            var rgb = new byte[16 * 16 * 3];
+            Assert(ComputerTools.DescribeChanges(rgb, 16, 16, ref samples, out var changed) == "" && !changed, "no previous frame");
+            Array.Fill(rgb, (byte)255, 0, 16 * 3);
+            Assert(ComputerTools.DescribeChanges(rgb, 16, 16, ref samples, out changed).Contains("(0,0)") && changed, "changed row");
+            Assert(ComputerTools.DescribeChanges(rgb, 16, 16, ref samples, out changed).Contains("изменений нет") && !changed, "stable");
+            Assert(ScreenStateParser.Parse("""screen_state:{"changed":false,"detailChanged":true}""")
+                is { Changed: false, DetailChanged: true }, "small change survives transport");
+            Assert(!ConexyAgentRunner.RequiresCodeCheck(["data.CSV", "total.txt", "deck.pptx"]), "data only");
+            Assert(ConexyAgentRunner.RequiresCodeCheck(["data.csv", "main.py"]), "mixed project");
+            return Task.CompletedTask;
+        });
         TestRegistry.Add("desktop cursor overlay: a line round-trips color, coordinates, flag and timestamp",
             LineRoundTripAsync);
         TestRegistry.Add("desktop cursor overlay: stale cursors expire, fresh ones stay",
@@ -170,7 +186,9 @@ internal static class DesktopCursorOverlayTests
         Assert(script.Contains("FromUnixTimeMilliseconds", StringComparison.Ordinal)
                && script.Contains("LastWriteTimeUtc", StringComparison.Ordinal),
             "the overlay reads the per-line timestamp and falls back to the file time for old lines");
-        Assert(script.Contains("FillRectangle", StringComparison.Ordinal)
+        Assert(script.Contains("FillPath", StringComparison.Ordinal)
+               && script.Contains("DrawPath($frame.Pen", StringComparison.Ordinal)
+               && script.Contains("Screen]::AllScreens", StringComparison.Ordinal)
                && script.Contains("DashStyle", StringComparison.Ordinal),
             "each arrow keeps a dark label pill; unchanged cursors get a dashed outline");
         return Task.CompletedTask;

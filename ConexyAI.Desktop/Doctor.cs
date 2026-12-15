@@ -65,13 +65,13 @@ public static class Doctor
             using var server = new ServerClient(url!, key);
             try
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
                 await server.GetTokenAsync(cts.Token);
                 Add("ключ", "PASS", "принят сервером");
             }
             catch (Exception ex) when (ex is AuthRejectedException or HttpRequestException or TaskCanceledException)
             {
-                Add("ключ", "FAIL", ex.Message);
+                Add("ключ", "FAIL", ex is TaskCanceledException ? "Сервер не ответил при проверке входа." : ex.Message);
             }
 
             try
@@ -104,9 +104,8 @@ public static class Doctor
                 var hub = new HubConnectionBuilder()
                     .WithUrl($"{url!.TrimEnd('/')}{HubProtocol.Path}", options =>
                     {
-                        options.AccessTokenProvider = async () => (string?)await server.GetHubTicketAsync();
-                        if (server.Proxy is { } webProxy)
-                            options.Proxy = webProxy;
+                        options.AccessTokenProvider = async () => (string?)await server.GetHubTicketAsync(cts.Token);
+                        options.Proxy = server.HubProxy;
                     })
                     .Build();
                 await using (hub)
@@ -116,7 +115,7 @@ public static class Doctor
                     await hub.StopAsync(cts.Token);
                 }
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or HubException or InvalidOperationException)
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or HubException or InvalidOperationException or AggregateException or TimeoutException)
             {
                 Add("SignalR", "FAIL", ex.Message);
             }

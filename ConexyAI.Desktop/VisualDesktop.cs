@@ -146,10 +146,21 @@ public static class VisualDesktop
 
         // VISUAL_DESKTOP: одноразовый код для входа в окне. Если сервер его не выдал, страница
         // откроется как обычно — пользователь сможет войти в ней сам, как на сайте.
-        var handoff = server is null ? null : await server.CreateVisualHandoffAsync(ct);
+        string? handoff = null;
+        for (var attempt = 0; server is not null && attempt < 3 && handoff is null; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (attempt > 0) await Task.Delay(400 * attempt, ct);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(7));
+            handoff = await server.CreateVisualHandoffAsync(timeout.Token);
+        }
+        ct.ThrowIfCancellationRequested();
+        if (server is not null && handoff is null)
+            return "Не удалось передать вход в визуальный клиент. Проверьте соединение и повторите /visual. Консоль остаётся доступной.";
         var url = BuildUrl(server?.BaseUrl, handoff, extraQuery);
         if (!Launch(browser, url))
-            return "Не удалось открыть отдельное окно ConexyAI — открыл веб-версию в браузере: " + url;
+            return "Не удалось открыть отдельное окно ConexyAI. Запрошен запуск веб-версии в браузере.";
 
         // Окно создаётся асинхронно; ждём его появления именно у НАШЕГО процесса: заголовок
         // "ConexyAI Desktop" есть и у обычной вкладки браузера, поэтому поиск по заголовку для
@@ -614,6 +625,9 @@ public static class VisualDesktop
         start.ArgumentList.Add("--no-first-run");
         start.ArgumentList.Add("--no-default-browser-check");
         start.ArgumentList.Add("--disable-session-crashed-bubble");
+        // Отдельный профиль приложения должен открывать сервер тем же маршрутом, что и CLI.
+        if (NetProxy.FromUrl(ClientConfig.LoadHttpProxy()) is null)
+            start.ArgumentList.Add("--no-proxy-server");
 
         lock (Sync)
         {

@@ -162,8 +162,7 @@ public static class Daemon
         device.Local = local;
         Log($"Локальные инструменты: {local.WantedToolCount} (Google: {(local.Google.Connected ? "подключён" : "нет")}, почта: {(local.Mail.Connected ? "подключена" : "нет")})");
         Log($"Демон запущен (v{Ui.Version}), сервер {server.BaseUrl}, проектов: {device.Projects.Projects.Count}. Журнал: {LogPath}");
-        // CURSOR_REMOVED: кастомные курсоры агентов отключены; Start лишь возвращает системный курсор,
-        // если прошлая версия клиента оставила его скрытым.
+        // Восстановление после аварии. Сам оверлей включается при работе с экраном.
         CursorOverlay.Start();
         // UPDATE_TAKES_EFFECT: демон держит старый exe в памяти — после обновления новый клиент просит его перезапустить.
         WriteVersionMarker();

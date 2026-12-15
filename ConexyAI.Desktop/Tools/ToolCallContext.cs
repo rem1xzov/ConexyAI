@@ -10,6 +10,7 @@ public sealed record ToolCallInfo(Guid TaskId, bool Remote, string ProjectRoot)
 {
     /// <summary>REMOTE_APPROVAL_POLICY: имя выполняемого инструмента (ставит ToolRunner).</summary>
     public string? Tool { get; init; }
+    public (string Id, string Role)? Agent { get; init; }
 }
 
 public static class ToolCallContext

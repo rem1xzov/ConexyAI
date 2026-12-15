@@ -108,6 +108,7 @@ public static class Headless
         if (int.TryParse(Opt(args, "--timeout"), out var timeoutSeconds) && timeoutSeconds > 0)
             lifetime.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
+        var phase = "вход";
         LocalTools? local = null;
         ServerClient? server = null;
         AgentSession? session = null;
@@ -163,12 +164,20 @@ public static class Headless
 
             var usageBefore = await TryGetUsageAsync(server, lifetime.Token);
 
+            phase = "подключение SignalR";
             await session.ConnectAsync(lifetime.Token);
+            phase = "запуск и выполнение задания";
             var error = await session.AskAsync(prompt.Trim(), lifetime.Token);
             var result = session.LastAnswer;
             var usageAfter = await TryGetUsageAsync(server, lifetime.Token);
             return Finish(output, result, error, chatId, session.LastTaskId,
                 started.ElapsedMilliseconds, toolCalls, usageBefore, usageAfter);
+        }
+        catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
+        {
+            Console.Error.WriteLine($"Истекло время ожидания ответа сервера ({phase}). " +
+                (phase == "запуск и выполнение задания" ? "Проверьте состояние задачи перед повторным запуском." : "Задание ещё не отправлено."));
+            return 1;
         }
         catch (OperationCanceledException)
         {
@@ -257,7 +266,9 @@ public static class Headless
     {
         try
         {
-            return await server.GetUsageAsync(ct);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(2));
+            return await server.GetUsageAsync(deadline.Token);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or InvalidOperationException)
         {

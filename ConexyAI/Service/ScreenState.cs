@@ -14,7 +14,8 @@ public sealed record ScreenState(
     int? CursorY,
     int? Shot,
     string? Size,
-    string? Window);
+    string? Window,
+    bool DetailChanged = false);
 
 public static class ScreenStateParser
 {
@@ -81,7 +82,8 @@ public static class ScreenStateParser
                 cursorY,
                 Number(root, "shot"),
                 Text(root, "size"),
-                Text(root, "window"));
+                Text(root, "window"),
+                Boolean(root, "detailChanged") == true);
         }
         catch (JsonException)
         {

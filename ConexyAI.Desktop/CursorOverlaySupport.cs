@@ -21,12 +21,12 @@ internal static class CursorOverlayGeometry
     internal static readonly (float X, float Y)[] ArrowPoints =
     [
         (0f, 0f),
-        (0f, 24f),
-        (6f, 18f),
-        (11f, 28f),
-        (15f, 26f),
-        (10f, 16f),
-        (18f, 16f),
+        (1.2f, 22.8f),
+        (6.6f, 18.3f),
+        (11.4f, 28f),
+        (15.8f, 25.8f),
+        (11f, 16.3f),
+        (18f, 15.6f),
     ];
 
     internal const float BaseWidth = 18f;

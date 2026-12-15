@@ -48,36 +48,29 @@ public sealed class ServerClient : IDisposable
 
     public string BaseUrl { get; }
 
-    /// <summary>HTTP_PROXY: прокси, с которым создан клиент (null — напрямую/системный).</summary>
+    /// <summary>Явный прокси клиента. Без него подключаемся к серверу напрямую.</summary>
     public IWebProxy? Proxy => _proxy;
+
+    // Если options.Proxy оставить null, SignalR снова использует системную настройку.
+    internal IWebProxy HubProxy => _proxy ?? new WebProxy();
 
     public ServerClient(string baseUrl, string key)
     {
         BaseUrl = baseUrl.TrimEnd('/');
         _key = key;
         // TIMEOUT_VISIBLE: 60 секунд пустого окна при зависшем запросе — слишком долго.
-        var handler = new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(20) };
+        var handler = new SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(7),
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(3)
+        };
         // HTTP_PROXY: корпоративная сеть без прокси не увидит conexyai.ru. Переменные окружения важнее файла.
         _proxy = NetProxy.FromUrl(ClientConfig.LoadHttpProxy());
-        if (_proxy is WebProxy wp)
-        {
-            // ISLAND_PROXY_BYPASS: к СВОЕМУ серверу ходим напрямую — локальный VPN-прокси (V2Ray/Clash)
-            // рвёт соединение с conexyai.ru (flaky handoff и загрузка страницы островка). Хост сервера
-            // добавляем в bypass-список (BypassList = регулярные выражения).
-            try
-            {
-                var host = new Uri(BaseUrl).Host.Replace(".", "\\.");
-                var list = wp.BypassList ?? Array.Empty<string>();
-                if (!list.Contains(host))
-                    wp.BypassList = list.Concat(new[] { host }).ToArray();
-            }
-            catch (UriFormatException) { }
-        }
-        if (_proxy is not null)
-        {
-            handler.Proxy = _proxy;
-            handler.UseProxy = true;
-        }
+        // null в настройках клиента означает «напрямую». У SocketsHttpHandler по умолчанию
+        // это системный прокси Windows, который может отличаться от выбранного в Conexy.
+        handler.UseProxy = _proxy is not null;
+        handler.Proxy = _proxy;
         _http = new HttpClient(handler) { BaseAddress = new Uri(BaseUrl + "/"), Timeout = TimeSpan.FromSeconds(30) };
         Current = this;
     }
@@ -104,6 +97,30 @@ public sealed class ServerClient : IDisposable
         }
     }
 
+    private async Task<HttpResponseMessage> RequestDeviceTokenAsync(CancellationToken ct)
+    {
+        // Только получение токена. Повторять POST запуска задания после таймаута нельзя.
+        for (var attempt = 0; ; attempt++)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(8));
+            try
+            {
+                var response = await _http.PostAsJsonAsync("api/device/token", new { key = _key }, timeout.Token);
+                if (attempt > 0 || response.StatusCode is not
+                    (HttpStatusCode.BadGateway or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout))
+                    return response;
+                response.Dispose();
+            }
+            catch (Exception ex) when (attempt == 0 && !ct.IsCancellationRequested &&
+                                       ex is HttpRequestException or OperationCanceledException)
+            {
+                // На повторе исключение получит вызывающий код.
+            }
+            await Task.Delay(400, ct);
+        }
+    }
+
     public async Task<string> GetTokenAsync(CancellationToken ct = default)
     {
         await _tokenLock.WaitAsync(ct);
@@ -112,7 +129,7 @@ public sealed class ServerClient : IDisposable
             if (_token is not null && DateTime.UtcNow < _tokenExpiresUtc - TimeSpan.FromMinutes(1))
                 return _token;
 
-            using var response = await _http.PostAsJsonAsync("api/device/token", new { key = _key }, ct);
+            using var response = await RequestDeviceTokenAsync(ct);
             if (response.StatusCode == HttpStatusCode.Unauthorized)
                 throw new AuthRejectedException("Ключ недействителен или отозван. Выпусти новый в настройках и выполни: conexy login");
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
@@ -201,6 +218,9 @@ public sealed class ServerClient : IDisposable
         };
         request.Headers.Authorization = new("Bearer", await GetTokenAsync(ct));
 
+        // Упаковываем JSON заранее: прокси получает Content-Length вместо потоковой передачи
+        // даже для короткого запроса. Запуск нельзя автоматически повторять после отправки.
+        await request.Content.LoadIntoBufferAsync(ct);
         using var response = await _http.SendAsync(request, ct);
         var text = await response.Content.ReadAsStringAsync(ct);
         if (response.StatusCode == HttpStatusCode.TooManyRequests && text.Contains("LIMIT_EXCEEDED"))
