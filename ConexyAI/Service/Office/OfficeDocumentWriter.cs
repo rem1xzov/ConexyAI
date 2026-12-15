@@ -63,24 +63,70 @@ public static partial class OfficeDocumentWriter
     /// Fallback title: the document title in the file properties and the title slide of a deck when
     /// the text has no leading <c>#</c> heading.
     /// </param>
-    public static byte[] Create(OfficeFormat format, string? markdown, string? title = null)
+    public static byte[] Create(OfficeFormat format, string? markdown, string? title = null) =>
+        CreateCore(format, PrepareMarkdown(markdown), PrepareTitle(title), new Dictionary<string, OfficeImage>());
+
+    /// <summary>
+    /// OFFICE_IMAGES: добавлено 2026-12-15 — то же, что <see cref="Create"/>, но картинки `![alt](target)`
+    /// встраиваются в .pptx/.docx: байты доставляет <paramref name="imageResolver"/> (рабочая папка,
+    /// ПК пользователя или https). Неразрешённая цель остаётся alt-текстом — документ не ломается.
+    /// </summary>
+    public static async Task<byte[]> CreateAsync(
+        OfficeFormat format,
+        string? markdown,
+        string? title,
+        Func<string, CancellationToken, Task<byte[]?>>? imageResolver,
+        CancellationToken ct = default)
     {
-        var text = XmlSafe(markdown ?? string.Empty);
-        if (text.Length > MaxMarkdownChars)
+        var text = PrepareMarkdown(markdown);
+        var fallbackTitle = PrepareTitle(title);
+        var images = new Dictionary<string, OfficeImage>(StringComparer.Ordinal);
+        if (imageResolver is not null && format is not OfficeFormat.Xlsx)
         {
-            text = text[..SafeCut(text, MaxMarkdownChars)];
+            foreach (var target in OfficeImages.CollectTargets(MarkdownBlocks.Parse(text)).Take(OfficeImages.MaxImages))
+            {
+                ct.ThrowIfCancellationRequested();
+                byte[]? bytes;
+                try
+                {
+                    bytes = await imageResolver(target, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Картинка — не повод ронять документ: недоступная цель остаётся alt-текстом.
+                    bytes = null;
+                }
+                if (bytes is not null && OfficeImages.TryDecode(bytes) is { } image)
+                    images[target] = image;
+            }
         }
 
-        var fallbackTitle = XmlSafe(string.IsNullOrWhiteSpace(title) ? "Документ" : title.Trim());
-        if (fallbackTitle.Length > 200) fallbackTitle = fallbackTitle[..SafeCut(fallbackTitle, 200)];
-
-        return format switch
-        {
-            OfficeFormat.Docx => DocxWriter.Write(MarkdownBlocks.Parse(text), fallbackTitle),
-            OfficeFormat.Xlsx => XlsxWriter.Write(text, fallbackTitle),
-            _ => PptxWriter.Write(MarkdownBlocks.Parse(text), fallbackTitle),
-        };
+        return CreateCore(format, text, fallbackTitle, images);
     }
+
+    private static string PrepareMarkdown(string? markdown)
+    {
+        var text = XmlSafe(markdown ?? string.Empty);
+        return text.Length > MaxMarkdownChars ? text[..SafeCut(text, MaxMarkdownChars)] : text;
+    }
+
+    private static string PrepareTitle(string? title)
+    {
+        var fallbackTitle = XmlSafe(string.IsNullOrWhiteSpace(title) ? "Документ" : title.Trim());
+        return fallbackTitle.Length > 200 ? fallbackTitle[..SafeCut(fallbackTitle, 200)] : fallbackTitle;
+    }
+
+    private static byte[] CreateCore(OfficeFormat format, string text, string fallbackTitle, IReadOnlyDictionary<string, OfficeImage> images) =>
+        format switch
+        {
+            OfficeFormat.Docx => DocxWriter.Write(MarkdownBlocks.Parse(text), fallbackTitle, images),
+            OfficeFormat.Xlsx => XlsxWriter.Write(text, fallbackTitle),
+            _ => PptxWriter.Write(MarkdownBlocks.Parse(text), fallbackTitle, images),
+        };
 
     /// <summary>
     /// Drops characters XML 1.0 cannot carry (model output can contain control characters and lone

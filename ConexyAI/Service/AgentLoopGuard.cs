@@ -86,6 +86,20 @@ public sealed partial class AgentLoopGuard
         "Новых данных в нём нет: собери из уже прочитанного и действуй — правка или ответ. " +
         "Если задача требует правки, больше чтения не поможет; если не хватает конкретного факта — скажи какого.";
 
+    /// <summary>
+    /// SHELL_REPEAT: сколько запусков ОДНОЙ И ТОЙ ЖЕ по смыслу команды оболочки без единой правки между
+    /// ними считается петлёй. Вывод здесь не сравнивается: скрипт скачивания печатает новые имена файлов и
+    /// байты на каждом прогоне, хеш вывода каждый раз новый, и прежние детекторы петлю не видели.
+    /// </summary>
+    public const int ShellRepeatThreshold = 3;
+
+    /// <summary>Текст отказа при повторе одной и той же команды оболочки без правок между запусками.</summary>
+    public const string ShellRepeatRefusal =
+        "Эта команда уже запускалась несколько раз подряд без единой правки между запусками. Повтор тем же " +
+        "скриптом ничего не изменит: смени инструмент или подход. Файлы из интернета скачивай `download_file`, " +
+        "документы и презентации собирай `create_document`, а не самодельными скриптами. Если скрипт падает — " +
+        "прочитай его вывод целиком и исправь причину точечной правкой. Команда заблокирована до реальной правки.";
+
     /// <summary>Текст отказа, когда результат не меняется от попытки к попытке.</summary>
     public const string NoProgressRefusal =
         "Ты уже получал ровно этот же результат несколько раз подряд, меняя только аргументы. Новых данных это не даст: " +
@@ -385,6 +399,14 @@ public sealed partial class AgentLoopGuard
             return SameCallRefusal;
         }
 
+        // SHELL_REPEAT: та же по смыслу команда оболочки крутится без правок между запусками. Вывод может
+        // меняться (имена скачанных файлов, счётчики) — петлю видно по самой команде, а не по хешу вывода.
+        if (RefusesShellRepeat(tool, arguments))
+        {
+            Refusals++;
+            return ShellRepeatRefusal;
+        }
+
         // ROUTE_GUARD: тот же класс ошибки при других аргументах — менять надо маршрут, а не написание.
         if (!IsRead(tool, arguments) && RefusesRoute(tool))
         {
@@ -630,6 +652,84 @@ public sealed partial class AgentLoopGuard
 
         return matches >= SameCallThreshold;
     }
+
+    /// <summary>
+    /// SHELL_REPEAT: одна и та же по смыслу команда оболочки встречается <see cref="ShellRepeatThreshold"/>
+    /// раз в окне вызовов, и между первым и последним запуском не было ни одной успешной правки. Правка
+    /// (инструментом или пишущей командой) рвёт цепочку: «правлю → запускаю → правлю» — это работа, а не
+    /// петля. Вывод намеренно не сравнивается: меняющиеся имена файлов и счётчики не делают повтор прогрессом.
+    /// </summary>
+    public bool RefusesShellRepeat(string tool, string arguments)
+    {
+        if (!IsShellTool(tool))
+            return false;
+        var command = ReadCommand(arguments);
+        if (string.IsNullOrWhiteSpace(command))
+            return false;
+        // Читающие команды покрыты стражем чтения (повтор того же объекта) — здесь только действия.
+        if (IsReadOnlyCommand(arguments))
+            return false;
+
+        var key = ShellIntentKey(command);
+        var matches = 0;
+        for (var i = _recent.Count - 1; i >= 0; i--)
+        {
+            var call = _recent[i];
+            // Успешная правка между запусками — прогресс: дальше по истории петлю не собираем.
+            if (call.ErrorSignature is null && IsEditCall(call.Tool, call.Arguments))
+                break;
+            if (!IsShellTool(call.Tool))
+                continue;
+            var other = ReadCommand(call.Arguments);
+            if (other is not null && ShellIntentKey(other) == key)
+                matches++;
+        }
+
+        return matches >= ShellRepeatThreshold;
+    }
+
+    /// <summary>Правка файла инструментом или пишущая команда оболочки (в отличие от чтения и скачивания).</summary>
+    private static bool IsEditCall(string tool, string arguments)
+    {
+        if (IsEditTool(tool))
+            return true;
+        if (!IsShellTool(tool))
+            return false;
+        var command = ReadCommand(arguments);
+        if (string.IsNullOrWhiteSpace(command))
+            return false;
+        var lower = command.ToLowerInvariant();
+        return ShellWriteTokens.Any(token => lower.Contains(token, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// SHELL_REPEAT: смысл команды без изменчивого написания: адреса и кавычки убраны, пробелы схлопнуты.
+    /// Один и тот же скрипт с другим URL внутри — тот же замысел. Числа СОХРАНЯЮТСЯ: `python t1.py` и
+    /// `python t2.py` — разные скрипты, а не повтор (их петлю ловит NoProgress по одинаковому выводу).
+    /// </summary>
+    public static string ShellIntentKey(string command)
+    {
+        var noUrls = UrlInCommand.Replace(command, "url");
+        var sb = new StringBuilder(noUrls.Length);
+        var space = false;
+        foreach (var c in noUrls.ToLowerInvariant())
+        {
+            if (c is '\'' or '"')
+                continue;
+            if (char.IsWhiteSpace(c))
+            {
+                if (!space) sb.Append(' ');
+                space = true;
+                continue;
+            }
+            sb.Append(c);
+            space = false;
+        }
+        return sb.ToString();
+    }
+
+    private static readonly Regex UrlInCommand = new(
+        @"https?://[^\s'""<>]+", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>Файл перечитывается: уже виденный кусок повторяется или окон стало слишком много.</summary>
     private bool RefusesReRead(string tool, string arguments)

@@ -1,6 +1,9 @@
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
+using A = DocumentFormat.OpenXml.Drawing;
 using Ap = DocumentFormat.OpenXml.ExtendedProperties;
+using DW = DocumentFormat.OpenXml.Drawing.Wordprocessing;
+using PIC = DocumentFormat.OpenXml.Drawing.Pictures;
 using W = DocumentFormat.OpenXml.Wordprocessing;
 
 namespace ConexyAI.Service.Office;
@@ -27,13 +30,16 @@ internal static class DocxWriter
     private const int BulletNumberingId = 1;
     private const int MaxListLevels = 9;
 
-    public static byte[] Write(IReadOnlyList<MdBlock> blocks, string fallbackTitle)
+    public static byte[] Write(
+        IReadOnlyList<MdBlock> blocks,
+        string fallbackTitle,
+        IReadOnlyDictionary<string, OfficeImage>? images = null)
     {
         using var stream = new MemoryStream();
         using (var package = WordprocessingDocument.Create(stream, WordprocessingDocumentType.Document))
         {
             var main = package.AddMainDocumentPart();
-            var builder = new BodyBuilder(main, blocks);
+            var builder = new BodyBuilder(main, blocks, images ?? new Dictionary<string, OfficeImage>());
             var body = builder.Build();
 
             var footer = main.AddNewPart<FooterPart>();
@@ -66,8 +72,10 @@ internal static class DocxWriter
     {
         private readonly MainDocumentPart _main;
         private readonly IReadOnlyList<MdBlock> _blocks;
+        private readonly IReadOnlyDictionary<string, OfficeImage> _images;
         private readonly W.Body _body = new();
         private readonly Dictionary<string, string> _links = new(StringComparer.Ordinal);
+        private uint _nextImageId = 1;
 
         // numId of the ordered sequence open at each list level (null = none).
         private readonly int?[] _orderedAt = new int?[MaxListLevels];
@@ -77,10 +85,11 @@ internal static class DocxWriter
 
         public string? DocumentTitle { get; private set; }
 
-        public BodyBuilder(MainDocumentPart main, IReadOnlyList<MdBlock> blocks)
+        public BodyBuilder(MainDocumentPart main, IReadOnlyList<MdBlock> blocks, IReadOnlyDictionary<string, OfficeImage> images)
         {
             _main = main;
             _blocks = blocks;
+            _images = images;
         }
 
         public W.Body Build()
@@ -200,6 +209,13 @@ internal static class DocxWriter
         {
             foreach (var run in runs)
             {
+                // OFFICE_IMAGES: картинка встраивается в строку; недоступная цель — alt-текст ниже.
+                if (run.Image is { } target && _images.TryGetValue(target, out var image))
+                {
+                    paragraph.Append(ImageRun(image));
+                    continue;
+                }
+
                 var uri = OfficeDocumentWriter.LinkUri(run.Link);
                 if (uri is null)
                 {
@@ -214,6 +230,43 @@ internal static class DocxWriter
                 }
                 paragraph.Append(new W.Hyperlink(Run(run, bold, hyperlink: true)) { Id = relationshipId, History = true });
             }
+        }
+
+        // OFFICE_IMAGES: inline-картинка Word: часть ImagePart + Drawing/Inline с размерами в EMU.
+        private W.Run ImageRun(OfficeImage image)
+        {
+            var part = _main.AddImagePart(OfficeImages.PartType(image.ContentType));
+            using (var data = new MemoryStream(image.Bytes)) part.FeedData(data);
+            var relationshipId = _main.GetIdOfPart(part);
+
+            // Ширина строки документа в EMU (1 twip = 635 EMU); высота — с запасом на полосу.
+            var (cx, cy) = OfficeImages.Fit(TextWidth * 635L, 8_500_000L, image.WidthPx, image.HeightPx);
+            var id = _nextImageId++;
+            var name = $"Image {id}";
+
+            var drawing = new W.Drawing(
+                new DW.Inline(
+                    new DW.Extent { Cx = cx, Cy = cy },
+                    new DW.EffectExtent { LeftEdge = 0L, TopEdge = 0L, RightEdge = 0L, BottomEdge = 0L },
+                    new DW.DocProperties { Id = id, Name = name },
+                    new DW.NonVisualGraphicFrameDrawingProperties(new A.GraphicFrameLocks { NoChangeAspect = true }),
+                    new A.Graphic(
+                        new A.GraphicData(
+                            new PIC.Picture(
+                                new PIC.NonVisualPictureProperties(
+                                    new PIC.NonVisualDrawingProperties { Id = 0U, Name = name },
+                                    new PIC.NonVisualPictureDrawingProperties(new A.PictureLocks { NoChangeAspect = true })),
+                                new PIC.BlipFill(
+                                    new A.Blip { Embed = relationshipId },
+                                    new A.Stretch(new A.FillRectangle())),
+                                new PIC.ShapeProperties(
+                                    new A.Transform2D(
+                                        new A.Offset { X = 0L, Y = 0L },
+                                        new A.Extents { Cx = cx, Cy = cy }),
+                                    new A.PresetGeometry(new A.AdjustValueList()) { Preset = A.ShapeTypeValues.Rectangle }))
+                        ) { Uri = "http://schemas.openxmlformats.org/drawingml/2006/picture" })
+                ) { DistanceFromTop = 0U, DistanceFromBottom = 0U, DistanceFromLeft = 0U, DistanceFromRight = 0U });
+            return new W.Run(drawing);
         }
 
         private W.Table Table(MdTable table)

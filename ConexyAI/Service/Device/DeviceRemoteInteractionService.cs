@@ -25,6 +25,9 @@ public interface IDeviceRemoteInteractionService
 
     /// <summary>Устройство отключилось — его вопросы больше некому получать.</summary>
     void DropConnection(string connectionId);
+
+    /// <summary>USER_QUESTIONS: неотвеченные вопросы устройства — для переотправки после reconnect веба.</summary>
+    IReadOnlyList<PendingUserQuestion> PendingFor(Guid taskId);
 }
 
 public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionService
@@ -40,7 +43,7 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
     private const int MaxOptionChars = 200;
     private const int MaxDetailsChars = 8_000;
 
-    private sealed record PendingQuestion(Guid UserId, string ConnectionId, Guid TaskId, CancellationTokenSource Timeout);
+    private sealed record PendingQuestion(Guid UserId, string ConnectionId, Guid TaskId, string Question, string[] Options, CancellationTokenSource Timeout);
 
     private readonly ConcurrentDictionary<Guid, PendingQuestion> _questions = new();
     private readonly IDeviceToolBridge _bridge;
@@ -131,18 +134,18 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
             return false;
 
         await SendStatusAsync(taskId, "Жду вашего ответа…");
-        var timeout = new CancellationTokenSource(QuestionTimeout);
-        if (!_questions.TryAdd(requestId, new PendingQuestion(userId, connectionId, taskId, timeout)))
-        {
-            timeout.Dispose();
-            return false;
-        }
-
+        var cleanQuestion = Limit(question, MaxQuestionChars);
         var cleanOptions = (options ?? Array.Empty<string>())
             .Where(o => !string.IsNullOrWhiteSpace(o))
             .Take(MaxOptions)
             .Select(o => Limit(o, MaxOptionChars))
             .ToArray();
+        var timeout = new CancellationTokenSource(QuestionTimeout);
+        if (!_questions.TryAdd(requestId, new PendingQuestion(userId, connectionId, taskId, cleanQuestion, cleanOptions, timeout)))
+        {
+            timeout.Dispose();
+            return false;
+        }
 
         timeout.Token.Register(() =>
         {
@@ -159,7 +162,7 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
             {
                 requestId,
                 taskId,
-                question = Limit(question, MaxQuestionChars),
+                question = cleanQuestion,
                 options = cleanOptions,
             }, CancellationToken.None);
         }
@@ -213,6 +216,12 @@ public sealed class DeviceRemoteInteractionService : IDeviceRemoteInteractionSer
             _logger.LogWarning(ex, "Could not deliver DeviceApprovalResult {RequestId}.", requestId);
         }
     }
+
+    public IReadOnlyList<PendingUserQuestion> PendingFor(Guid taskId) =>
+        _questions
+            .Where(pair => pair.Value.TaskId == taskId)
+            .Select(pair => new PendingUserQuestion(pair.Key, pair.Value.UserId, pair.Value.TaskId, pair.Value.Question, pair.Value.Options))
+            .ToList();
 
     public void DropConnection(string connectionId)
     {

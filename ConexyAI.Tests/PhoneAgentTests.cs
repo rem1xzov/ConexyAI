@@ -238,8 +238,10 @@ internal static class PhoneAgentTests
         var pending = new FakePending();
         var push = new FakePush();
         var bridge = NewBridge();
-        var service = new PhoneApprovalService(pending, bridge, push, new RecordingHubContext(),
-            NullLogger<PhoneApprovalService>.Instance, timeout);
+        var hub = new RecordingHubContext();
+        var service = new PhoneApprovalService(pending, bridge, push, hub,
+            NullLogger<PhoneApprovalService>.Instance,
+            new UserQuestionService(hub, NullLogger<UserQuestionService>.Instance), timeout);
         return (service, pending, push, bridge);
     }
 

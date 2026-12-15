@@ -47,4 +47,11 @@ public class DeepSeekOptions
 
     /// <summary>Model shared by ConexyV1-pro and the conexy-coder agent pipeline.</summary>
     public string ProAgentModel { get; set; } = "deepseek-v4-pro";
+
+    /// <summary>
+    /// Per-request output token cap of the cloud route. LENGTH_CONTINUE: обрыв по этому лимиту
+    /// (finish_reason=length) раннер дописывает продолжением, поэтому большие артефакты не режутся.
+    /// Поднимайте, если апстрим поддерживает больший вывод; 0 — значение по умолчанию (8192).
+    /// </summary>
+    public int MaxTokens { get; set; }
 }

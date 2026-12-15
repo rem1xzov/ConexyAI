@@ -1850,10 +1850,18 @@ export default function App() {
     onDeviceQuestion: (payload, scopeId) => {
       const ctx = resolveTurn(scopeId) ?? (payload.taskId ? registry.byTask(payload.taskId) : undefined);
       if (!ctx) return dropEvent(HubEvents.OnDeviceQuestion, scopeId);
-      patchTurn(ctx, (m) =>
-        (m.deviceQuestions ?? []).some((q) => q.requestId === payload.requestId)
-          ? m
-          : { ...m, deviceQuestions: [...(m.deviceQuestions ?? []), { ...payload, options: payload.options ?? [] }] },
+      // USER_QUESTIONS: вопрос переживает перезагрузку/reconnect — хаб переотправляет неотвеченные
+      // вопросы при JoinTask. Пузырь восстановленной истории уже не «streaming», но задача жива и
+      // ждёт ответа: возвращаем его в стрим, иначе карточка терялась бы навсегда.
+      setSessions((prev) =>
+        updateMessage(prev, ctx.sessionId, ctx.messageId, (m) => {
+          if ((m.deviceQuestions ?? []).some((q) => q.requestId === payload.requestId)) return m;
+          return {
+            ...m,
+            status: m.status === 'streaming' || m.status === 'complete' ? 'streaming' : m.status,
+            deviceQuestions: [...(m.deviceQuestions ?? []), { ...payload, options: payload.options ?? [] }],
+          };
+        }),
       );
       // QUESTION_DOCK: скролл к карточке больше не нужен — живой вопрос стоит в доке над
       // композером и всегда в поле зрения, где бы лента ни была прокручена.

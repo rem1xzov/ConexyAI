@@ -581,7 +581,10 @@ public static class AgentToolCatalog
             "heading above it, with a styled header, filters, fitted columns and typed cells " +
             "(numbers, dates, booleans, real formulas such as =SUM(B2:B5)). .pptx: a leading '#' is " +
             "the title slide, every '#'/'##' heading starts a slide, the lines under it become " +
-            "bullets and tables become native tables. Use it when the user asks for a document or " +
+            "bullets and tables become native tables. Images: `![alt](path-or-https-url)` embeds the " +
+            "picture into .pptx (own slide) and .docx (inline); download internet pictures with " +
+            "download_file first or pass an https URL directly — never script downloads yourself. " +
+            "Use it when the user asks for a document or " +
             "the result is long; the chat itself gets a short summary.",
             Object(new()
             {
@@ -786,6 +789,20 @@ public static class AgentToolCatalog
     }
 
     private static readonly Regex NamePattern = new("^[a-z][a-z0-9_]*$", RegexOptions.Compiled);
+
+    // USER_QUESTIONS: добавлено 2026-12-15 — схема ask_user живет здесь, а не в раннере: её предлагают
+    // и агентские режимы, и чат flash/pro (вопрос с вариантами ответа — одна карточка на всех клиентов).
+    /// <summary>Вопрос человеку посреди работы: агент ждёт ответ и продолжает тот же ход.</summary>
+    public static readonly object AskUserSchema = Tool("ask_user",
+        "Задаёт вопрос пользователю и ЖДЁТ ответа, не завершая работу. Используй, когда без решения человека нельзя двигаться дальше " +
+        "(выбор технологии, неоднозначное требование, секрет, который знает только он). Дай 2–5 вариантов — пользователь выберет " +
+        "стрелками или напишет свой. Не спрашивай то, что можно выяснить самому из проекта, и не спрашивай разрешения на команды — " +
+        "для этого есть окно подтверждения.",
+        Object(new()
+        {
+            ["question"] = Str("Вопрос коротко и по делу"),
+            ["options"] = Array("Варианты ответа (необязательно, до 6)", Str("Вариант ответа")),
+        }, "question"));
 
     // ---------------------------------------------------------------- schema DSL
 

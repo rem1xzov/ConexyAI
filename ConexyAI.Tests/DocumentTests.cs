@@ -52,6 +52,43 @@ internal static class DocumentTests
         TestRegistry.Add("docs: DELETE /api/documents/{id} removes chunks, row and file, owner only (M9)", DeleteDocumentAsync);
         TestRegistry.Add("docs: a failed or rejected upload leaves no file on disk (M6)", UploadFailureLeavesNoFileAsync);
         TestRegistry.Add("docs: pathological Markdown is rendered in linear time", PathologicalMarkdownAsync);
+        TestRegistry.Add("docs: pptx and docx embed markdown images when bytes resolve", OfficeImagesAsync);
+    }
+
+    // OFFICE_IMAGES: презентация с картинками из интернета — штатный путь create_document, а не python-цикл.
+    private static async Task OfficeImagesAsync()
+    {
+        var png = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+        const string markdown = "# Deck\n\n## Slide one\n\n- point\n\n![picture](pic.png)\n";
+
+        var pptx = await OfficeDocumentWriter.CreateAsync(OfficeFormat.Pptx, markdown, "Deck",
+            (target, _) => Task.FromResult<byte[]?>(target == "pic.png" ? png : null));
+        using (var deck = PresentationDocument.Open(new MemoryStream(pptx), false))
+        {
+            Assert(deck.PresentationPart!.SlideParts.Any(s => s.ImageParts.Any()), "pptx must carry an image part");
+            Assert(!new OpenXmlValidator().Validate(deck).Any(), "pptx with an embedded image stays valid");
+        }
+
+        var docx = await OfficeDocumentWriter.CreateAsync(OfficeFormat.Docx, markdown, "Doc",
+            (_, _) => Task.FromResult<byte[]?>(png));
+        using (var word = WordprocessingDocument.Open(new MemoryStream(docx), false))
+        {
+            Assert(word.MainDocumentPart!.ImageParts.Any(), "docx must carry an image part");
+            Assert(word.MainDocumentPart.Document.Body!.Descendants<W.Drawing>().Any(), "docx embeds an inline drawing");
+            Assert(!new OpenXmlValidator().Validate(word).Any(), "docx with an embedded image stays valid");
+        }
+
+        // Недоступная цель: alt-текст вместо картинки, файл цел и валиден.
+        var fallback = await OfficeDocumentWriter.CreateAsync(OfficeFormat.Pptx, markdown, "Deck",
+            (_, _) => Task.FromResult<byte[]?>(null));
+        using (var deck = PresentationDocument.Open(new MemoryStream(fallback), false))
+        {
+            Assert(!deck.PresentationPart!.SlideParts.Any(s => s.ImageParts.Any()), "no bytes — no image part");
+            Assert(deck.PresentationPart.SlideParts.Any(s => s.Slide!.Descendants<A.Text>().Any(t => t.Text.Contains("picture"))),
+                "alt text survives an unresolved image");
+            Assert(!new OpenXmlValidator().Validate(deck).Any(), "fallback deck stays valid");
+        }
     }
 
     private static Task PathologicalMarkdownAsync()

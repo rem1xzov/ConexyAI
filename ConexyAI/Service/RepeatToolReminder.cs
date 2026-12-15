@@ -111,8 +111,28 @@ public sealed class RepeatToolReminder
         _lastFired.Clear();
     }
 
-    private static string Key(string tool, string? argumentsJson) =>
-        tool + "\u0000" + Canonicalize(argumentsJson);
+    private static string Key(string tool, string? argumentsJson)
+    {
+        // SHELL_REPEAT: для оболочки ключ — смысл команды, а не точный текст: тот же скрипт с другим URL
+        // или счётчиком внутри — то же действие, иначе подсказка не срабатывает на реальном зацикливании.
+        if (tool is "bash" or "terminal_exec" or "cmd_exec")
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(argumentsJson ?? "{}");
+                if (document.RootElement.TryGetProperty("command", out var command)
+                    && command.ValueKind == JsonValueKind.String
+                    && command.GetString() is { Length: > 0 } text)
+                    return tool + "\u0000" + AgentLoopGuard.ShellIntentKey(text);
+            }
+            catch (JsonException)
+            {
+                // Невалидный JSON — каноничный вид ниже.
+            }
+        }
+
+        return tool + "\u0000" + Canonicalize(argumentsJson);
+    }
 
     /// <summary>
     /// Каноничный вид аргументов: ключи объектов отсортированы, пробелы нормализованы. Один и тот же

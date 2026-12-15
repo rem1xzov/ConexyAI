@@ -299,6 +299,8 @@ builder.Services.AddSingleton<ConexyAI.Service.Push.IPushService>(sp =>
     }
     return ActivatorUtilities.CreateInstance<ConexyAI.Service.Push.NoopPushService>(sp);
 });
+// USER_QUESTIONS: добавлено 2026-12-15 — общий стор вопросов ask_user для чата, песочницы и телефона.
+builder.Services.AddSingleton<ConexyAI.Service.IUserQuestionService, ConexyAI.Service.UserQuestionService>();
 builder.Services.AddSingleton<ConexyAI.Service.Phone.IPhoneToolBridge, ConexyAI.Service.Phone.PhoneToolBridge>();
 builder.Services.AddSingleton<ConexyAI.Service.Phone.IPhoneApprovalService, ConexyAI.Service.Phone.PhoneApprovalService>();
 builder.Services.AddSingleton<ConexyAI.Service.Phone.IPhoneNotifier, ConexyAI.Service.Phone.PhoneNotifier>();

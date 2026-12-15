@@ -170,6 +170,8 @@ function ArtifactPanel() {
   const codeLanguage = CODE_LANGUAGE[artifact.type] ?? artifact.language;
   const saving = saveState?.key === activeKey && saveState.status === 'saving';
   const downloadFailed = saveState?.key === activeKey && saveState.status === 'failed';
+  // STREAM_ABORT: поток сообщения умер, а закрывающий тег не пришёл — это ошибка, не «создаю».
+  const interrupted = !artifact.complete && Boolean(current?.interrupted);
 
   async function download() {
     if (saving) return;
@@ -186,7 +188,11 @@ function ArtifactPanel() {
 
   let preview;
   if (!artifact.complete) {
-    preview = <div className="artifact-panel__placeholder">{t('render.previewPending')}</div>;
+    preview = interrupted ? (
+      <div className="artifact-panel__placeholder artifact-panel__placeholder--error">{t('render.artifactDraft')}</div>
+    ) : (
+      <div className="artifact-panel__placeholder">{t('render.previewPending')}</div>
+    );
   } else if (artifact.type === 'text/html' || artifact.type === 'image/svg+xml') {
     preview = <PreviewFrame type={artifact.type} content={artifact.content} title={t('render.previewFrameTitle', { title })} />;
   } else if (artifact.type === 'text/mermaid') {
@@ -216,8 +222,12 @@ function ArtifactPanel() {
             <h2 id="artifact-panel-title" className="artifact-panel__title" title={title}>
               {title}
             </h2>
-            <span className="artifact-panel__subtitle">
-              {artifact.complete ? artifactTypeLabel(t, artifact.type, artifact.language) : t('render.artifactCreating')}
+            <span className={`artifact-panel__subtitle ${interrupted ? 'artifact-panel__subtitle--error' : ''}`}>
+              {artifact.complete
+                ? artifactTypeLabel(t, artifact.type, artifact.language)
+                : interrupted
+                  ? t('render.artifactInterrupted')
+                  : t('render.artifactCreating')}
             </span>
           </div>
           <button
@@ -297,6 +307,13 @@ function ArtifactPanel() {
           </div>
         </div>
       </header>
+
+      {/* STREAM_ABORT: честная плашка вместо вечного «Создаю артефакт…»: генерация оборвана. */}
+      {interrupted && (
+        <div className="artifact-panel__error" role="alert">
+          {t('render.artifactInterruptedHint')}
+        </div>
+      )}
 
       <div
         id="artifact-panel-body"

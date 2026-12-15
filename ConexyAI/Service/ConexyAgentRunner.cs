@@ -98,6 +98,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
     // PHONE_AGENT: добавлено 2026-10-29 — инструменты phone_* выполняет приложение на телефоне пользователя.
     private readonly Phone.IPhoneToolBridge? _phoneBridge;
     private readonly Phone.IPhoneApprovalService? _phoneApprovals;
+    // USER_QUESTIONS: общий стор вопросов для прогонов без ПК (чат-агенты, песочница).
+    private readonly IUserQuestionService? _userQuestions;
     private readonly Phone.IPhoneNotifier? _phoneNotifier;
     // ORCHESTRA_STATE: реестр живых команд. В продукте — синглтон из DI, поэтому раннеры в дочерних
     // scope (помощники) видят ту же команду; в тестах — свежий реестр на тест (изоляция прогонов).
@@ -244,12 +246,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
     // DESKTOP_AGENT: вопрос человеку посреди задачи — агент ждёт ответ и продолжает тот же прогон.
     private const string AskUserTool = "ask_user";
 
-    private static readonly object AskUserSchema =
-        Function(AskUserTool, "Задаёт вопрос пользователю и ЖДЁТ ответа, не завершая работу. Используй, когда без решения человека нельзя двигаться дальше (выбор технологии, неоднозначное требование, секрет, который знает только он). Дай 2–5 вариантов — пользователь выберет стрелками или напишет свой. Не спрашивай то, что можно выяснить самому из проекта, и не спрашивай разрешения на команды — для этого есть окно подтверждения.",
-            new { type = "object", properties = new {
-                question = new { type = "string", description = "Вопрос коротко и по делу" },
-                options = new { type = "array", items = new { type = "string" }, description = "Варианты ответа (необязательно, до 6)" }
-            }, required = new[] { "question" } });
+    // USER_QUESTIONS: схема общая с чат-режимами — единственный источник в AgentToolCatalog.
+    private static readonly object AskUserSchema = AgentToolCatalog.AskUserSchema;
 
     // DESKTOP_AGENT: инструменты, которые есть ТОЛЬКО на десктопе (в каталоге/профиле сервера их нет).
     private static readonly HashSet<string> DesktopOnlyTools = new(StringComparer.Ordinal)
@@ -894,7 +892,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
     // LOOP_GUARD: плюс правило минимализма — оно же противодействует петлям, которые ловит страж цикла.
     private const string CoworkSystemPrompt =
         CoworkCharter + "\n\n" + PromptFragments.Artifacts + "\n\n" + PromptFragments.RichFormatting
-        + "\n\n" + PromptFragments.Minimalism;
+        + "\n\n" + PromptFragments.Minimalism + "\n\n" + PromptFragments.Presentations;
 
     // Strict engineering charter for the autonomous Pro agent.
     private const string WorkerCharter =
@@ -974,7 +972,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
     // LOOP_GUARD: плюс правило минимализма — оно же противодействует петлям, которые ловит страж цикла.
     private const string WorkerSystemPrompt =
         WorkerCharter + "\n\n" + PromptFragments.Artifacts + "\n\n" + PromptFragments.RichFormatting
-        + "\n\n" + PromptFragments.Minimalism;
+        + "\n\n" + PromptFragments.Minimalism + "\n\n" + PromptFragments.Presentations;
 
     private const string CriticSystemPrompt =
         "You are a ruthless tech lead and security auditor. Review the task and the workspace changes produced by another agent. " +
@@ -1311,6 +1309,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
     // (последняя упавшая команда, серия идентичных выводов). Первый возврат — исправить причину,
     // второй — сменить подход; дальше ход отпускается с честной машинной припиской.
     private const int MaxCompletionNudges = 2;
+
+    // LENGTH_CONTINUE: добавлено 2026-12-15 — ответ, оборванный лимитом вывода модели (finish_reason=length),
+    // дописывается продолжением, а не отдаётся пользователю обрывком (типичный случай — незакрытый
+    // <conexy_artifact>). Бюджет продолжений защищает от бесконечной догенерации, если модель всегда
+    // упирается в лимит. Per-request лимит вывода настраивается в AiUpstream:DeepSeek:MaxTokens.
+    private const int MaxLengthContinuations = Prompts.PromptFragments.MaxLengthContinuations;
+    private const string LengthContinuePrompt = Prompts.PromptFragments.LengthContinue;
+
     private static readonly string[] IncompleteWorkMarkers =
     {
         "не сделал", "не сделано", "не сделана", "не сделаны",
@@ -1572,10 +1578,13 @@ public class ConexyAgentRunner : IConexyAgentRunner
         IGoalService? goals = null,
         // ORCHESTRA_STATE: реестр команд необязателен, чтобы тесты, собирающие раннер вручную,
         // компилировались без изменений; в этом случае у раннера свой реестр (изоляция от процесса).
-        ITeamExecutionRegistry? teamRegistry = null)
+        ITeamExecutionRegistry? teamRegistry = null,
+        // USER_QUESTIONS: добавлено 2026-12-15 — стор вопросов ask_user для прогонов без ПК.
+        IUserQuestionService? userQuestions = null)
     {
         _phoneBridge = phoneBridge;
         _phoneApprovals = phoneApprovals;
+        _userQuestions = userQuestions;
         _phoneNotifier = phoneNotifier;
         _previewService = previewService;
         _workspaceService = workspaceService;
@@ -1927,6 +1936,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
         var lastTextSignature = string.Empty;
         var textRepeats = 0;
         var markupNudges = 0;
+        // LENGTH_CONTINUE: сколько раз дописывали ответ, оборванный лимитом вывода модели.
+        var lengthContinuations = 0;
 
         // Инструменты этого прогона: по профилю режима; take_screenshot убирается, если Chromium нет.
         // MCP: реестр на прогон — операторские серверы + личные серверы пользователя из запроса.
@@ -2214,7 +2225,9 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
             messages.Add(responseMessage with
             {
-                Content = noToolCalls && answerText.Length > 16_000
+                // LENGTH_CONTINUE: оборванный по лимиту ход кладём в историю ЦЕЛИКОМ — продолжение
+                // должно видеть точное место обрыва, иначе модель начнёт повторять уже написанное.
+                Content = noToolCalls && answerText.Length > 16_000 && llmTurn.FinishReason != "length"
                     ? answerText[..16_000] + "\n…[ответ обрезан для истории]"
                     : responseMessage.Content
             });
@@ -2261,6 +2274,20 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 var finalText = strippedTurnText;
                 if (!string.IsNullOrWhiteSpace(finalText))
                     turnAnswer = finalText;
+
+                // LENGTH_CONTINUE: обрыв по лимиту вывода — не финал. Догенерируем продолжение тем же
+                // прогоном (ход уже в истории целиком), пока не исчерпан бюджет продолжений.
+                if (llmTurn.FinishReason == "length" && lengthContinuations < MaxLengthContinuations)
+                {
+                    lengthContinuations++;
+                    _logger.LogWarning(
+                        "Agent turn truncated by output limit; continuing generation {Attempt}/{Max}. task={TaskId} step={Step}",
+                        lengthContinuations, MaxLengthContinuations, taskId, step);
+                    await group.SendAsync(HubEvents.OnLog,
+                        $"[Length] Ответ оборван лимитом вывода — дописываю продолжение ({lengthContinuations}/{MaxLengthContinuations}).", ct);
+                    messages.Add(new ChatMessage("system", LengthContinuePrompt));
+                    continue;
+                }
 
                 // COMPLETION_GUARD: не выпускаем ход, пока система видит неразрешённые улики. Это
                 // единственный гейт завершения, который работает и после принудительного итога: там
@@ -3454,8 +3481,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
         Phone.PhoneToolCatalog.IsPhoneTool(tool)
             ? _job.UsePhone && _phoneBridge is not null && _profile.Mode is "coder" or "cowork" or "worker" or "phone"
             :
+        // USER_QUESTIONS: вопрос доступен во всех агентских режимах, а не только с ПК/телефоном:
+        // без устройства его обслуживает серверный стор (карточка в вебе/приложении).
         tool == AskUserTool
-            ? (_job.UseDevice || _job.UsePhone && _phoneApprovals is not null) && _profile.Mode is "coder" or "cowork" or "worker" or "phone"
+            ? _profile.Mode is "coder" or "cowork" or "worker" or "phone"
             :
         tool == ReadSkillTool
             ? _skillSummaries.Count > 0 && _profile.Mode is "coder" or "cowork" or "worker"
@@ -3565,7 +3594,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
                          && _profile.Mode is "coder" or "cowork" or "worker" or "phone";
         if (phoneTools)
             tools.AddRange(Phone.PhoneToolCatalog.Schemas());
-        if (_job.UseDevice && _profile.Mode is "coder" or "cowork" or "worker" || phoneTools && IsToolAllowed(AskUserTool))
+        // USER_QUESTIONS: вопрос предлагается всегда, где он разрешён профилем, а не только с ПК/телефоном.
+        if (IsToolAllowed(AskUserTool))
             tools.Add(AskUserSchema);
         if (_skillSummaries.Count > 0 && _profile.Mode is "coder" or "cowork" or "worker")
             tools.Add(ReadSkillSchema);
@@ -4889,7 +4919,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
             TouchWorker(taskId, identity.Id, "думает…");
             // LOCAL_WORKER: локальная модель обычно одна на машину — её ходы идут по очереди,
             // облачные помощники при этом работают параллельно.
-            (ChatMessage Message, int TotalTokens, LlmTokenUsage Usage) rawTurn;
+            (ChatMessage Message, int TotalTokens, LlmTokenUsage Usage, string? FinishReason) rawTurn;
             if (workerRoute is { Local: true })
             {
                 await LocalModelGate.WaitAsync(ct);
@@ -5175,9 +5205,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 return new ConexyToolResult(toolCall.Id, scopeError, true);
             }
 
-            // PHONE_AGENT: ask_user без подключённого ПК обслуживает сервер (с ПК — клиент на ПК, как раньше).
-            if (toolCall.Function.Name == AskUserTool && !_job.UseDevice && _job.UsePhone)
-                return await AskPhoneUserAsync(taskId, toolCall, root, ct);
+            // USER_QUESTIONS: ask_user без подключённого ПК обслуживает сервер: телефон — своим сервисом,
+            // чат/песочница — общим стором вопросов (та же карточка в вебе). С ПК — клиент на ПК, как раньше.
+            if (toolCall.Function.Name == AskUserTool && !_job.UseDevice)
+            {
+                return _job.UsePhone
+                    ? await AskPhoneUserAsync(taskId, toolCall, root, ct)
+                    : await AskServerUserAsync(taskId, toolCall, root, ct);
+            }
 
             // DESKTOP_AGENT: в режиме десктопа файлы и команды выполняются на ПК пользователя. Владелец
             // берётся из задачи (не из аргументов модели), поэтому чужое устройство адресовать нельзя.
@@ -5572,7 +5607,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
                         return new ConexyToolResult(toolCall.Id, "create_document requires non-empty 'content' (Markdown).", true);
 
                     await SendAgentStatusAsync(taskId, "writing", $"Создаю документ {Path.GetFileName(path)}...", file: path, ct: ct);
-                    var bytes = OfficeDocumentWriter.Create(format, content, Optional(root, "title") ?? Path.GetFileNameWithoutExtension(path));
+                    var bytes = await OfficeDocumentWriter.CreateAsync(format, content, Optional(root, "title") ?? Path.GetFileNameWithoutExtension(path),
+                (target, token) => ResolveDocumentImageAsync(taskId, target, token), ct);
                     var res = await _workspaceService.WriteBytesAsync(chatId, path, bytes, ct);
                     if (res.Success)
                     {
@@ -6260,6 +6296,56 @@ public class ConexyAgentRunner : IConexyAgentRunner
     // MCP: добавлено 2026-10-04 — вызов инструмента удалённого MCP-сервера.
     // LOCAL_MCP: добавлено 2026-10-17 — документы Office в десктопном режиме. Формат собирает/разбирает сервер
     // (там библиотеки), а байты едут на ПК и обратно служебными инструментами file_write_bytes/file_read_bytes.
+    // OFFICE_IMAGES: добавлено 2026-12-15 — байты картинок для create_document: https скачивает сервер,
+    // локальный путь читается из рабочей папки чата, а в device-режиме — с ПК пользователя. Недоступная
+    // цель не роняет документ: в Markdown остаётся alt-текст.
+    private async Task<byte[]?> ResolveDocumentImageAsync(Guid taskId, string target, CancellationToken ct)
+    {
+        if (OfficeDocumentWriter.LinkUri(target) is { Scheme: "http" or "https" } uri)
+            return await DownloadDocumentImageAsync(uri, ct);
+
+        if (_job.UseDevice && _deviceBridge is not null)
+        {
+            var read = await _deviceBridge.ExecuteAsync(
+                _job.UserId, taskId, "file_read_bytes", JsonSerializer.Serialize(new { path = target }), ct, _job.DeviceProjectId, _job.RemoteApprovals);
+            if (read.IsError || !read.Output.StartsWith(DeviceToolBridge.FilePrefix, StringComparison.Ordinal))
+                return null;
+            try
+            {
+                return Convert.FromBase64String(read.Output[DeviceToolBridge.FilePrefix.Length..]);
+            }
+            catch (FormatException)
+            {
+                return null;
+            }
+        }
+
+        var res = await _workspaceService.ReadBytesAsync(_job.ChatId, target, ct);
+        return res.Success ? res.Content : null;
+    }
+
+    private static readonly HttpClient DocumentImageHttp = new() { Timeout = TimeSpan.FromSeconds(30) };
+
+    private static async Task<byte[]?> DownloadDocumentImageAsync(Uri uri, CancellationToken ct)
+    {
+        using var response = await DocumentImageHttp.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+            return null;
+        if (response.Content.Headers.ContentLength > OfficeImages.MaxImageBytes)
+            return null;
+        using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var buffer = new MemoryStream();
+        var chunk = new byte[81_920];
+        int read;
+        while ((read = await stream.ReadAsync(chunk, ct)) > 0)
+        {
+            if (buffer.Length + read > OfficeImages.MaxImageBytes)
+                return null;
+            buffer.Write(chunk, 0, read);
+        }
+        return buffer.ToArray();
+    }
+
     private async Task<ConexyToolResult> DeviceDocumentAsync(Guid taskId, LlmToolCall toolCall, JsonElement root, CancellationToken ct)
     {
         if (_deviceBridge is null)
@@ -6281,7 +6367,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
             // показываем путь и короткий итог, содержимое/байты в событие не попадают.
             await SendToolActionAsync(taskId, "create_document", string.Empty, "started",
                 $"Создаю документ {Path.GetFileName(path)}…", null, ct, path);
-            var bytes = OfficeDocumentWriter.Create(format, content, Optional(root, "title") ?? Path.GetFileNameWithoutExtension(path));
+            var bytes = await OfficeDocumentWriter.CreateAsync(format, content, Optional(root, "title") ?? Path.GetFileNameWithoutExtension(path),
+                (target, token) => ResolveDocumentImageAsync(taskId, target, token), ct);
             var args = JsonSerializer.Serialize(new { path, content_base64 = Convert.ToBase64String(bytes) });
             var written = await _deviceBridge.ExecuteAsync(_job.UserId, taskId, "file_write_bytes", args, ct, _job.DeviceProjectId, _job.RemoteApprovals);
             await SendToolActionAsync(taskId, "create_document", string.Empty,
@@ -6628,7 +6715,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
     // внятная: «модель не ответила за 150 с, сделанное сохранено».
     private static readonly TimeSpan ModelTurnDeadline = TimeSpan.FromSeconds(150);
 
-    private async Task<(ChatMessage Message, int TotalTokens, LlmTokenUsage Usage)> RunModelTurnAsync(
+    private async Task<(ChatMessage Message, int TotalTokens, LlmTokenUsage Usage, string? FinishReason)> RunModelTurnAsync(
         Guid taskId,
         List<ChatMessage> messages,
         CancellationToken ct,
@@ -6697,7 +6784,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         }
     }
 
-    private async Task<(ChatMessage Message, int TotalTokens, LlmTokenUsage Usage)> StreamAgentTurnAsync(
+    private async Task<(ChatMessage Message, int TotalTokens, LlmTokenUsage Usage, string? FinishReason)> StreamAgentTurnAsync(
         Guid taskId,
         List<ChatMessage> messages,
         CancellationToken ct,
@@ -6716,6 +6803,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
         var totalTokens = 0;
         // PRICED_BILLING: разбивка токенов последнего usage-чанка (для взвешенного начисления).
         LlmTokenUsage? usage = null;
+        // LENGTH_CONTINUE: причина остановки модели — по ней видно обрыв по лимиту вывода.
+        string? finishReason = null;
         var yieldedAnyDelta = false;
 
         var turnTools = disableTools ? new List<object>() : _tools;
@@ -6743,7 +6832,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     var fallback = await _llmClient.SendChatAsync(
                         _job.ModelType, messages, _tools, _job.ReasoningEffort, _job.TaskId, ct);
                     return (fallback.Message, fallback.TotalTokens,
-                        fallback.Usage ?? new LlmTokenUsage(UncachedInput: fallback.TotalTokens));
+                        fallback.Usage ?? new LlmTokenUsage(UncachedInput: fallback.TotalTokens),
+                        fallback.FinishReason);
                 }
 
                 yieldedAnyDelta = true;
@@ -6786,6 +6876,12 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 {
                     usage = delta.Usage;
                 }
+
+                // LENGTH_CONTINUE: последний чанк несёт finish_reason; "length" — обрыв по лимиту вывода.
+                if (!string.IsNullOrEmpty(delta.FinishReason))
+                {
+                    finishReason = delta.FinishReason;
+                }
             }
         }
 
@@ -6810,7 +6906,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
             null,
             reasoning.Length > 0 ? reasoning.ToString() : null);
 
-        return (message, totalTokens, usage);
+        return (message, totalTokens, usage, finishReason);
     }
 
     /// <summary>
@@ -7288,7 +7384,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 "local",
                 Local: true,
                 SupportsToolCalls: true,
-                MaxTokens: 4096,
+                // LENGTH_CONTINUE: лимит вывода локальной модели берётся из настроек, а не зашит.
+                MaxTokens: _routes?.Local?.MaxTokens ?? 4096,
                 RawTransport: (body, ct) => ExecuteLocalChatOnDeviceAsync(taskId, body, ct))
             : null;
 
@@ -7457,6 +7554,25 @@ public class ConexyAgentRunner : IConexyAgentRunner
             ? o.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).Take(6).ToArray()
             : Array.Empty<string>();
         var answer = await _phoneApprovals.AskQuestionAsync(_job.UserId, taskId, question, options, ct);
+        return answer is null
+            ? new ConexyToolResult(toolCall.Id, "Пользователь не ответил. Заверши ход, описав, что нужно уточнить.", false)
+            : new ConexyToolResult(toolCall.Id, $"Ответ пользователя: {answer}", false);
+    }
+
+    // USER_QUESTIONS: ask_user серверного прогона без ПК и телефона (чат-агенты, песочница): вопрос
+    // показывается в вебе/приложении той же карточкой OnDeviceQuestion, ответ — AnswerDeviceQuestion.
+    private async Task<ConexyToolResult> AskServerUserAsync(Guid taskId, LlmToolCall toolCall, JsonElement root, CancellationToken ct)
+    {
+        if (!IsToolAllowed(AskUserTool) || _userQuestions is null)
+            return new ConexyToolResult(toolCall.Id, "ask_user сейчас недоступен.", true);
+        var question = GetString(root, "question");
+        if (string.IsNullOrWhiteSpace(question))
+            return new ConexyToolResult(toolCall.Id, "ask_user requires 'question'.", true);
+
+        var options = root.TryGetProperty("options", out var o) && o.ValueKind == JsonValueKind.Array
+            ? o.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!).Take(6).ToArray()
+            : Array.Empty<string>();
+        var answer = await _userQuestions.AskAsync(_job.UserId, taskId, question, options, ct);
         return answer is null
             ? new ConexyToolResult(toolCall.Id, "Пользователь не ответил. Заверши ход, описав, что нужно уточнить.", false)
             : new ConexyToolResult(toolCall.Id, $"Ответ пользователя: {answer}", false);

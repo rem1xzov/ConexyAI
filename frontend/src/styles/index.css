@@ -3827,6 +3827,9 @@ body {
   color: var(--muted);
 }
 
+/* STREAM_ABORT: ответ оборван без явной остановки (незакрытый артефакт) — маркер ошибки. */
+.msg-stopped--error { color: var(--danger); }
+
 /* ---------- Per-message action row (copy / like / dislike / regenerate) ---------- */
 .message-actions {
   display: flex;
@@ -10286,6 +10289,26 @@ html[data-theme="light"]:not([data-incognito="true"]) .hl .tok-deleted { color: 
 
 .artifact-card--pending .artifact-card__meta { color: var(--accent); }
 
+/* STREAM_ABORT: поток умер без закрывающего тега — карточка показывает ошибку, а не вечное «создаю». */
+.artifact-card--error .artifact-card__main { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
+.artifact-card--error .artifact-card__meta { color: var(--danger); }
+.artifact-card--error .artifact-card__icon {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+
+.artifact-card__error-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid currentColor;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}
+
 .artifact-card__open {
   flex: 0 0 auto;
   padding: 4px 10px;
@@ -10547,6 +10570,22 @@ html[data-theme="light"]:not([data-incognito="true"]) .artifact-panel {
   color: var(--muted);
   font-size: 13px;
   text-align: center;
+}
+
+/* STREAM_ABORT: черновик оборванного артефакта и плашка ошибки над телом панели. */
+.artifact-panel__placeholder--error { color: var(--danger); }
+
+.artifact-panel__subtitle--error { color: var(--danger); }
+
+.artifact-panel__error {
+  margin: 0 16px 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 /* ---------- FILE_CARDS: files produced in a turn ---------- */

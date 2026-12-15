@@ -51,6 +51,9 @@ internal static class AgentCapabilityTests
         TestRegistry.Add("agent self-correction: build/test commands are recognised, masked exit codes are read from the output", VerificationCommandsAsync);
         TestRegistry.Add("agent self-correction: a red build is sent back, then the run ends honestly", SelfCorrectionBudgetAsync);
         TestRegistry.Add("agent self-correction: a later green build clears the gate", SelfCorrectionClearsWhenGreenAsync);
+        // LENGTH_CONTINUE / USER_QUESTIONS: добавлено 2026-12-15.
+        TestRegistry.Add("agent length: a turn cut by the output limit is continued, the artifact closes", LengthContinuationAsync);
+        TestRegistry.Add("agent questions: ask_user works without a device and the answer reaches the model", SandboxAskUserAsync);
         // P2_DEFINITION_OF_DONE / P2_PLAN_FIRST: добавлено 2026-10-10.
         TestRegistry.Add("agent definition-of-done: changes without a verification are sent back then noted", DefinitionOfDoneAsync);
         TestRegistry.Add("agent plan: a multi-file batch without a plan is refused until todo_write", PlanFirstAsync);
@@ -1481,6 +1484,78 @@ internal static class AgentCapabilityTests
 
     // ---------------------------------------------------------------- helpers
 
+    // LENGTH_CONTINUE: обрыв по лимиту вывода (finish_reason=length) дописывается продолжением,
+    // а не отдаётся пользователю незакрытым артефактом.
+    private static async Task LengthContinuationAsync()
+    {
+        var root = CreateTempRoot();
+        try
+        {
+            var llm = new ScriptLlm(
+                Text("<conexy_artifact identifier=\"demo\" type=\"text/html\" title=\"Demo\"><html>"),
+                Text("<body>ok</body></html></conexy_artifact> Превью целиком."));
+            llm.FinishReasons.Add("length");
+            llm.FinishReasons.Add("stop");
+            var hub = new RecordingHubContext();
+            var (runner, job, context) = CreateRunner(root, llm, hub, prompt: "покажи превью");
+
+            var result = await runner.RunLoopAsync(job, context, Guard());
+
+            Assert(llm.Requests.Count == 2, $"truncated turn + continuation, was {llm.Requests.Count}");
+            Assert(llm.Requests[1].Any(m => m.Role == "system" && (m.Text ?? "").Contains("Продолжи РОВНО с места обрыва")),
+                "the continuation nudge asks to resume exactly at the cut");
+            Assert(result.Contains("</conexy_artifact>"), $"the artifact is closed by the continuation, got '{result}'");
+            Assert(hub.Sent.Any(m => m.Method == HubEvents.OnLog && (m.Args[0] as string ?? "").Contains("[Length]")),
+                "the continuation is visible in the feed");
+        }
+        finally
+        {
+            DeleteDir(root);
+        }
+    }
+
+    // USER_QUESTIONS: в песочнице без ПК ask_user предлагается и обслуживается сервером: карточка
+    // уходит в группу задачи, ответ человека возвращается модели tool-результатом.
+    private static async Task SandboxAskUserAsync()
+    {
+        var root = CreateTempRoot();
+        try
+        {
+            var llm = new ScriptLlm(
+                Turn(Call("call_q", "ask_user", "{\"question\":\"Какой стек?\",\"options\":[\"React\",\"Vue\"]}")),
+                Text("Ответ учтён, продолжаю."));
+            var hub = new RecordingHubContext();
+            var user = Guid.NewGuid();
+            var questions = new UserQuestionService(hub, NullLogger<UserQuestionService>.Instance);
+            var (runner, job, context) = CreateRunner(root, llm, hub, userId: user, prompt: "покажи превью", userQuestions: questions);
+
+            var run = runner.RunLoopAsync(job, context, Guard());
+            // Человек отвечает, как только карточка появилась в группе задачи.
+            var requestId = Guid.Empty;
+            for (var i = 0; i < 300 && requestId == Guid.Empty; i++)
+            {
+                await Task.Delay(10);
+                var sent = hub.Sent.FirstOrDefault(m => m.Method == HubEvents.OnDeviceQuestion);
+                if (sent.Method is null) continue;
+                using var payload = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(sent.Args[0]));
+                requestId = payload.RootElement.GetProperty("requestId").GetGuid();
+            }
+            Assert(requestId != Guid.Empty, "the question card must reach the web group");
+            Assert(questions.Answer(user, requestId, "React"), "the owner answers from the web");
+            var result = await run;
+
+            Assert(llm.AdvertisedTools.Contains("ask_user"), "ask_user is offered without a device");
+            Assert(llm.Requests.Count == 2, $"question turn + final, was {llm.Requests.Count}");
+            Assert(llm.Requests[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("Ответ пользователя: React")),
+                "the human answer reaches the model as a tool result");
+            Assert(result.Contains("Ответ учтён"), $"the run finishes with the post-answer text, got '{result}'");
+        }
+        finally
+        {
+            DeleteDir(root);
+        }
+    }
+
     internal static (ConexyAgentRunner Runner, ConexyJob Job, ConversationContext Context) CreateRunner(
         string workspaceRoot,
         IConexyLlmClient llm,
@@ -1508,7 +1583,9 @@ internal static class AgentCapabilityTests
         // ORCHESTRA_STATE: изоляция состояния команды между тестами (свежий реестр по умолчанию).
         ITeamExecutionRegistry? teamRegistry = null,
         // TURN_ANSWER: короткий предел шагов для тестов, где важен именно финальный ход, а не путь до него.
-        int maxIterations = 12)
+        int maxIterations = 12,
+        // USER_QUESTIONS: стор вопросов для прогонов без ПК.
+        IUserQuestionService? userQuestions = null)
     {
         var workspace = new ConexyWorkspaceService(
             Options.Create(new WorkspaceOptions { RootPath = workspaceRoot }),
@@ -1540,7 +1617,8 @@ internal static class AgentCapabilityTests
             phoneBridge: phoneBridge,
             phoneApprovals: phoneApprovals,
             phoneNotifier: phoneNotifier,
-            teamRegistry: teamRegistry ?? new TeamExecutionRegistry());
+            teamRegistry: teamRegistry ?? new TeamExecutionRegistry(),
+            userQuestions: userQuestions);
 
         var job = new ConexyJob(Guid.NewGuid(), chatId ?? Guid.NewGuid(), userId ?? Guid.NewGuid(), mode, prompt, Incognito: incognito, UsePhone: usePhone);
         var context = new ConversationContext(job.TaskId, job.ChatId, job.UserId, runner.GetSystemPrompt(mode), job.Prompt, Incognito: incognito);
@@ -1833,6 +1911,9 @@ internal static class AgentCapabilityTests
 
         public List<string> AdvertisedTools { get; } = new();
 
+        // LENGTH_CONTINUE: finish_reason по номеру хода (null/отсутствие — обычный стоп).
+        public List<string?> FinishReasons { get; } = new();
+
         public Task<LlmChatResult> SendChatAsync(
             ConexyModelType modelType,
             List<ChatMessage> messages,
@@ -1865,10 +1946,11 @@ internal static class AgentCapabilityTests
             }
 
             var turn = _turns[Math.Min(Requests.Count - 1, _turns.Count - 1)];
+            var finish = Requests.Count - 1 < FinishReasons.Count ? FinishReasons[Requests.Count - 1] : null;
             if (turn.Calls is not null)
-                yield return new StreamDelta(ToolCalls: turn.Calls);
+                yield return new StreamDelta(ToolCalls: turn.Calls, FinishReason: finish);
             else
-                yield return new StreamDelta(Content: turn.Text);
+                yield return new StreamDelta(Content: turn.Text, FinishReason: finish);
         }
     }
 

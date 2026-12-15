@@ -1310,6 +1310,8 @@
     "mermaidError": "Could not draw the diagram:",
     "artifactCreating": "Creating artifact…",
     "artifactDraft": "draft",
+    "artifactInterrupted": "Not created: generation cut off",
+    "artifactInterruptedHint": "Generation was cut off mid-sentence — the artifact is incomplete. The draft is available in the “Code” tab; press “Continue” under the answer to finish it.",
     "artifactUntitled": "Untitled artifact",
     "artifactVersion": "version {{n}}",
     "versions": "Versions",

@@ -91,7 +91,8 @@ internal static class PhoneAgentLoopTests
             await runner.RunLoopAsync(job, context, AgentCapabilityTests.Guard());
 
             Assert(PhoneToolsIn(llm).Length == 0, "no phone_* schema without UsePhone");
-            Assert(!llm.AdvertisedTools.Contains("ask_user"), "no phone ask_user without UsePhone");
+            // USER_QUESTIONS: ask_user больше не привязан к телефону/ПК — вопрос обслуживает сервер.
+            Assert(llm.AdvertisedTools.Contains("ask_user"), "ask_user is offered without UsePhone (server-side question)");
             foreach (var tool in PhoneToolCatalog.All.Select(t => t.Name))
                 Assert(!runner.IsToolAllowed(tool), $"{tool} is refused without UsePhone");
             Assert(bridge.Executed.Count == 0 && approvals.Requests.Count == 0, "a hallucinated phone call reaches neither the phone nor the approvals");
@@ -116,7 +117,8 @@ internal static class PhoneAgentLoopTests
             await runner.RunLoopAsync(job, context, AgentCapabilityTests.Guard());
 
             Assert(PhoneToolsIn(llm).Length == 0, "no phone_* schemas while the phone is not connected");
-            Assert(!llm.AdvertisedTools.Contains("ask_user"), "no ask_user while the phone is not connected");
+            // USER_QUESTIONS: офлайн-телефон не отменяет вопрос человеку — карточка уходит в веб.
+            Assert(llm.AdvertisedTools.Contains("ask_user"), "ask_user is offered while the phone is offline");
         }
         finally
         {

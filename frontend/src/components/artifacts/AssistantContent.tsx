@@ -59,8 +59,9 @@ export const AssistantContent = memo(function AssistantContent({
   );
 
   useEffect(() => {
-    registerMessageArtifacts(messageId, createdAt, artifacts);
-  }, [messageId, createdAt, artifacts]);
+    // STREAM_ABORT: передаём факт стрима, чтобы стор и панель отличали «создаю» от «оборвано».
+    registerMessageArtifacts(messageId, createdAt, artifacts, streaming);
+  }, [messageId, createdAt, artifacts, streaming]);
 
   useEffect(() => () => unregisterMessage(messageId), [messageId]);
 

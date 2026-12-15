@@ -48,6 +48,9 @@ internal static partial class PptxWriter
 
     private sealed record TableItem(MdTable Table) : SlideItem;
 
+    // OFFICE_IMAGES: картинка занимает отдельный слайд (как таблица): заголовок и изображение по центру.
+    private sealed record ImageItem(string Target, string Alt) : SlideItem;
+
     private sealed record Section(string Title, List<SlideItem> Items);
 
     private abstract record SlideSpec(string Title);
@@ -58,9 +61,15 @@ internal static partial class PptxWriter
 
     private sealed record TableSlide(string Title, MdTable Table, IReadOnlyList<int> Rows) : SlideSpec(Title);
 
-    public static byte[] Write(IReadOnlyList<MdBlock> blocks, string fallbackTitle)
+    private sealed record ImageSlide(string Title, string Target, string Alt) : SlideSpec(Title);
+
+    public static byte[] Write(
+        IReadOnlyList<MdBlock> blocks,
+        string fallbackTitle,
+        IReadOnlyDictionary<string, OfficeImage>? images = null)
     {
-        var slides = Plan(blocks, fallbackTitle);
+        var pictures = images ?? new Dictionary<string, OfficeImage>();
+        var slides = Plan(blocks, fallbackTitle, pictures);
 
         using var stream = new MemoryStream();
         using (var package = PresentationDocument.Create(stream, PresentationDocumentType.Presentation))
@@ -101,6 +110,10 @@ internal static partial class PptxWriter
                     case ContentSlide c:
                         slidePart.AddPart(contentLayout);
                         slidePart.Slide = builder.ContentSlide(c);
+                        break;
+                    case ImageSlide img:
+                        slidePart.AddPart(titleOnlyLayout);
+                        slidePart.Slide = builder.ImageSlide(img, pictures);
                         break;
                 }
                 slideIds.Append(new P.SlideId { Id = nextSlideId++, RelationshipId = presentationPart.GetIdOfPart(slidePart) });
@@ -174,7 +187,7 @@ internal static partial class PptxWriter
         return result;
     }
 
-    private static List<SlideSpec> Plan(IReadOnlyList<MdBlock> source, string fallbackTitle)
+    private static List<SlideSpec> Plan(IReadOnlyList<MdBlock> source, string fallbackTitle, IReadOnlyDictionary<string, OfficeImage> images)
     {
         var blocks = NumberLists(source);
         var index = 0;
@@ -217,7 +230,7 @@ internal static partial class PptxWriter
                 current = new Section(deckTitle, new List<SlideItem>());
                 sections.Add(current);
             }
-            AddItems(current.Items, block, quote: false);
+            AddItems(current.Items, block, quote: false, images);
         }
 
         var slides = new List<SlideSpec> { new TitleSlide(deckTitle, subtitle) };
@@ -225,12 +238,23 @@ internal static partial class PptxWriter
         return slides;
     }
 
-    private static void AddItems(List<SlideItem> items, MdBlock block, bool quote)
+    private static void AddItems(List<SlideItem> items, MdBlock block, bool quote, IReadOnlyDictionary<string, OfficeImage> images)
     {
         switch (block)
         {
             case MdHeading h:
                 items.Add(new LineItem(new SlideLine(h.Runs, 0, LineKind.Heading)));
+                break;
+            // OFFICE_IMAGES: абзац только из картинок — каждая на свой слайд; смешанный текст
+            // остаётся текстом (alt-текст картинки читается в строке).
+            case MdParagraph p when p.Runs.Count > 0 && p.Runs.All(r => r.Image is not null):
+                foreach (var run in p.Runs)
+                {
+                    if (images.ContainsKey(run.Image!))
+                        items.Add(new ImageItem(run.Image!, run.Text));
+                    else
+                        items.Add(new LineItem(new SlideLine(new[] { new MdRun(run.Text.Length > 0 ? run.Text : run.Image!) }, 0, LineKind.Plain)));
+                }
                 break;
             case MdParagraph p:
                 items.Add(new LineItem(new SlideLine(p.Runs, 0, quote ? LineKind.Quote : LineKind.Plain)));
@@ -247,7 +271,7 @@ internal static partial class PptxWriter
                 }
                 break;
             case MdQuote q:
-                foreach (var inner in q.Blocks) AddItems(items, inner, quote: true);
+                foreach (var inner in q.Blocks) AddItems(items, inner, quote: true, images);
                 break;
             case MdTable t when t.ColumnCount <= MaxTableColumns:
                 items.Add(new TableItem(t));
@@ -285,6 +309,19 @@ internal static partial class PptxWriter
         var weight = 0.0;
         foreach (var item in section.Items)
         {
+            // OFFICE_IMAGES: картинка — отдельный слайд, текст перед ней уходит на предыдущий.
+            if (item is ImageItem image)
+            {
+                if (page.Count > 0)
+                {
+                    slides.Add(new ContentSlide(NextTitle(), page));
+                    page = new List<SlideLine>();
+                    weight = 0;
+                }
+                slides.Add(new ImageSlide(NextTitle(), image.Target, image.Alt));
+                continue;
+            }
+
             if (item is TableItem table)
             {
                 if (page.Count > 0)
@@ -437,6 +474,42 @@ internal static partial class PptxWriter
             var tree = ShapeTree();
             tree.Append(TitleShape(spec.Title));
             tree.Append(TableFrame(spec.Table, spec.Rows));
+            return Slide(tree);
+        }
+
+        // OFFICE_IMAGES: слайд с картинкой: часть ImagePart + P.Picture, вписанная в тело слайда.
+        public P.Slide ImageSlide(ImageSlide spec, IReadOnlyDictionary<string, OfficeImage> images)
+        {
+            var tree = ShapeTree();
+            tree.Append(TitleShape(spec.Title));
+            if (images.TryGetValue(spec.Target, out var image))
+            {
+                var imagePart = _part.AddImagePart(OfficeImages.PartType(image.ContentType));
+                using (var data = new MemoryStream(image.Bytes)) imagePart.FeedData(data);
+                var relationshipId = _part.GetIdOfPart(imagePart);
+
+                var (cx, cy) = OfficeImages.Fit(ContentWidth, BodyHeight, image.WidthPx, image.HeightPx);
+                var id = _nextShapeId++;
+                tree.Append(new P.Picture(
+                    new P.NonVisualPictureProperties(
+                        new P.NonVisualDrawingProperties { Id = id, Name = $"Image {id}" },
+                        new P.NonVisualPictureDrawingProperties(new A.PictureLocks { NoChangeAspect = true }),
+                        new P.ApplicationNonVisualDrawingProperties()),
+                    new P.BlipFill(
+                        new A.Blip { Embed = relationshipId },
+                        new A.Stretch(new A.FillRectangle())),
+                    new P.ShapeProperties(
+                        new A.Transform2D(
+                            new A.Offset { X = MarginX + (ContentWidth - cx) / 2, Y = BodyTop + (BodyHeight - cy) / 2 },
+                            new A.Extents { Cx = cx, Cy = cy }),
+                        new A.PresetGeometry(new A.AdjustValueList()) { Preset = A.ShapeTypeValues.Rectangle })));
+            }
+            else
+            {
+                // Байты не достались (сеть/путь): честный alt-текст вместо пустого слайда.
+                tree.Append(Placeholder("Content", new P.PlaceholderShape { Index = 1U },
+                    new[] { TextParagraph(new[] { new MdRun(spec.Alt.Length > 0 ? spec.Alt : spec.Target) }) }));
+            }
             return Slide(tree);
         }
 

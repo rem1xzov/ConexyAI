@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { ChatMessage } from '../types/chat';
 import type { CommandDecisionHandler } from '../types/signalr';
 import { assistantPhase } from '../utils/assistantPhase';
-import { artifactsToMarkdown } from '../utils/artifacts';
+import { artifactsToMarkdown, splitArtifacts } from '../utils/artifacts';
 import { producedFiles } from '../utils/producedFiles';
 import { copyText } from '../utils/clipboard';
 import { triggerHaptic } from '../utils/haptics';
@@ -139,6 +139,16 @@ function MessageBubbleBase({
 
   const hasThinking = thinking.length > 0;
   const hasScreenshots = screenshots.length > 0;
+  // STREAM_ABORT: незакрытый артефакт после конца потока — такая же причина предложить «Продолжить»,
+  // как и явная остановка: ответ оборван, и пользователь может дописать его одним кликом.
+  const hasIncompleteArtifact = useMemo(
+    () =>
+      !streaming &&
+      splitArtifacts(content, false).some(
+        (segment) => segment.kind === 'artifact' && !segment.artifact.complete && !segment.artifact.pendingTag,
+      ),
+    [content, streaming],
+  );
 
   const currentAction = message.currentAction ?? null;
   const toolActions = message.toolActions ?? [];
@@ -520,13 +530,18 @@ function MessageBubbleBase({
       {/* CONTINUE_GENERATION: the stop marker is derived from the status, not baked into the
           text, so the stored content stays exactly the partial answer to resume from. */}
       {message.status === 'stopped' && <div className="msg-stopped">{t('agent.generationStopped')}</div>}
+      {hasIncompleteArtifact && message.status !== 'stopped' && (
+        <div className="msg-stopped msg-stopped--error">{t('render.artifactInterruptedHint')}</div>
+      )}
 
       {showActions && (
         <MessageActions
           content={exportContent}
           onRegenerate={isLast && onRegenerate ? () => onRegenerate(message.id) : undefined}
           onContinue={
-            message.status === 'stopped' && onContinue ? () => onContinue(message.id) : undefined
+            (message.status === 'stopped' || hasIncompleteArtifact) && onContinue
+              ? () => onContinue(message.id)
+              : undefined
           }
         />
       )}

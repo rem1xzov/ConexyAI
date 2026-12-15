@@ -84,7 +84,9 @@ public sealed class LlmRouteResolver : ILlmRouteResolver
             _ => throw new ArgumentOutOfRangeException(nameof(modelType), modelType, "Unsupported model type."),
         };
 
-        return new LlmRoute("deepseek", deepSeek.BaseUrl.TrimEnd('/'), deepSeek.ApiKey, model, Local: false, SupportsToolCalls: true, CloudMaxTokens);
+        // LENGTH_CONTINUE: лимит вывода настраивается; обрыв по нему дописывается продолжением в раннере.
+        return new LlmRoute("deepseek", deepSeek.BaseUrl.TrimEnd('/'), deepSeek.ApiKey, model, Local: false, SupportsToolCalls: true,
+            deepSeek.MaxTokens > 0 ? deepSeek.MaxTokens : CloudMaxTokens);
     }
 
     public LlmRoute Resolve(ConexyModelType modelType, bool vision, LlmRoute? requested) =>

@@ -45,6 +45,86 @@ internal static class AgentLoopGuardTests
         TestRegistry.Add("write: empty or shrunken content never wipes an existing file", WriteGuardAsync);
         TestRegistry.Add("loop guard: one file is not re-read forever through new windows", ReReadSameFileAsync);
         TestRegistry.Add("read guard: the client also caps reads of one file", ClientReReadAsync);
+        TestRegistry.Add("shell repeat: the same command with varying output is refused without edits", ShellRepeatAsync);
+        TestRegistry.Add("shell repeat: an edit between runs breaks the loop", ShellRepeatEditBreakAsync);
+        TestRegistry.Add("shell repeat: refusals escalate to a forced final answer", ShellRepeatEscalationAsync);
+        TestRegistry.Add("repeat reminder: varying urls still produce a hint", ReminderShellIntentAsync);
+    }
+
+    // SHELL_REPEAT: реальный прогон — агент десятки раз крутил один и тот же python-скрипт скачивания,
+    // вывод каждый раз новый (имена файлов, байты), хеш-детекторы молчали. Петлю видно по самой команде.
+    private static Task ShellRepeatAsync()
+    {
+        var guard = new AgentLoopGuard();
+        const string args = """{"command":"$env:PYTHONIOENCODING='utf-8'; python -c \"import urllib.request; urllib.request.urlretrieve('https://commons.wikimedia.org/a.png','a.png')\""}""";
+        guard.Record("bash", args, "Saved a.png (12 345 bytes)", isError: false);
+        guard.Record("bash", args, "Saved a.png (12 345 bytes)\nFound 3 files", isError: false);
+        Assert(guard.Refuse("bash", args) is null, "two runs are not a loop yet");
+        guard.Record("bash", args, "Downloaded 3 images, 45 678 bytes total", isError: false);
+        Assert(guard.Refuse("bash", args) == AgentLoopGuard.ShellRepeatRefusal,
+            "the third identical command without edits must be refused even with fresh output");
+        Assert(guard.Refusals == 1, "the refusal counts toward the stop budget");
+
+        // Другой URL внутри того же скрипта — тот же замысел, петля не прячется за адресом.
+        var otherUrl = args.Replace("commons.wikimedia.org/a.png", "commons.wikimedia.org/b.png");
+        Assert(guard.Refuse("bash", otherUrl) == AgentLoopGuard.ShellRepeatRefusal,
+            "a changed url inside the same script is still the same intent");
+
+        // Читающие команды покрыты стражем чтения, а не этим детектором.
+        var readGuard = new AgentLoopGuard();
+        const string read = """{"command":"git status"}""";
+        readGuard.Record("bash", read, "clean", isError: false);
+        readGuard.Record("bash", read, "clean", isError: false);
+        readGuard.Record("bash", read, "clean", isError: false);
+        Assert(readGuard.Refuse("bash", read) != AgentLoopGuard.ShellRepeatRefusal,
+            "read-only commands are handled by the read guard");
+        return Task.CompletedTask;
+    }
+
+    // SHELL_REPEAT: «правлю → запускаю → правлю» — работа, а не петля: успешная правка рвёт цепочку.
+    private static Task ShellRepeatEditBreakAsync()
+    {
+        var guard = new AgentLoopGuard();
+        const string args = """{"command":"python build.py"}""";
+        guard.Record("bash", args, "ok 1", isError: false);
+        guard.Record("bash", args, "ok 2", isError: false);
+        guard.Record("file_patch", """{"path":"build.py","patch":"x"}""", "applied", isError: false);
+        guard.Record("bash", args, "ok 3", isError: false);
+        Assert(guard.Refuse("bash", args) is null, "an edit between runs makes the repeats progress");
+
+        // Пишущая команда оболочки тоже рвёт цепочку.
+        var shellEdit = new AgentLoopGuard();
+        shellEdit.Record("bash", args, "ok 1", isError: false);
+        shellEdit.Record("bash", args, "ok 2", isError: false);
+        shellEdit.Record("bash", """{"command":"Set-Content build.py 'fixed'"}""", "written", isError: false);
+        shellEdit.Record("bash", args, "ok 3", isError: false);
+        Assert(shellEdit.Refuse("bash", args) is null, "a writing shell command breaks the chain too");
+        return Task.CompletedTask;
+    }
+
+    // SHELL_REPEAT: отказы копятся и доходят до принудительного итога — инструменты действительно рубятся.
+    private static Task ShellRepeatEscalationAsync()
+    {
+        var guard = new AgentLoopGuard();
+        const string args = """{"command":"python fetch.py"}""";
+        for (var i = 0; i < 3; i++)
+            guard.Record("bash", args, $"output {i}", isError: false);
+        for (var i = 0; i < AgentLoopGuard.StopAfterRefusals; i++)
+            Assert(guard.Refuse("bash", args) == AgentLoopGuard.ShellRepeatRefusal, "each retry is refused");
+        Assert(guard.ShouldStop, "three refusals must force the final answer");
+        return Task.CompletedTask;
+    }
+
+    // REPEAT_REMINDER: подсказка обязана срабатывать на том же скрипте с разными URL внутри.
+    private static Task ReminderShellIntentAsync()
+    {
+        var reminder = new RepeatToolReminder();
+        string Args(string url) => $$"""{"command":"python -c \"import urllib.request; urllib.request.urlretrieve('{{url}}','x.png')\""}""";
+        Assert(reminder.Record("bash", Args("https://a.example/1.png")) is null, "first run is silent");
+        Assert(reminder.Record("bash", Args("https://a.example/2.png")) is null, "second run is silent");
+        var hint = reminder.Record("bash", Args("https://a.example/3.png"));
+        Assert(hint is not null && hint.Contains("[Repeat]"), "the third run of the same intent must hint: " + (hint ?? "null"));
+        return Task.CompletedTask;
     }
 
     // ROUTE_GUARD: агент перебирал имена репозитория (rem1xzv/ConoxyAI, biocompass…) и получал один и тот же

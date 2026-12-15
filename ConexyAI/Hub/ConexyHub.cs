@@ -30,6 +30,8 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
     // PHONE_AGENT: добавлено 2026-10-29
     private readonly ConexyAI.Service.Phone.IPhoneToolBridge _phones;
     private readonly ConexyAI.Service.Phone.IPhoneApprovalService _phoneApprovals;
+    // USER_QUESTIONS: добавлено 2026-12-15 — вопросы серверных прогонов (чат/песочница) и переотправка при join.
+    private readonly IUserQuestionService _userQuestions;
     private readonly ConexyHubConnections _connections;
     private readonly IServiceScopeFactory _scopeFactory;
 
@@ -48,11 +50,13 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
         ConexyAI.Service.Device.IDeviceWorkspaceResults workspaceResults,
         ConexyAI.Service.Phone.IPhoneToolBridge phones,
         ConexyAI.Service.Phone.IPhoneApprovalService phoneApprovals,
+        IUserQuestionService userQuestions,
         ConexyHubConnections connections,
         IServiceScopeFactory scopeFactory)
     {
         _phones = phones;
         _phoneApprovals = phoneApprovals;
+        _userQuestions = userQuestions;
         _devices = devices;
         _deviceQueue = deviceQueue;
         _deviceRemote = deviceRemote;
@@ -232,6 +236,21 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
 
         _logger.LogInformation("JoinTask: connection {ConnectionId} joining task_{TaskId}", Context.ConnectionId, id);
         await Groups.AddToGroupAsync(Context.ConnectionId, $"task_{id}");
+
+        // USER_QUESTIONS: перезагрузка/ reconnect не должны терять карточку вопроса: переотправляем
+        // неотвеченные вопросы этого хода только что вошедшему соединению (и устройства, и сервера).
+        foreach (var pending in _deviceRemote.PendingFor(id).Concat(_userQuestions.PendingFor(id)))
+        {
+            if (pending.UserId != userId)
+                continue;
+            await Clients.Caller.SendAsync(HubEvents.OnDeviceQuestion, new
+            {
+                requestId = pending.RequestId,
+                taskId = pending.TaskId,
+                question = pending.Question,
+                options = pending.Options,
+            }, id.ToString());
+        }
     }
 
     public async Task LeaveTask(string taskId)
@@ -455,8 +474,9 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
     /// <summary>Веб отвечает на вопрос устройства (null — без ответа).</summary>
     public async Task<bool> AnswerDeviceQuestion(Guid requestId, string? answer) =>
         await _deviceRemote.AnswerQuestionAsync(CallerId(), requestId, answer)
-        // PHONE_AGENT: вопрос мог прийти от агента телефона (та же карточка в вебе).
-        || _phoneApprovals.AnswerQuestion(CallerId(), requestId, answer);
+        // USER_QUESTIONS: вопрос мог прийти от серверного прогона (чат/песочница) или телефона —
+        // телефон делегирует в общий стор, поэтому достаточно одной проверки после устройства.
+        || _userQuestions.Answer(CallerId(), requestId, answer);
 
     /// <summary>The desktop client returns the result of a tool the server asked it to run.</summary>
     public Task<bool> ToolResult(Guid callId, string output, bool isError) =>

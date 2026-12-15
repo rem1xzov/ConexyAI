@@ -168,7 +168,10 @@ public sealed class RoutingApprover(
 
     // Вопросы (не разрешения) идут туда же, куда и подтверждения: при открытом визуальном окне — в веб
     // (в терминал, которого пользователь не видит, вопрос уйдёт незамеченным).
-    private ICommandApprover QuestionTarget => console is null || WebApprovals ? remote : console;
+    // USER_QUESTIONS: вопрос задачи С САЙТА всегда уходит в веб, даже в интерактивной консоли: пользователь
+    // ждёт карточку на сайте, а локальный терминал ему не виден. Локальные TUI-ходы спрашивают в консоли.
+    private ICommandApprover QuestionTarget =>
+        console is null || WebApprovals || ToolCallContext.Current?.Remote == true ? remote : console;
 
     private string Level => remoteLevel?.Invoke() ?? ClientConfig.LoadRemoteApprovalLevel();
 

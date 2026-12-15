@@ -46,16 +46,20 @@ export const ArtifactCard = memo(function ArtifactCard({ artifact, entryKey, int
     return versions[versions.length - 1]?.key === entryKey;
   });
 
-  const pending = !artifact.complete;
+  // STREAM_ABORT: три состояния — «создаю» (поток идёт), «не создан» (поток умер, тега нет), готов.
+  const pending = !artifact.complete && !interrupted;
+  const failed = !artifact.complete && interrupted;
   const title = artifact.title || t('render.artifactUntitled');
-  const meta = pending
-    ? t('render.artifactCreating')
-    : [artifactTypeLabel(t, artifact.type, artifact.language), versionNumber > 0 ? t('render.artifactVersion', { n: versionNumber }) : '']
-        .filter(Boolean)
-        .join(' · ');
+  const meta = failed
+    ? t('render.artifactInterrupted')
+    : pending
+      ? t('render.artifactCreating')
+      : [artifactTypeLabel(t, artifact.type, artifact.language), versionNumber > 0 ? t('render.artifactVersion', { n: versionNumber }) : '']
+          .filter(Boolean)
+          .join(' · ');
 
   return (
-    <div className={`artifact-card ${pending ? 'artifact-card--pending' : ''} ${isOpen ? 'artifact-card--active' : ''}`}>
+    <div className={`artifact-card ${pending ? 'artifact-card--pending' : ''} ${failed ? 'artifact-card--error' : ''} ${isOpen ? 'artifact-card--active' : ''}`}>
       <button
         type="button"
         className="artifact-card__main"
@@ -64,7 +68,13 @@ export const ArtifactCard = memo(function ArtifactCard({ artifact, entryKey, int
         aria-label={`${title} — ${t('render.open')}`}
       >
         <span className="artifact-card__icon" aria-hidden="true">
-          {pending ? <span className="artifact-card__spinner" /> : <ArtifactIcon type={artifact.type} size={20} />}
+          {failed ? (
+            <span className="artifact-card__error-icon">!</span>
+          ) : pending ? (
+            <span className="artifact-card__spinner" />
+          ) : (
+            <ArtifactIcon type={artifact.type} size={20} />
+          )}
         </span>        <span className="artifact-card__text">
           <span className="artifact-card__title">{title}</span>
           <span className="artifact-card__meta">{meta}</span>

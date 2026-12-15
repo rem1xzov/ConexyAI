@@ -131,9 +131,11 @@ public class ConexyLlmClient : IConexyLlmClient
                 "DeepSeek response [task {TaskId}]: bodyBytes={Bytes} totalTokens={Tokens} promptCacheHit={Hit} promptCacheMiss={Miss}",
                 taskId, body.Length, result?.Usage?.TotalTokens ?? 0,
                 result?.Usage?.PromptCacheHitTokens ?? 0, result?.Usage?.PromptCacheMissTokens ?? 0);
-            var message = result?.Choices.FirstOrDefault()?.Message
+            var choice = result?.Choices.FirstOrDefault();
+            var message = choice?.Message
                           ?? throw new InvalidOperationException("Invalid empty response from LLM upstream.");
-            return new LlmChatResult(message, result?.Usage?.TotalTokens ?? 0, ToTokenUsage(result?.Usage));
+            // LENGTH_CONTINUE: finish_reason нужен и вне стрима — обрыв по лимиту вывода виден только по нему.
+            return new LlmChatResult(message, result?.Usage?.TotalTokens ?? 0, ToTokenUsage(result?.Usage), choice?.FinishReason);
         }
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {

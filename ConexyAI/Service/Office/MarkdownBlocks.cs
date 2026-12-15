@@ -64,10 +64,13 @@ internal sealed record MdRun(
     bool Italic = false,
     bool Code = false,
     bool Strike = false,
-    string? Link = null)
+    string? Link = null,
+    // OFFICE_IMAGES: добавлено 2026-12-15 — цель `![alt](target)`: писатели встраивают картинку,
+    // если байты удалось получить; иначе остаётся alt-текст (прежнее поведение).
+    string? Image = null)
 {
     public bool SameStyle(MdRun other) =>
-        Bold == other.Bold && Italic == other.Italic && Code == other.Code && Strike == other.Strike && Link == other.Link;
+        Bold == other.Bold && Italic == other.Italic && Code == other.Code && Strike == other.Strike && Link == other.Link && Image == other.Image;
 }
 
 internal static partial class MarkdownBlocks
@@ -530,8 +533,9 @@ internal static partial class MarkdownBlocks
                     Emit(buffer, style);
                     if (ch == '!')
                     {
-                        // Images are not embedded; their alt text keeps the sentence readable.
-                        Parse(textStart, textEnd, style, nesting + 1);
+                        // OFFICE_IMAGES: alt остаётся текстом-фолбэком, цель несётся отдельно —
+                        // писатели встраивают картинку, когда байты доступны (create_document).
+                        Add(style with { Text = _s[textStart..textEnd], Image = url });
                     }
                     else if (nesting < MaxInlineNesting)
                     {

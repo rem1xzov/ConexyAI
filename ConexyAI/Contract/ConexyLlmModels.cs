@@ -147,7 +147,7 @@ public record LlmUsage(
 public record LlmPromptTokensDetails([property: JsonPropertyName("cached_tokens")] int CachedTokens = 0);
 
 /// <summary>Result of a non-streaming chat completion: the message plus token usage.</summary>
-public record LlmChatResult(ChatMessage Message, int TotalTokens, LlmTokenUsage? Usage = null);
+public record LlmChatResult(ChatMessage Message, int TotalTokens, LlmTokenUsage? Usage = null, string? FinishReason = null);
 
 // PRICED_BILLING: добавлено 2026-10-06
 /// <summary>

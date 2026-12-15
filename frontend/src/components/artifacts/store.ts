@@ -20,6 +20,8 @@ export interface ArtifactEntry extends ParsedArtifact {
   messageId: string;
   /** Sort key: message time, then position inside the message. */
   order: number;
+  /** STREAM_ABORT: поток сообщения закончился, а закрывающий тег не пришёл — артефакт не создан. */
+  interrupted: boolean;
 }
 
 export type ArtifactTab = 'preview' | 'code';
@@ -104,6 +106,7 @@ function sameEntry(a: ArtifactEntry | undefined, b: ArtifactEntry): boolean {
       a.language === b.language &&
       a.content === b.content &&
       a.complete === b.complete &&
+      a.interrupted === b.interrupted &&
       a.order === b.order,
   );
 }
@@ -112,7 +115,12 @@ function sameEntry(a: ArtifactEntry | undefined, b: ArtifactEntry): boolean {
  * Replaces the artifacts registered for one message. Cheap when nothing changed (no emit), so it
  * can run on every streamed token.
  */
-export function registerMessageArtifacts(messageId: string, createdAt: number, artifacts: ParsedArtifact[]): void {
+export function registerMessageArtifacts(
+  messageId: string,
+  createdAt: number,
+  artifacts: ParsedArtifact[],
+  streaming = true,
+): void {
   const next = new Map(state.entries);
   let changed = false;
 
@@ -120,7 +128,13 @@ export function registerMessageArtifacts(messageId: string, createdAt: number, a
   artifacts.forEach((artifact, index) => {
     const key = `${messageId}:${index}`;
     keep.add(key);
-    const entry: ArtifactEntry = { ...artifact, key, messageId, order: createdAt * 1000 + index };
+    const entry: ArtifactEntry = {
+      ...artifact,
+      key,
+      messageId,
+      order: createdAt * 1000 + index,
+      interrupted: !streaming && !artifact.complete,
+    };
     if (!sameEntry(next.get(key), entry)) {
       next.set(key, entry);
       changed = true;
@@ -201,13 +215,13 @@ export function closeArtifact(): void {
 
 /** Resolves what the panel should show right now, or null. */
 export function resolveOpenArtifact(s: ArtifactState): {
-  artifact: AdhocArtifact & { complete: boolean; identifier: string | null };
+  artifact: AdhocArtifact & { complete: boolean; identifier: string | null; interrupted?: boolean };
   versions: ArtifactEntry[];
   current: ArtifactEntry | null;
 } | null {
   if (!s.open) return null;
   if (s.open.identifier === null) {
-    return s.adhoc ? { artifact: { ...s.adhoc, complete: true, identifier: null }, versions: [], current: null } : null;
+    return s.adhoc ? { artifact: { ...s.adhoc, complete: true, identifier: null, interrupted: false }, versions: [], current: null } : null;
   }
   const versions = versionsOf(s, s.open.identifier);
   if (versions.length === 0) return null;

@@ -24,6 +24,8 @@ public class ConexyBackgroundWorker : BackgroundService
     private readonly IHubContext<ConexyHub> _hubContext;
     private readonly IConexyWorkspaceService _workspaceService;
     private readonly ILogger<ConexyBackgroundWorker> _logger;
+    // USER_QUESTIONS: стор вопросов чата; null — ask_user отвечает отказом (тесты без сервиса).
+    private readonly IUserQuestionService? _userQuestions;
     // WORKER_CONCURRENCY: добавлено 2026-09-24 — ревью M13: сколько ходов обрабатывается одновременно.
     private readonly int _maxConcurrency;
 
@@ -120,10 +122,13 @@ public class ConexyBackgroundWorker : BackgroundService
         IHubContext<ConexyHub> hubContext,
         IConexyWorkspaceService workspaceService,
         ILogger<ConexyBackgroundWorker> logger,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        // USER_QUESTIONS: добавлено 2026-12-15 — чат flash/pro тоже задаёт вопросы человеку (ask_user).
+        IUserQuestionService? userQuestions = null)
     {
         var configured = configuration?.GetValue<int?>("Worker:MaxConcurrency") ?? 0;
         _maxConcurrency = configured > 0 ? configured : DefaultMaxConcurrency;
+        _userQuestions = userQuestions;
         _queue = queue;
         _queueGuard = queueGuard;
         _cancellations = cancellations;
@@ -701,26 +706,23 @@ public class ConexyBackgroundWorker : BackgroundService
             // успело прийти, чтобы ход всё равно попал в историю чата.
             try
             {
-                await foreach (var delta in llmClient.StreamChatAsync(messages, job.ModelType, reasoningEffort, taskId: job.TaskId, ct: ct))
+                // USER_QUESTIONS: чат тоже умеет спрашивать человека (ask_user с вариантами): карточка
+                // та же, что у агента, ответ возвращается tool-результатом в том же ходу.
+                var chatTools = new List<object> { AgentToolCatalog.AskUserSchema };
+                for (var round = 0; round < MaxChatQuestionRounds; round++)
                 {
-                    // FLASH_NO_THINKING: reasoning пересылаем только когда режим реально рассуждает
-                    // (Pro с включённым тумблером). Flash не думает — даже если апстрим пришлёт
-                    // reasoning-токены, пользователь их не увидит.
-                    if (reasoningEffort is not null && !string.IsNullOrEmpty(delta.Reasoning))
-                    {
-                        await group.SendAsync(HubEvents.OnThinkingToken, delta.Reasoning, ct);
-                    }
+                    var roundStart = builder.Length;
+                    // LENGTH_CONTINUE: обрыв по лимиту вывода дописывается продолжением внутри helper'а.
+                    var (toolCalls, roundTruncated, _) = await StreamWithLengthContinuationAsync(
+                        llmClient, messages, job, reasoningEffort, chatTools, toolChoice: null, builder, group, ct);
+                    truncated = roundTruncated;
+                    if (toolCalls is null || toolCalls.Count == 0)
+                        break;
 
-                    if (!string.IsNullOrEmpty(delta.Content))
-                    {
-                        builder.Append(delta.Content);
-                        await group.SendAsync(HubEvents.OnContentToken, delta.Content, ct);
-                    }
-
-                    if (delta.FinishReason == "length")
-                    {
-                        truncated = true;
-                    }
+                    var roundText = builder.ToString(roundStart, builder.Length - roundStart);
+                    messages.Add(new ChatMessage("assistant", roundText.Length > 0 ? roundText : null, toolCalls));
+                    foreach (var call in toolCalls)
+                        messages.Add(new ChatMessage(Role: "tool", Content: await AnswerChatToolAsync(job, call, ct), ToolCallId: call.Id));
                 }
             }
             catch (OperationCanceledException)
@@ -744,6 +746,117 @@ public class ConexyBackgroundWorker : BackgroundService
         // CONVERSATION_SERVICE: the history is written by the caller's finally, once, for every
         // outcome — this method only produces the text.
         return result;
+    }
+
+    // USER_QUESTIONS: сколько раундов «вопрос → ответ человека» разрешено одному ходу чата.
+    private const int MaxChatQuestionRounds = 4;
+
+    // USER_QUESTIONS: ответ на вызов ask_user из чата: вопрос уходит в общий стор, ответ человека
+    // возвращается модели tool-результатом. Прочие вызовы в чате недоступны.
+    private async Task<string> AnswerChatToolAsync(ConexyJob job, LlmToolCall call, CancellationToken ct)
+    {
+        if (call.Function.Name != "ask_user")
+            return "Этот инструмент в этом режиме недоступен.";
+        if (_userQuestions is null)
+            return "ask_user сейчас недоступен.";
+
+        string? question = null;
+        var options = Array.Empty<string>();
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(
+                string.IsNullOrWhiteSpace(call.Function.Arguments) ? "{}" : call.Function.Arguments);
+            if (document.RootElement.TryGetProperty("question", out var q) && q.ValueKind == System.Text.Json.JsonValueKind.String)
+                question = q.GetString();
+            if (document.RootElement.TryGetProperty("options", out var o) && o.ValueKind == System.Text.Json.JsonValueKind.Array)
+                options = o.EnumerateArray()
+                    .Where(e => e.ValueKind == System.Text.Json.JsonValueKind.String)
+                    .Select(e => e.GetString()!)
+                    .Take(6)
+                    .ToArray();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return "ask_user requires valid JSON arguments with 'question'.";
+        }
+
+        if (string.IsNullOrWhiteSpace(question))
+            return "ask_user requires 'question'.";
+        var answer = await _userQuestions.AskAsync(job.UserId, job.TaskId, question, options, ct);
+        return answer is null
+            ? "Пользователь не ответил. Заверши ход, описав, что нужно уточнить."
+            : $"Ответ пользователя: {answer}";
+    }
+
+    // LENGTH_CONTINUE: добавлено 2026-12-15 — единая догенерация ответа, оборванного лимитом вывода
+    // модели, для всех чат-путей (обычный чат, раунды умного поиска, финальный раунд). Каждая промежуточная
+    // попытка кладётся в историю целиком как assistant-ход, затем модель получает инструкцию продолжить
+    // ровно с места обрыва. content — общий буфер хода: при отмене пользователем в нём остаётся всё
+    // уже написанное (PARTIAL_TURN_PERSIST).
+    private async Task<(List<LlmToolCall>? ToolCalls, bool Truncated, string Reasoning)> StreamWithLengthContinuationAsync(
+        IConexyLlmClient llmClient,
+        List<ChatMessage> messages,
+        ConexyJob job,
+        string? reasoningEffort,
+        List<object>? tools,
+        string? toolChoice,
+        StringBuilder content,
+        IClientProxy group,
+        CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var attemptText = new StringBuilder();
+            var reasoning = new StringBuilder();
+            List<LlmToolCall>? toolCalls = null;
+            var truncated = false;
+
+            await foreach (var delta in llmClient.StreamChatAsync(
+                messages, job.ModelType, reasoningEffort, tools, toolChoice, job.TaskId, ct))
+            {
+                // FLASH_NO_THINKING: reasoning пересылаем только когда режим реально рассуждает
+                // (Pro с включённым тумблером). Flash не думает — даже если апстрим пришлёт
+                // reasoning-токены, пользователь их не увидит.
+                if (reasoningEffort is not null && !string.IsNullOrEmpty(delta.Reasoning))
+                {
+                    reasoning.Append(delta.Reasoning);
+                    await group.SendAsync(HubEvents.OnThinkingToken, delta.Reasoning, ct);
+                }
+
+                if (!string.IsNullOrEmpty(delta.Content))
+                {
+                    attemptText.Append(delta.Content);
+                    content.Append(delta.Content);
+                    await group.SendAsync(HubEvents.OnContentToken, delta.Content, ct);
+                }
+
+                if (delta.ToolCalls is { Count: > 0 })
+                {
+                    toolCalls = delta.ToolCalls;
+                }
+
+                if (delta.FinishReason == "length")
+                {
+                    truncated = true;
+                }
+            }
+
+            // Оборванный ход с вызовами инструментов текстом не продолжаем: аргументы вызова обрезаны,
+            // их обработает обычный путь ошибок инструментов. Бюджет продолжений исчерпан — отдаём
+            // как есть, вызывающий покажет приписку об обрыве.
+            if (!truncated || toolCalls is { Count: > 0 } || attempt >= Prompts.PromptFragments.MaxLengthContinuations)
+            {
+                return (toolCalls, truncated, reasoning.ToString());
+            }
+
+            messages.Add(new ChatMessage("assistant", attemptText.ToString()));
+            messages.Add(new ChatMessage("system", Prompts.PromptFragments.LengthContinue));
+            _logger.LogWarning(
+                "Chat turn truncated by output limit; continuing generation {Attempt}/{Max}. task={TaskId}",
+                attempt + 1, Prompts.PromptFragments.MaxLengthContinuations, job.TaskId);
+            await group.SendAsync(HubEvents.OnLog,
+                $"[Length] Ответ оборван лимитом вывода — дописываю продолжение ({attempt + 1}/{Prompts.PromptFragments.MaxLengthContinuations}).", ct);
+        }
     }
 
     // CONVERSATION_SERVICE: добавлено 2026-09-23
@@ -854,6 +967,8 @@ public class ConexyBackgroundWorker : BackgroundService
         var tools = new List<object> { WebSearchTool.Schema() };
         if (links.Count > 0)
             tools.Add(FetchWebPageTool.Schema());
+        // USER_QUESTIONS: умный поиск тоже может уточнить у человека, а не угадывать.
+        tools.Add(AgentToolCatalog.AskUserSchema);
 
         // SMART_SEARCH_FORCE: если вопрос про свежие/версионные/рыночные факты — первый раунд
         // принудительно ищет, чтобы модель не ответила из памяти (и не отрицала существование новинки).
@@ -875,38 +990,13 @@ public class ConexyBackgroundWorker : BackgroundService
             var toolChoice = round == 0 && (forceSearch || forceLink) ? "required" : "auto";
 
             var content = new StringBuilder();
-            var reasoning = new StringBuilder();
-            List<LlmToolCall>? toolCalls = null;
-            var truncated = false;
 
             // Stream the round so answer tokens reach the client incrementally (and
             // reasoning stays streamed), while still capturing any tool_calls the model
             // requests. Tool-call turns produce no content — only a ToolCalls delta.
-            await foreach (var delta in llmClient.StreamChatAsync(
-                messages, job.ModelType, reasoningEffort, tools, toolChoice, job.TaskId, ct))
-            {
-                if (reasoningEffort is not null && !string.IsNullOrEmpty(delta.Reasoning))
-                {
-                    reasoning.Append(delta.Reasoning);
-                    await group.SendAsync(HubEvents.OnThinkingToken, delta.Reasoning, ct);
-                }
-
-                if (!string.IsNullOrEmpty(delta.Content))
-                {
-                    content.Append(delta.Content);
-                    await group.SendAsync(HubEvents.OnContentToken, delta.Content, ct);
-                }
-
-                if (delta.ToolCalls is { Count: > 0 })
-                {
-                    toolCalls = delta.ToolCalls;
-                }
-
-                if (delta.FinishReason == "length")
-                {
-                    truncated = true;
-                }
-            }
+            // LENGTH_CONTINUE: обрыв по лимиту вывода дописывается продолжением внутри helper'а.
+            var (toolCalls, truncated, reasoningText) = await StreamWithLengthContinuationAsync(
+                llmClient, messages, job, reasoningEffort, tools, toolChoice, content, group, ct);
 
             _logger.LogInformation(
                 "SearchAware round {Round} [task {TaskId}]: toolCalls={ToolCallCount} textLen={TextLen}",
@@ -917,7 +1007,7 @@ public class ConexyBackgroundWorker : BackgroundService
                 Role: "assistant",
                 Content: content.Length > 0 ? content.ToString() : null,
                 ToolCalls: toolCalls,
-                ReasoningContent: reasoning.Length > 0 ? reasoning.ToString() : null));
+                ReasoningContent: reasoningText.Length > 0 ? reasoningText : null));
 
             if (truncated)
             {
@@ -963,6 +1053,13 @@ public class ConexyBackgroundWorker : BackgroundService
                     continue;
                 }
 
+                // USER_QUESTIONS: вопрос человека обслуживает общий стор (карточка в вебе/приложении).
+                if (toolCall.Function.Name == "ask_user")
+                {
+                    messages.Add(new ChatMessage(Role: "tool", Content: await AnswerChatToolAsync(job, toolCall, ct), ToolCallId: toolCall.Id));
+                    continue;
+                }
+
                 // Неизвестный вызов всё равно должен получить ответ, иначе следующий раунд
                 // падает на несогласованном наборе tool_calls/tool-сообщений.
                 messages.Add(new ChatMessage(Role: "tool", Content: "Этот инструмент в этом режиме недоступен.", ToolCallId: toolCall.Id));
@@ -972,14 +1069,14 @@ public class ConexyBackgroundWorker : BackgroundService
         // The model kept searching without finalising; force a final answer (streamed).
         messages.Add(new ChatMessage("system", "Stop searching and answer the user with what you have."));
         var finalBuilder = new StringBuilder();
-        await foreach (var delta in llmClient.StreamChatAsync(
-            messages, job.ModelType, reasoningEffort, tools, "auto", job.TaskId, ct))
+        // LENGTH_CONTINUE: финальный ответ тоже дописывается, если оборван лимитом вывода.
+        var (_, finalTruncated, _) = await StreamWithLengthContinuationAsync(
+            llmClient, messages, job, reasoningEffort, tools, "auto", finalBuilder, group, ct);
+        if (finalTruncated)
         {
-            if (!string.IsNullOrEmpty(delta.Content))
-            {
-                finalBuilder.Append(delta.Content);
-                await group.SendAsync(HubEvents.OnContentToken, delta.Content, ct);
-            }
+            var note = "\n\n[Ответ оборван: достигнут лимит токенов модели]";
+            finalBuilder.Append(note);
+            await group.SendAsync(HubEvents.OnContentToken, note, ct);
         }
         return finalBuilder.ToString();
     }

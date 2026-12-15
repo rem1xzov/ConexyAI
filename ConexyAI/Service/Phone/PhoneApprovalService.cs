@@ -50,16 +50,13 @@ public interface IPhoneApprovalService
 public sealed class PhoneApprovalService : IPhoneApprovalService
 {
     public static readonly TimeSpan DefaultApprovalTimeout = TimeSpan.FromMinutes(10);
-    public static readonly TimeSpan DefaultQuestionTimeout = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan RecentTtl = TimeSpan.FromMinutes(60);
     private const int MaxRecent = 1_000;
 
     private sealed record Active(Guid UserId, Guid TaskId);
-    private sealed record Question(Guid UserId, Guid TaskId, TaskCompletionSource<string?> Answer);
 
     private readonly ConcurrentDictionary<Guid, Active> _active = new();
     private readonly ConcurrentDictionary<Guid, (Guid UserId, DateTime At)> _recent = new();
-    private readonly ConcurrentDictionary<Guid, Question> _questions = new();
     // Решения, принятые из уведомления (REST): уведомление уже закрыто системой, dismiss не нужен.
     private readonly ConcurrentDictionary<Guid, byte> _decidedViaNotification = new();
 
@@ -68,8 +65,9 @@ public sealed class PhoneApprovalService : IPhoneApprovalService
     private readonly IPushService _push;
     private readonly IHubContext<ConexyHub> _hub;
     private readonly ILogger<PhoneApprovalService> _logger;
+    // USER_QUESTIONS: стор вопросов общий с чатом и песочницей — телефон не держит свою копию.
+    private readonly IUserQuestionService _questions;
     private readonly TimeSpan _approvalTimeout;
-    private readonly TimeSpan _questionTimeout;
 
     public PhoneApprovalService(
         IPendingActionService pending,
@@ -77,16 +75,16 @@ public sealed class PhoneApprovalService : IPhoneApprovalService
         IPushService push,
         IHubContext<ConexyHub> hub,
         ILogger<PhoneApprovalService> logger,
-        TimeSpan? approvalTimeout = null,
-        TimeSpan? questionTimeout = null)
+        IUserQuestionService questions,
+        TimeSpan? approvalTimeout = null)
     {
         _pending = pending;
         _bridge = bridge;
         _push = push;
         _hub = hub;
         _logger = logger;
+        _questions = questions;
         _approvalTimeout = approvalTimeout ?? DefaultApprovalTimeout;
-        _questionTimeout = questionTimeout ?? DefaultQuestionTimeout;
     }
 
     public async Task<PhoneApprovalOutcome> RequestApprovalAsync(
@@ -219,45 +217,12 @@ public sealed class PhoneApprovalService : IPhoneApprovalService
         }
     }
 
-    public async Task<string?> AskQuestionAsync(Guid userId, Guid taskId, string? question, string[]? options, CancellationToken ct)
-    {
-        var requestId = Guid.NewGuid();
-        var tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _questions[requestId] = new Question(userId, taskId, tcs);
-        try
-        {
-            await SendStatusAsync(taskId, "Жду вашего ответа…");
-            var cleanOptions = (options ?? Array.Empty<string>())
-                .Where(o => !string.IsNullOrWhiteSpace(o))
-                .Take(10)
-                .Select(o => Limit(o, 200))
-                .ToArray();
-            await _hub.Clients.Group($"task_{taskId}").SendAsync(HubEvents.OnDeviceQuestion, new
-            {
-                requestId,
-                taskId,
-                question = Limit(question, 4_000),
-                options = cleanOptions,
-            }, ct);
+    // USER_QUESTIONS: вопрос телефона живёт в общем сторе (та же карточка и тот же ответ, что у чата).
+    public Task<string?> AskQuestionAsync(Guid userId, Guid taskId, string? question, string[]? options, CancellationToken ct) =>
+        _questions.AskAsync(userId, taskId, question, options, ct);
 
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(_questionTimeout);
-            await using var registration = timeout.Token.Register(() => tcs.TrySetResult(null));
-            return await tcs.Task;
-        }
-        finally
-        {
-            _questions.TryRemove(requestId, out _);
-        }
-    }
-
-    public bool AnswerQuestion(Guid userId, Guid requestId, string? answer)
-    {
-        if (!_questions.TryGetValue(requestId, out var q) || q.UserId != userId)
-            return false;
-        return _questions.TryRemove(new KeyValuePair<Guid, Question>(requestId, q))
-               && q.Answer.TrySetResult(answer is null ? null : Limit(answer, 4_000));
-    }
+    public bool AnswerQuestion(Guid userId, Guid requestId, string? answer) =>
+        _questions.Answer(userId, requestId, answer);
 
     private async Task SendStatusAsync(Guid taskId, string label)
     {
