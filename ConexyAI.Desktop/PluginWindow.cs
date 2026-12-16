@@ -105,7 +105,7 @@ internal sealed class PluginWindow : IDisposable
             if (!busy.Wait(0)) { await Reply("409 Conflict"); return; }
             try
             {
-                timeout.CancelAfter(TimeSpan.FromSeconds(input.id == "google" ? 320 : 45));
+                timeout.CancelAfter(TimeSpan.FromSeconds(input.id is "google" or "notion-oauth" ? 320 : 45));
                 var (ok, message) = await ConnectAsync(input, server, ct);
                 await Reply("200 OK", JsonSerializer.SerializeToUtf8Bytes(new { ok, message }));
             }
@@ -143,18 +143,32 @@ internal sealed class PluginWindow : IDisposable
                 var check = await service.CheckBeforeSaveAsync(def, values, ct);
                 if (!check) return (false, "Не удалось проверить токен. Проверьте права доступа и подключение.");
                 return (true, "Подключено");
-            case "figma-desktop":
+            case "notion-oauth" or "figma-desktop":
                 var entry = McpCatalog.Find(input.id)!;
-                var config = McpConfig.Load();
+                if (input.id == "notion-oauth")
+                {
+                    try
+                    {
+                        var auth = await McpOAuthClient.LoginAsync(entry.Id, entry.Url!, null, ct);
+                        if (!auth.Ok) return (false, auth.Error ?? "Не удалось войти в Notion.");
+                    }
+                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+                    {
+                        return (false, "С этого ПК нет соединения с Notion. Проверьте сеть и повторите вход.");
+                    }
+                }
                 var target = new McpServerEntry { Url = entry.Url, CatalogId = entry.Id };
                 await using (var client = new RemoteMcpClient(entry.Id, target, allowInteractiveAuth: false))
                 {
                     await client.StartAsync(ct);
-                    if (client.Tools.Count == 0) return (false, "Включите локальный MCP в Figma Desktop → Dev Mode.");
+                    if (client.Tools.Count == 0) return (false, input.id == "notion-oauth"
+                        ? "Notion не предоставил инструменты. Проверьте доступ к рабочему пространству."
+                        : "Включите локальный MCP в Figma Desktop → Dev Mode.");
                 }
+                var config = McpConfig.Load();
                 config.Servers[entry.Id] = target;
                 config.Save();
-                return (true, "Figma Desktop подключена");
+                return (true, entry.Title + " · Подключено");
             default: return (false, "Неизвестный плагин.");
         }
     }

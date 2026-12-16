@@ -43,10 +43,15 @@ public sealed class LocalTools : IAsyncDisposable
         if (next.Item1 != versions.Item1) Google = new GoogleConnector(_approver);
         if (next.Item2 != versions.Item2) Mail = new MailConnector(_approver);
         if (next.Item3 != versions.Item3) Services = new ServiceConnector(_approver);
-        if (next.Item4 != versions.Item4)
+        if (next.Item4 == versions.Item4)
         {
-            // Only refresh the built-in Figma endpoint. Other local commands require normal startup.
-            var entry = McpCatalog.Find("figma-desktop")!;
+            versions = next;
+            return;
+        }
+        foreach (var id in new[] { "figma-desktop", "notion-oauth" })
+        {
+            // Only refresh built-in visual endpoints. Other local commands require normal startup.
+            var entry = McpCatalog.Find(id)!;
             var slug = McpConfig.Slug(entry.Id);
             var configured = McpConfig.Load().Servers.GetValueOrDefault(entry.Id);
             if (configured is { Disabled: false } && configured.Url == entry.Url && configured.CatalogId == entry.Id

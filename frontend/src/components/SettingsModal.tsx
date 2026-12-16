@@ -1614,7 +1614,6 @@ function McpSection({ navigate }: { navigate: (section: SettingsSection) => void
   const [loginUrl, setLoginUrl] = useState('');
   const ru = lang.startsWith('ru');
   const plugins = [
-    ['Notion', 'https://mcp.notion.com/mcp', 'Страницы и базы данных', 'Pages and databases'],
     ['Linear', 'https://mcp.linear.app/mcp', 'Задачи и проекты', 'Issues and projects'],
     ['Sentry', 'https://mcp.sentry.dev/mcp', 'Ошибки и события', 'Errors and events'],
     ['Neon', 'https://mcp.neon.tech/mcp', 'Базы PostgreSQL', 'PostgreSQL databases'],

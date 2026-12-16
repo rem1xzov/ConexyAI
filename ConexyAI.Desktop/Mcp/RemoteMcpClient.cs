@@ -31,7 +31,7 @@ public sealed class RemoteMcpClient : IMcpServerClient
         Name = name;
         _entry = entry;
         _allowInteractiveAuth = allowInteractiveAuth;
-        _http = new HttpClient(handler ?? CreateHandler()) { Timeout = Timeout.InfiniteTimeSpan };
+        _http = new HttpClient(handler ?? CreateHandler(entry.Url)) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
     public string Name { get; }
@@ -41,9 +41,16 @@ public sealed class RemoteMcpClient : IMcpServerClient
     public string? Diagnostics { get; private set; }
 
     /// <summary>AGENT_PROXY: тот же прокси, что у локальных MCP и чтения страниц; редиректы запрещены.</summary>
-    internal static SocketsHttpHandler CreateHandler()
+    internal static SocketsHttpHandler CreateHandler(string? endpoint = null)
     {
-        var proxy = StdioMcpClient.ProxyUrl is { Length: > 0 } url ? new WebProxy(url) : null;
+        var uri = Uri.TryCreate(endpoint, UriKind.Absolute, out var parsed) ? parsed : null;
+        // Never send Figma's local MCP to the agent proxy. Notion uses the PC's
+        // network, with the user's explicit proxy choice taking precedence.
+        var notion = uri?.Host == "mcp.notion.com";
+        var route = notion ? ClientConfig.LoadProxy() : StdioMcpClient.ProxyUrl;
+        var proxy = uri?.IsLoopback == true ? null
+            : notion && string.IsNullOrEmpty(route) ? HttpClient.DefaultProxy
+            : NetProxy.FromUrl(route);
         return new SocketsHttpHandler
         {
             AllowAutoRedirect = false,

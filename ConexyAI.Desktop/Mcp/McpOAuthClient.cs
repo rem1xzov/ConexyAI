@@ -229,7 +229,7 @@ public static class McpOAuthClient
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var resource) || resource.Scheme is not ("http" or "https"))
             return (false, "URL MCP-сервера должен быть абсолютным (https://…).");
 
-        using var http = new HttpClient(RemoteMcpClient.CreateHandler()) { Timeout = RequestTimeout };
+        using var http = new HttpClient(RemoteMcpClient.CreateHandler(url)) { Timeout = RequestTimeout };
 
         // 1. Discovery: метаданные ресурса → сервер авторизации → его метаданные.
         var resourceMetadata = await FetchFirstJsonAsync(http, ResourceMetadataCandidates(resource, resourceMetadataUrl), ct);
@@ -342,8 +342,8 @@ public static class McpOAuthClient
                 }
 
                 var page = ok
-                    ? "<h2>Готово!</h2><p>Сервер подключён к ConexyAI. Можно закрыть вкладку и вернуться в терминал.</p>"
-                    : "<h2>Вход не выполнен</h2><p>Вернитесь в терминал.</p>";
+                    ? "<h2>Вход подтверждён</h2><p>Подтверждение получено. Вернитесь в ConexyAI для проверки подключения.</p>"
+                    : "<h2>Вход не выполнен</h2><p>Вернитесь в ConexyAI.</p>";
                 var html = Encoding.UTF8.GetBytes($"<!doctype html><meta charset=utf-8><body style=\"font-family:sans-serif;padding:40px\">{page}</body>");
                 await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {html.Length}\r\nConnection: close\r\n\r\n"), timeout.Token);
                 await stream.WriteAsync(html, timeout.Token);
@@ -382,7 +382,7 @@ public static class McpOAuthClient
         if (!IsAllowedEndpoint(tokenEndpoint)) return null;
         try
         {
-            using var http = new HttpClient(RemoteMcpClient.CreateHandler()) { Timeout = RequestTimeout };
+            using var http = new HttpClient(RemoteMcpClient.CreateHandler(tokenEndpoint)) { Timeout = RequestTimeout };
             using var response = await http.PostAsync(tokenEndpoint, new FormUrlEncodedContent(form), ct);
             if (!response.IsSuccessStatusCode) return null;
             var token = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct));

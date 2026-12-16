@@ -8,6 +8,7 @@ const services = [
   ['GitHub', 'GitHub', 'github-icon', 'github', 'Репозитории и pull requests', 'Repositories and pull requests'],
   ['Telegram', 'Telegram', 'telegram', 'telegram', 'Личный аккаунт по QR', 'Personal account via QR'],
   ['Figma', 'Figma', 'figma', 'figma-desktop', 'Макеты и компоненты', 'Designs and components'],
+  ['Notion', 'Notion', 'notion-icon', 'notion-oauth', 'Страницы и базы данных', 'Pages and databases'],
   ['Яндекс Диск', 'Yandex Disk', 'yandex', 'yandex_disk', 'Файлы и папки', 'Files and folders'],
   ['Mail.ru', 'Mail.ru', 'maildotru', 'mail', 'Письма и вложения', 'Mail and attachments'],
   ['Яндекс Почта', 'Yandex Mail', 'yandex', 'mail', 'Поиск и отправка писем', 'Search and send mail'],
@@ -58,7 +59,7 @@ export function PluginServices({ ru, query, hasRemote, navigate }: Props) {
     const target = row[3];
     if (target === 'github' || target === 'telegram') return navigate(target);
     setResult(undefined);
-    if (visual && (target === 'google' || target === 'figma-desktop')) {
+    if (visual && (target === 'google' || target === 'figma-desktop' || target === 'notion-oauth')) {
       select(row);
       void connect(row);
       return;
@@ -72,7 +73,7 @@ export function PluginServices({ ru, query, hasRemote, navigate }: Props) {
   }
 
   return <>
-    {[matches.filter(row => services.indexOf(row) < 6), matches.filter(row => services.indexOf(row) >= 6)].map((group, i) =>
+    {[matches.filter(row => services.indexOf(row) < 7), matches.filter(row => services.indexOf(row) >= 7)].map((group, i) =>
       group.length > 0 && <div key={i} className="plugin-group">
         <h3>{i ? text('Российские сервисы', 'Russian services') : text('Популярные', 'Popular')}</h3>
         <div className="plugin-grid">
@@ -90,7 +91,9 @@ export function PluginServices({ ru, query, hasRemote, navigate }: Props) {
         </div>
         {selected && group.includes(selected) && <div className="plugin-guide">
           <strong>{selected[ru ? 0 : 1]} · ConexyAI Desktop</strong>
+          {id === 'notion-oauth' && !result?.ok && <small> · Desktop 1.0.11+</small>}
           <p>{id === 'google' ? text('Один вход через Google для Gmail, Диска и Календаря.', 'One Google sign-in for Gmail, Drive and Calendar.')
+            : id === 'notion-oauth' ? text('Войдите через браузер и разрешите доступ к страницам Notion.', 'Sign in through the browser and allow access to Notion pages.')
             : id === 'figma-desktop' ? text('В Figma Desktop откройте макет и включите локальный MCP в Dev Mode.', 'Open a design in Figma Desktop and enable the local MCP server in Dev Mode.')
             : id === 'mail' ? text('Введите адрес почты и пароль приложения. Включите IMAP в настройках почты.', 'Enable IMAP and use your email address and app password.')
             : id === 'yandex_disk' ? text('Понадобится OAuth-токен Яндекс Диска.', 'Requires a Yandex Disk OAuth token.')
@@ -111,7 +114,7 @@ export function PluginServices({ ru, query, hasRemote, navigate }: Props) {
                 placeholder={id === 'mail' ? text('Пароль приложения', 'App password') : text('Токен доступа', 'Access token')} />
               <button type="submit" className="dialog-btn dialog-btn--primary" disabled={busy}>{text('Подключить', 'Connect')}</button>
             </form>}
-            <p role="status">{busy ? (id === 'google' ? text('Подтвердите вход в браузере…', 'Complete sign-in in your browser…') : text('Проверяем подключение…', 'Checking connection…')) : result?.message}</p>
+            <p role="status">{busy ? (id === 'google' || id === 'notion-oauth' ? text('Подтвердите вход в браузере…', 'Complete sign-in in your browser…') : text('Проверяем подключение…', 'Checking connection…')) : result?.message}</p>
           </> : <>
           <p>{text('В терминале ПК выполните команду', 'Run this command in your PC terminal')}</p>
           <code>{command}</code>{' '}
