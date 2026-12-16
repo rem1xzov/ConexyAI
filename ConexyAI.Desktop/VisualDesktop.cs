@@ -159,6 +159,7 @@ public static class VisualDesktop
         if (server is not null && handoff is null)
             return "Не удалось передать вход в визуальный клиент. Проверьте соединение и повторите /visual. Консоль остаётся доступной.";
         var url = BuildUrl(server?.BaseUrl, handoff, extraQuery);
+        if (server != null && !url.Contains('#')) url += PluginWindow.Start(server);
         if (!Launch(browser, url))
             return "Не удалось открыть отдельное окно ConexyAI. Запрошен запуск веб-версии в браузере.";
 

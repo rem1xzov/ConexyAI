@@ -186,10 +186,18 @@ public static class Daemon
                 // интерактивного сеанса задачи с сайта снова идут сюда.
                 while (!cts.IsCancellationRequested && !session.Closed.IsCompleted)
                 {
-                    await Task.WhenAny(session.Closed, Task.Delay(TimeSpan.FromSeconds(60), cts.Token));
+                    for (var tick = 0; tick < 30 && !session.Closed.IsCompleted && !cts.IsCancellationRequested; tick++)
+                    {
+                        await Task.WhenAny(session.Closed, Task.Delay(TimeSpan.FromSeconds(2), cts.Token));
+                        if (local.ConnectionsChanged) break;
+                    }
                     if (cts.IsCancellationRequested || session.Closed.IsCompleted)
                         break;
-                    try { await session.RegisterAsync(); }
+                    try
+                    {
+                        if (local.ConnectionsChanged) await local.RefreshConnectionsAsync(cts.Token);
+                        await session.RegisterAsync();
+                    }
                     catch (Exception ex) when (ex is not OperationCanceledException) { /* переподключение само зарегистрирует */ }
                     // FLOAT_BUBBLE: круг мог закрыться вместе с окном клиента — возвращаем его.
                 }

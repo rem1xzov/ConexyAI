@@ -1,3 +1,4 @@
+using ConexyAI.Desktop;
 using System.Runtime.CompilerServices;
 using ConexyAI.Desktop.Mcp;
 
@@ -7,6 +8,7 @@ internal static class ConnectCatalogTests
     [ModuleInitializer]
     internal static void Register()
     {
+        TestRegistry.Add("connect hub: visual window verifies before persisting", WindowAsync);
         TestRegistry.Add("connect hub: catalog has unique ids and covers every service and MCP entry", CoversAllAsync);
         TestRegistry.Add("connect hub: find and search work by id, title and topic", SearchAsync);
         TestRegistry.Add("connect hub: service and mcp ids are unique across both catalogs", UniqueAsync);
@@ -17,6 +19,51 @@ internal static class ConnectCatalogTests
 
     private static IReadOnlyList<ConnectItem> Items(bool google = false) =>
         ConnectCatalog.Build(google, false, _ => false, new McpConfig());
+
+    private sealed class VkStub : HttpMessageHandler
+    {
+        public bool Accept { get; set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert(request.RequestUri!.Host == "api.vk.com", "VK endpoint");
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(Accept ? """{"response":[{"id":1}]}""" : """{"error":{"error_code":5}}""")
+            });
+        }
+    }
+
+    private static async Task WindowAsync()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".json");
+        var stub = new VkStub();
+        var service = new ServiceConnector(new ConsoleApprover(), stub, path);
+        const string origin = "https://conexyai.ru";
+        using var window = new PluginWindow(origin, null, service);
+        var parts = window.Fragment.Split('=')[1].Split('.');
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+        http.DefaultRequestHeaders.Add("Origin", origin);
+        http.DefaultRequestHeaders.Add("X-Plugin-Window", parts[1]);
+        var url = $"http://127.0.0.1:{parts[0]}/plugins/";
+        async Task<bool> Send()
+        {
+            using var response = await http.PostAsync(url, new StringContent("""{"id":"vk","value":"example"}""", System.Text.Encoding.UTF8, "application/json"));
+            response.EnsureSuccessStatusCode();
+            using var json = System.Text.Json.JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            return json.RootElement.GetProperty("ok").GetBoolean();
+        }
+        try
+        {
+            using var options = await http.SendAsync(new HttpRequestMessage(HttpMethod.Options, url));
+            Assert(options.StatusCode == System.Net.HttpStatusCode.NoContent, "preflight");
+            Assert(!await Send() && !File.Exists(path), "rejected token not saved");
+            stub.Accept = true;
+            Assert(await Send() && ServicesState.Load(path).Services.ContainsKey("vk"), "verified connection saved");
+            stub.Accept = false;
+            Assert(!await Send() && service.IsConnected(ServiceCatalog.Find("vk")!), "failed retry keeps connection");
+        }
+        finally { File.Delete(path); }
+    }
 
     private static Task CoversAllAsync()
     {

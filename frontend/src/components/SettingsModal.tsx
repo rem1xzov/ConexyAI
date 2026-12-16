@@ -1,3 +1,4 @@
+import { PluginServices } from './PluginServices';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Theme } from '../theme';
@@ -1593,7 +1594,7 @@ function AppSection({ active }: { active: boolean }) {
   );
 }
 
-function McpSection() {
+function McpSection({ navigate }: { navigate: (section: SettingsSection) => void }) {
   const { t, i18n } = useTranslation();
   const [servers, setServers] = useState<McpServerInput[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -1601,11 +1602,23 @@ function McpSection() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // MCP_OAUTH: статус авторизации по индексу сервера и идущий запрос авторизации.
-  const [authStatus, setAuthStatus] = useState<Record<number, McpOAuthStatus>>({});
+  // MCP_OAUTH: статус авторизации по URL сервера и идущий запрос авторизации.
+  const [authStatus, setAuthStatus] = useState<Record<string, McpOAuthStatus>>({});
   const [authorizing, setAuthorizing] = useState<number | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const lang = i18n.resolvedLanguage ?? i18n.language;
+
+  const [query, setQuery] = useState('');
+  const [manage, setManage] = useState(false);
+  const loginUrlServer = useRef('');
+  const [loginUrl, setLoginUrl] = useState('');
+  const ru = lang.startsWith('ru');
+  const plugins = [
+    ['Notion', 'https://mcp.notion.com/mcp', 'Страницы и базы данных', 'Pages and databases'],
+    ['Linear', 'https://mcp.linear.app/mcp', 'Задачи и проекты', 'Issues and projects'],
+    ['Sentry', 'https://mcp.sentry.dev/mcp', 'Ошибки и события', 'Errors and events'],
+    ['Neon', 'https://mcp.neon.tech/mcp', 'Базы PostgreSQL', 'PostgreSQL databases'],
+  ].filter(row => row.join(' ').toLowerCase().includes(query.trim().toLowerCase()));
 
   function flashSaved() {
     setSaved(true);
@@ -1614,18 +1627,19 @@ function McpSection() {
 
   // MCP_OAUTH: статус сервера нельзя получить по одному id — ключом служит адрес (host+path).
   async function refreshStatuses(list: McpServerInput[]) {
-    const next: Record<number, McpOAuthStatus> = {};
+    const next: Record<string, McpOAuthStatus> = {};
     await Promise.all(
-      list.map(async (server, index) => {
+      list.map(async (server) => {
         if (!server.url) return;
         try {
-          next[index] = await getMcpOAuthStatus(server.id ?? '', server.url);
+          next[server.url] = await getMcpOAuthStatus(server.id ?? '', server.url);
         } catch {
           // Статус — подсказка, а не условие работы раздела: ошибку молча пропускаем.
         }
       }),
     );
     setAuthStatus(next);
+    if (list.some(s => next[s.url]?.authorized && s.url === loginUrlServer.current)) setLoginUrl('');
   }
 
   useEffect(() => {
@@ -1639,7 +1653,7 @@ function McpSection() {
         }
       })
       .catch(() => {
-        if (!cancelled) setLoaded(true);
+        if (!cancelled) setError(ru ? 'Не удалось загрузить подключения' : 'Could not load connections');
       });
     return () => {
       cancelled = true;
@@ -1651,8 +1665,12 @@ function McpSection() {
     function onFocus() {
       void refreshStatuses(servers);
     }
+    document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onFocus);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [servers]);
 
   function update(index: number, patch: Partial<McpServerInput>) {
@@ -1670,15 +1688,32 @@ function McpSection() {
     setDirty(true);
   }
 
-  async function authorize(index: number) {
-    const server = servers[index];
-    if (!server?.url) return;
+  async function authorize(index: number, plugin?: McpServerInput) {
+    // Open synchronously while the click still grants browser popup permission.
+    const popup = isMobileApp() ? null : window.open('about:blank', '_blank');
+    if (popup) popup.opener = null;
     setAuthorizing(index);
     setAuthError(null);
+    setLoginUrl('');
     try {
+      let server = servers[index];
+      if (plugin) {
+        const stored = await saveMcpServers([...servers, plugin]);
+        setServers(stored);
+        void refreshStatuses(stored);
+        const added = stored.find(s => s.url === plugin.url);
+        if (!added) throw new Error('MCP server was not saved');
+        server = added;
+      }
       const url = await startMcpOAuth(server.id ?? '', server.url);
-      openExternalUrl(url);
+      if (isMobileApp()) openExternalUrl(url);
+      else if (popup && !popup.closed) popup.location.replace(url);
+      else {
+        loginUrlServer.current = server.url;
+        setLoginUrl(url);
+      }
     } catch (e) {
+      popup?.close();
       const data = (e as { response?: { data?: { message?: string } } })?.response?.data;
       setAuthError(data?.message ?? t('settings.mcpAuthError'));
     } finally {
@@ -1687,7 +1722,7 @@ function McpSection() {
   }
 
   function statusLabel(index: number): string {
-    const status = authStatus[index];
+    const status = authStatus[servers[index].url];
     if (!status?.authorized) return t('settings.mcpNotConnected');
     if (!status.expiresAt) return t('settings.mcpConnected');
     const date = new Date(status.expiresAt);
@@ -1716,7 +1751,40 @@ function McpSection() {
   return (
     <div className="settings-panel">
       <div className="settings-modal__section">
-        <div className="settings-modal__label">{t('settings.mcpTitle')}</div>
+        <div className="plugin-head">
+          <strong>{ru ? 'Плагины' : 'Plugins'}</strong>
+          <input type="search" value={query} onChange={e => setQuery(e.target.value)}
+            aria-label={ru ? 'Искать плагины' : 'Search plugins'} placeholder={ru ? 'Искать плагины' : 'Search plugins'} />
+          <button type="button" className="dialog-btn" disabled={dirty} onClick={() => setManage(!manage)} aria-expanded={manage}>
+            {manage ? (ru ? 'Свернуть' : 'Collapse') : (ru ? 'Управлять' : 'Manage')} ({servers.length})
+          </button>
+        </div>
+        <PluginServices ru={ru} query={query} hasRemote={plugins.length > 0} navigate={navigate} />
+        {plugins.length > 0 && <div className="plugin-group">
+        <h3>{ru ? 'MCP · Вход в браузере' : 'MCP · Browser sign-in'}</h3>
+        <div className="plugin-grid">
+          {plugins.map(([name, url, description, english]) => {
+            const index = servers.findIndex(s => s.url.trim().replace(/\/$/, '') === url);
+            const existing = servers[index];
+            const connected = existing && existing.enabled !== false && authStatus[servers[index].url]?.authorized;
+            const edit = connected || existing?.token || existing?.enabled === false;
+            return <button type="button" key={url} className="plugin-card"
+              disabled={!loaded || saving || dirty || authorizing !== null}
+              onClick={() => edit ? setManage(true) : void authorize(index, existing ? undefined : { name, url, enabled: true })}>
+              <img className="plugin-icon" alt="" src={'/plugins/' + name.toLowerCase() + '-icon.svg'} />
+              <span><b>{name}</b><small>{connected ? statusLabel(index) : ru ? description : english}</small></span>
+              <span aria-label={edit ? (ru ? 'Управлять' : 'Manage') : t('settings.mcpAuthorize')}>{edit ? '•••' : '+'}</span>
+            </button>;
+          })}
+        </div>
+        </div>}
+        <div role="status">
+          {authorizing !== null && (ru ? 'Открываем страницу входа…' : 'Opening sign-in page…')}
+          {loginUrl && <a href={loginUrl} target="_blank" rel="noopener noreferrer">{t('settings.mcpAuthorize')} ↗</a>}
+          {error && <span className="settings-github__error">{error}</span>}
+          {authError && <span className="settings-github__error">{authError}</span>}
+        </div>
+        <fieldset className="plugin-settings" hidden={!manage} disabled={!loaded || saving || authorizing !== null}>
         <p className="settings-github__hint">{t('settings.mcpHint')}</p>
         {/* LOCAL_MCP: Google и stdio-серверы живут в десктопе — подсказка, где их искать. */}
         <p className="settings-github__hint">{t('settings.mcpDesktopHint')}</p>
@@ -1760,7 +1828,7 @@ function McpSection() {
               <button
                 className="dialog-btn"
                 type="button"
-                disabled={!server.url || authorizing === index}
+                disabled={!server.url || dirty || !!server.token}
                 onClick={() => void authorize(index)}
               >
                 {t('settings.mcpAuthorize')}
@@ -1777,9 +1845,8 @@ function McpSection() {
             {t('settings.mcpSave')}
           </button>
           {saved && <span className="settings-github__saved">{t('settings.mcpSaved')}</span>}
-          {error && <span className="settings-github__error">{error}</span>}
-          {authError && <span className="settings-github__error">{authError}</span>}
         </div>
+        </fieldset>
       </div>
     </div>
   );
@@ -1988,7 +2055,7 @@ export function SettingsModal({
             </div>
 
             <div hidden={section !== 'mcp'}>
-              <McpSection />
+              <McpSection navigate={setSection} />
             </div>
 
             <div hidden={section !== 'telegram'}>

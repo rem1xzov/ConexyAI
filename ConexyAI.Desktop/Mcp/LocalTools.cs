@@ -27,15 +27,49 @@ public sealed class LocalTools : IAsyncDisposable
         Services = new ServiceConnector(approver);
     }
 
+    // The visual window and background agent can run in separate processes.
+    private static (DateTime, DateTime, DateTime, DateTime) ConnectionVersions() => (
+        File.GetLastWriteTimeUtc(Path.Combine(ProjectStore.ConfigDir, "google.json")),
+        File.GetLastWriteTimeUtc(Path.Combine(ProjectStore.ConfigDir, "mail.json")),
+        File.GetLastWriteTimeUtc(ServicesState.DefaultPath),
+        File.GetLastWriteTimeUtc(McpConfig.FilePath));
+
+    private (DateTime, DateTime, DateTime, DateTime) versions = ConnectionVersions();
+    internal bool ConnectionsChanged => versions != ConnectionVersions();
+
+    internal async Task RefreshConnectionsAsync(CancellationToken ct)
+    {
+        var next = ConnectionVersions();
+        if (next.Item1 != versions.Item1) Google = new GoogleConnector(_approver);
+        if (next.Item2 != versions.Item2) Mail = new MailConnector(_approver);
+        if (next.Item3 != versions.Item3) Services = new ServiceConnector(_approver);
+        if (next.Item4 != versions.Item4)
+        {
+            // Only refresh the built-in Figma endpoint. Other local commands require normal startup.
+            var entry = McpCatalog.Find("figma-desktop")!;
+            var slug = McpConfig.Slug(entry.Id);
+            var configured = McpConfig.Load().Servers.GetValueOrDefault(entry.Id);
+            if (configured is { Disabled: false } && configured.Url == entry.Url && configured.CatalogId == entry.Id
+                && (!_servers.TryGetValue(slug, out var previous) || previous.Error != null))
+            {
+                var client = new RemoteMcpClient(slug, new McpServerEntry { Url = entry.Url }, allowInteractiveAuth: false);
+                await client.StartAsync(ct);
+                if (previous != null) await previous.DisposeAsync();
+                _servers[slug] = client;
+            }
+        }
+        versions = next;
+    }
+
     /// <summary>Лимит сервера на инструменты десктопа (DeviceToolSanitizer.MaxTools).</summary>
     public const int MaxTools = 48;
 
-    public GoogleConnector Google { get; }
+    public GoogleConnector Google { get; private set; }
 
-    public MailConnector Mail { get; }
+    public MailConnector Mail { get; private set; }
 
     /// <summary>REST-сервисы РФ (Яндекс Диск, Telegram-бот, ВКонтакте, Битрикс24 …).</summary>
-    public ServiceConnector Services { get; }
+    public ServiceConnector Services { get; private set; }
 
     /// <summary>Встроенные инструменты, которые всегда идут отдельными схемами.</summary>
     private int BuiltinCount => Google.Tools.Count + Mail.Tools.Count + Services.Tools.Count;

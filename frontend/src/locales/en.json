@@ -252,7 +252,7 @@
     "githubRejected": "GitHub rejected the token — check its scopes and expiry.",
     "githubError": "Could not save the token. Try again later.",
     "githubCreate": "Create a token on GitHub",
-    "mcpTab": "MCP",
+    "mcpTab": "MCP plugins",
     "desktopTab": "Desktop",
     "appTab": "App",
     "appTitle": "ConexyAI for Android",

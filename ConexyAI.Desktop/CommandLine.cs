@@ -27,7 +27,7 @@ internal static class CommandLine
     /// </summary>
     private static readonly HashSet<string> OptionsWithValue = new(StringComparer.Ordinal)
     {
-        "--dir", "--url", "--key", "--proxy", "--name", "--effort",
+        "--dir", "--url", "--key", "--proxy", "--name", "--effort", "--connect",
         "--output-format", "--permission-mode", "--max-turns", "--agent", "--model", "--chat", "--timeout",
         "--url-base", "--header", "--env",
     };

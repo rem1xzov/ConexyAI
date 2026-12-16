@@ -252,7 +252,7 @@
     "githubRejected": "GitHub отклонил токен — проверьте права и срок действия.",
     "githubError": "Не удалось сохранить токен. Попробуйте позже.",
     "githubCreate": "Создать токен на GitHub",
-    "mcpTab": "MCP",
+    "mcpTab": "Плагины MCP",
     "desktopTab": "Десктоп",
     "appTab": "Приложение",
     "appTitle": "ConexyAI для Android",

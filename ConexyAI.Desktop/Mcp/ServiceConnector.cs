@@ -110,6 +110,26 @@ public sealed class ServiceConnector
 
     public void SaveCredentials(ServiceDef def, IReadOnlyDictionary<string, string> values)
     {
+        StageCredentials(def, values);
+        _state.Save(_statePath);
+    }
+
+    internal async Task<bool> CheckBeforeSaveAsync(ServiceDef def, IReadOnlyDictionary<string, string> values, CancellationToken ct)
+    {
+        if (def.CheckOp == null) return false;
+        StageCredentials(def, values);
+        try
+        {
+            var result = await CheckAsync(def, ct);
+            if (!result.Ok) return false;
+        }
+        finally { _state = ServicesState.Load(_statePath); }
+        SaveCredentials(def, values);
+        return true;
+    }
+
+    private void StageCredentials(ServiceDef def, IReadOnlyDictionary<string, string> values)
+    {
         var stored = new Dictionary<string, StoredValue>(StringComparer.Ordinal);
         foreach (var input in def.Inputs ?? [])
         {
@@ -118,7 +138,6 @@ public sealed class ServiceConnector
             stored[input.Name] = new StoredValue { Secret = input.Secret, Value = input.Secret ? SecretBox.Protect(value) : value };
         }
         _state.Services[def.Id] = stored;
-        _state.Save(_statePath);
     }
 
     public bool Remove(string id)
@@ -141,6 +160,16 @@ public sealed class ServiceConnector
             : op.Params?.Where(p => p.Required).ToDictionary(p => p.Name, p => p.Name == "query" ? "7707083893" : "1")
                 ?? new Dictionary<string, string>();
         var result = await InvokeAsync(def, op, args, null, ct, skipApproval: true);
+        if (!result.IsError && def.Id == "vk")
+        {
+            try
+            {
+                using var json = JsonDocument.Parse(result.Output);
+                if (json.RootElement.ValueKind != JsonValueKind.Object || !json.RootElement.TryGetProperty("response", out _))
+                    return (false, "ВКонтакте отклонил запрос.");
+            }
+            catch (JsonException) { return (false, "Некорректный ответ ВКонтакте."); }
+        }
         return (!result.IsError, result.IsError ? result.Output : "ключ принят");
     }
 

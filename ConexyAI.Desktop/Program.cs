@@ -779,7 +779,7 @@ static async Task<int> ChatAsync(string[] args)
     };
 
     var openVisual = args.Contains("--visual")
-                     || (!args.Contains("--console") && ClientConfig.LoadVisualDefault());
+                     || (!args.Contains("--console") && !args.Contains("--connect") && ClientConfig.LoadVisualDefault());
     if (openVisual)
         // CONSOLE_OWNERSHIP: окно уже открылось и спрятало консоль; сообщение о переключении — осознанный
         // ответ на команду/флаг пользователя, поэтому оно пишется в консоль даже в скрытом виде (Notice).
@@ -794,6 +794,13 @@ static async Task<int> ChatAsync(string[] args)
     await using var local = new LocalTools(approver) { ProjectDir = root };
     foreach (var line in await local.StartAsync(CancellationToken.None))
         Ui.Info("  " + line);
+    if (Option(args, "--connect") is { } pluginId)
+    {
+        if (ConnectCatalog.Find(BuildConnectItems(local), pluginId) is { } plugin)
+            await ConnectItemAsync(server, local, plugin);
+        else
+            Ui.Error("Неизвестный плагин. Откройте /connect для выбора.");
+    }
     // NEW_CHAT_ON_START: каждый запуск клиента — свежий чат. Раньше подхватывался последний чат этой
     // папки, и «Подключаюсь к …» продолжало вчерашнюю переписку вместо новой задачи. Прошлый чат никуда
     // не девается: он открывается через /chats (общие с сайтом).
@@ -2240,6 +2247,15 @@ static async Task ConnectMenuAsync(ServerClient server, LocalTools local)
 
         var options = new List<string> { "Найти по названию или теме…" };
         var actions = new List<Func<Task<bool>>> { () => ConnectSearchAsync(server, local, items) };
+        options.Add("Популярные плагины · Google, GitHub, Telegram, Figma…");
+        actions.Add(async () =>
+        {
+            string[] ids = ["google", "github", "telegram", "figma-desktop", "mail", "yandex_disk", "vk", "notion-oauth", "linear"];
+            var popular = ids.Select(id => ConnectCatalog.Find(items, id)).OfType<ConnectItem>().ToList();
+            if (await PickConnectItemAsync("Популярные плагины", "Google объединяет Gmail, Диск и Календарь. Для Figma включите локальный MCP в Figma Desktop.", popular) is { } choice)
+                await ConnectItemAsync(server, local, choice);
+            return true;
+        });
         if (connected.Count > 0)
         {
             options.Add($"Подключено ({connected.Count}) — управление");

@@ -295,14 +295,6 @@ public static class McpCatalog
             "Диалоги и контакты Intercom.",
             "https://mcp.intercom.com/mcp", "Бизнес и платежи", note: OAuthNote + " " + ForeignNote),
 
-        Remote("amplitude", "Amplitude",
-            "Продуктовая аналитика Amplitude: события, воронки, когорты.",
-            "https://mcp.amplitude.com/mcp", "Бизнес и платежи", note: OAuthNote + " " + ForeignNote),
-
-        Remote("mixpanel", "Mixpanel",
-            "Продуктовая аналитика Mixpanel: отчёты и события.",
-            "https://mcp.mixpanel.com/mcp", "Бизнес и платежи", note: OAuthNote + " " + ForeignNote),
-
         Remote("webflow", "Webflow",
             "Сайты и CMS Webflow.",
             "https://mcp.webflow.com/mcp", "Бизнес и платежи", note: OAuthNote + " " + ForeignNote),
@@ -438,10 +430,6 @@ public static class McpCatalog
             ],
             note: CommunityNote, community: true),
 
-        Remote("pagerduty", "PagerDuty",
-            "Инциденты, дежурства и сервисы PagerDuty.",
-            "https://mcp.pagerduty.com/mcp", "Разработка", note: OAuthNote + " " + ForeignNote),
-
         Remote("microsoft-learn", "Microsoft Learn",
             "Официальная документация Microsoft: .NET, Azure, Windows, Microsoft 365. Без ключа.",
             "https://learn.microsoft.com/api/mcp", "Разработка", note: ForeignNote),
@@ -453,10 +441,6 @@ public static class McpCatalog
         Remote("prisma", "Prisma",
             "Базы Prisma Postgres, миграции и схема.",
             "https://mcp.prisma.io/mcp", "Данные", note: OAuthNote + " " + ForeignNote),
-
-        Remote("planetscale", "PlanetScale",
-            "Базы PlanetScale (MySQL/Postgres): схема, ветки, запросы.",
-            "https://mcp.pscale.dev/mcp/planetscale", "Данные", note: OAuthNote + " " + ForeignNote),
 
         Npx("mongodb", "MongoDB (только чтение)",
             "Коллекции, схемы и запросы к вашей MongoDB (локальной или Atlas). Запись выключена.",
@@ -473,10 +457,6 @@ public static class McpCatalog
         Remote("netlify", "Netlify",
             "Сайты и деплои Netlify: сборки, окружения, функции.",
             "https://netlify-mcp.netlify.app/mcp", "Облака и инфраструктура", note: OAuthNote + " " + ForeignNote),
-
-        Remote("sanity", "Sanity",
-            "Контент и схемы Sanity CMS.",
-            "https://mcp.sanity.io", "Данные", note: OAuthNote + " " + ForeignNote),
 
         RemoteSse("square", "Square",
             "Платежи, каталог и заказы Square.",

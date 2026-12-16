@@ -48,6 +48,7 @@ export async function cancelTelegramLogin(): Promise<void> {
 }
 
 export interface DesktopClientInfo {
+  googleClientId?: string | null;
   downloadUrl: string;
   platform: string;
   /** Актуальная версия клиента (последний релиз), null — неизвестна. */

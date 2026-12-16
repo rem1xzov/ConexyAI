@@ -53,6 +53,11 @@ if (isVisualDesktopDocument(window.location.pathname)) {
   // пятен) — визуально как референс DeepSeek Harness; обычный сайт и приложение его не видят.
   // Тема включается в App только для вкладки агента; здесь помечаем само окно (общие правила окна).
   document.documentElement.dataset.visualDesktopWindow = 'true';
+  const bridge = /^#plugins=(\d{1,5}\.[A-F0-9]{64})$/.exec(location.hash);
+  if (bridge) {
+    history.replaceState(history.state, '', location.pathname + location.search);
+    sessionStorage.setItem('plugin-window', bridge[1]);
+  }
 }
 
 // ISLAND_WINDOW: окно-компаньон демона (`/island`). Заголовок нужен клиенту, чтобы найти это окно
