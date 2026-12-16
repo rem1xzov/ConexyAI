@@ -167,6 +167,8 @@ services:
       # AGENT_PROXY: исходящий прокси для чтения страниц и браузера агента: http://user:pass@host:port.
       # Задаётся только в .env на сервере. Пусто — без прокси.
       AgentProxy__Url: ${AGENT_PROXY_URL:-}
+      # По умолчанию используем общий прокси. Явно пустой MCP_USER_PROXY_URL включает прямое подключение.
+      Mcp__UserProxyUrl: ${MCP_USER_PROXY_URL-${AGENT_PROXY_URL:-}}
       WebSearch__JsonSeoApiKey: ${JSONSEO_API_KEY:-}
       WebSearch__JsonSeoEndpoint: ${JSONSEO_ENDPOINT:-https://jsonseo.ru/api/yandex}
       SpeechKit__ApiKey: ${SPEECHKIT_API_KEY:-}

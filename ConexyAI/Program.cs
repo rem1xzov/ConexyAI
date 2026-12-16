@@ -435,9 +435,14 @@ builder.Services.AddHttpClient(McpRegistryFactory.OperatorHttpClientName, client
 // SEC_MCP_SSRF: личные MCP-серверы пользователя — URL недоверенный. Без редиректов и с пиннингом
 // проверенного публичного IP в ConnectCallback: иначе http://docker-socket-proxy:2375/... из настроек
 // пользователя превращался в POST в Docker API изнутри бэкенда.
+// Keep operator tools and web browsing on their existing route. An empty override
+// selects the direct, address-pinned transport for personal MCP and its OAuth calls.
+var userMcpProxy = builder.Configuration["Mcp:UserProxyUrl"] is { } userProxyUrl
+    ? new ConexyAI.Configuration.AgentProxyOptions { Url = userProxyUrl }.CreateWebProxy()
+    : mcpProxy;
 builder.Services.AddHttpClient(McpRegistryFactory.UserHttpClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)
     .ConfigurePrimaryHttpMessageHandler(sp =>
-        McpRegistryFactory.CreateUserHandler(sp.GetRequiredService<ConexyAI.Service.Web.PublicUrlGuard>(), mcpProxy));
+        McpRegistryFactory.CreateUserHandler(sp.GetRequiredService<ConexyAI.Service.Web.PublicUrlGuard>(), userMcpProxy));
 builder.Services.AddSingleton<IMcpRegistryFactory, McpRegistryFactory>();
 // MCP_OAUTH: добавлено 2026-11-03 — авторизация MCP-сервера в браузере (OAuth 2.1 + PKCE).
 // Публичный адрес сайта для redirect_uri: MCP_OAUTH_PUBLIC_BASE_URL или McpOAuth:PublicBaseUrl.
