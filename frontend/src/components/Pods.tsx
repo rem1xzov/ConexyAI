@@ -110,7 +110,9 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
             aria-labelledby="pod-title"
             onCancel={(e) => {
               e.preventDefault();
-              back();
+              const collapse = dialog.current?.querySelector<HTMLButtonElement>('.pod-collapse');
+              if (collapse) collapse.click();
+              else back();
             }}
             onClick={(e) => {
               if (e.target === dialog.current) close();

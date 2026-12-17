@@ -42,6 +42,11 @@ class VoiceSession {
   private synth = Promise.resolve();
   private joined = false;
   private muted = false;
+  private silent = false;
+  silence(value: boolean) {
+    this.silent = value;
+    if (value) this.interrupt();
+  }
   private asTask = false;
   private get path() {
     return this.url + '/calls/' + this.id;
@@ -223,6 +228,14 @@ class VoiceSession {
       this.status('workError');
       return;
     }
+    if (this.silent) {
+      this.consumed = m.answer?.length ?? 0;
+      if (m.state === 'done') {
+        this.current = '';
+        this.status('listening');
+      }
+      return;
+    }
     const rest = (m.answer ?? '').slice(this.consumed);
     const end =
       m.state === 'done'
@@ -304,6 +317,7 @@ export function usePodCall(
   const session = useRef<VoiceSession>();
   const [active, setActive] = useState(false);
   const [status, setStatus] = useState<Status>('connecting');
+  const [silent, setSilent] = useState(false);
   const [muted, setMuted] = useState(false);
   const [task, setTask] = useState(false);
   const [duration, setDuration] = useState(0);
@@ -312,6 +326,7 @@ export function usePodCall(
     session.current = undefined;
     setActive(false);
     setMuted(false);
+    setSilent(false);
     setTask(false);
   }
   async function start() {
@@ -367,6 +382,12 @@ export function usePodCall(
     mute: () => {
       session.current?.mute(!muted);
       setMuted(!muted);
+    },
+    silent,
+    toggleAudio: () => {
+      session.current?.silence(!silent);
+      if (!silent && status === 'speaking') setStatus('listening');
+      setSilent(!silent);
     },
     toggleTask: () => {
       session.current?.task(!task);

@@ -1,5 +1,13 @@
 {
   "pods": {
+    "minimizeCall": "Minimize call",
+    "expandCall": "Expand call",
+    "micOff": "Microphone off",
+    "audio": "Audio",
+    "soundOff": "Turn sound off",
+    "soundOn": "Turn sound on",
+    "microphone": "Microphone",
+    "end": "End",
     "call": "Call",
     "startCall": "Start call",
     "callPrivacy": "Speech is sent for recognition. Only the transcript is saved. You can delete it from the call card.",

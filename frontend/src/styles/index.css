@@ -15539,3 +15539,53 @@ html[data-theme="light"] .pod-window .pod-floating button.hangup { color: white;
 @media (max-width: 400px) {
   .pod-window .pod-chat .pod-answer { max-width: calc(100% - 34px); }
 }
+
+.pod-window:has(.pod-dial) {
+  width: 100vw; height: 100dvh; max-width: none; max-height: none;
+  padding: 0; border: 0; border-radius: 0; background: #300475; color: white;
+}
+.pod-dial {
+  --text: white;
+  --surface-solid: #251338;
+  position: relative; flex: 1; display: flex; flex-direction: column; align-items: center;
+  overflow: auto; text-align: center;
+  padding: calc(env(safe-area-inset-top, 0px) + 6dvh) 8px calc(env(safe-area-inset-bottom, 0px) + 7dvh);
+  background:
+    radial-gradient(ellipse 52% 80% at 0% 8%, #d2c2d080, transparent 80%),
+    radial-gradient(ellipse 46% 65% at 100% 20%, #caacd66e, transparent 85%),
+    radial-gradient(ellipse at 2% 100%, #7431b5, transparent 65%),
+    linear-gradient(155deg, #71449e, #500e9d 42%, #220068);
+}
+.pod-window .pod-dial .pod-collapse {
+  position: absolute; left: 20px; top: calc(env(safe-area-inset-top, 0px) + 5dvh);
+  width: 44px; height: 44px; display: grid; place-items: center;
+  border-radius: 50%; background: #ffffff29;
+}
+.pod-collapse svg { width: 22px; }
+.pod-caller { display: flex; flex-direction: column; align-items: center; max-width: min(86%, 440px); }
+.pod-window .pod-caller h2 { font-size: 20px; color: inherit; margin: 4px 0 0; line-height: 1.3; overflow-wrap: anywhere; }
+.pod-caller time { margin-top: 5dvh; font-size: 26px; font-variant-numeric: tabular-nums; }
+.pod-caller [role=status] { font-size: 14px; opacity: .8; margin-top: 6px; }
+.pod-dial-controls {
+  width: min(100%, 410px); display: grid; grid-template-columns: repeat(3, 1fr);
+  margin-top: auto; padding-top: 20px;
+}
+.pod-window .pod-dial-controls button {
+  display: flex; flex-direction: column; gap: 9px; align-items: center;
+  font-size: clamp(13px, 3.6vw, 15px); padding: 0; background: transparent;
+}
+.pod-dial-controls span {
+  width: clamp(62px, 19vw, 76px); aspect-ratio: 1; display: grid; place-items: center;
+  background: #ffffff29; border-radius: 50%; transition: transform .15s, background .15s;
+}
+.pod-dial-controls .pod-end span { background: #e83231; }
+.pod-dial-controls button:last-child[aria-pressed=true] span,
+.pod-dial-controls button:first-child[aria-pressed=false] span { background: white; color: #431474; }
+.pod-dial-controls button:active span { transform: scale(.93); }
+.pod-dial-controls button:hover span { filter: brightness(1.15); }
+@media (max-height: 520px) {
+  .pod-dial { padding-block: 12px; }
+  .pod-caller time { margin-top: 6px; }
+  .pod-dial-controls span { width: 54px; }
+  .pod-dial-controls { padding-top: 8px; }
+}

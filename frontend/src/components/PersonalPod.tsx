@@ -1,3 +1,4 @@
+import { PodCallScreen } from './PodCallScreen';
 import { usePodCall, callTime } from '../hooks/usePodCall';
 import { saveBlobFile } from '../utils/download';
 import { useEffect, useRef, useState } from 'react';
@@ -94,6 +95,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   const [suggestion, setSuggestion] = useState<{ prompt: string; minutes: number }>();
   const [draft, setDraft] = useState('');
   const [more, setMore] = useState(false);
+  const [compact, setCompact] = useState(false);
   const [consent, setConsent] = useState(false);
   const [expanded, setExpanded] = useState('');
   const [task, setTask] = useState(false);
@@ -147,7 +149,15 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   useEffect(() => {
     if (view === 'chat' && list.current && nearEnd.current)
       list.current.scrollTop = list.current.scrollHeight;
-  }, [last?.id, last?.answer, last?.state, view, data?.messages.filter((m) => m.state === 'running').length]);
+  }, [
+    compact,
+    call.active,
+    last?.id,
+    last?.answer,
+    last?.state,
+    view,
+    data?.messages.filter((m) => m.state === 'running').length,
+  ]);
   useEffect(() => {
     if (!file?.type.startsWith('audio/')) {
       setPreview('');
@@ -270,6 +280,8 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   const completed = new Set(
     data?.messages.filter((m) => m.kind === 'call' && m.finished).map((m) => m.request),
   );
+  if (call.active && !compact)
+    return <PodCallScreen pod={pod} call={call} minimize={() => setCompact(true)} />;
   const actions = ['task', 'schedule', 'memory', 'plugins', 'temporary', 'settings'];
   return (
     <>
@@ -317,6 +329,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
               setMore(false);
               setTask(false);
               setGrant('');
+              setCompact(false);
               void call.start();
             }}
           >
@@ -326,9 +339,9 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
       )}
       {call.active && (
         <div className="pod-live">
-          <div role="status">
-            {l(call.status)} <time>{callTime(call.duration)}</time>
-          </div>
+          <button onClick={() => setCompact(false)} aria-label={l('expandCall')}>
+            {l('expandCall')} · {l(call.status)} · {callTime(call.duration).padStart(5, '0')}
+          </button>
           <div>
             <button aria-pressed={call.muted} disabled={call.status === 'connecting'} onClick={call.mute}>
               <MicIcon size={16} /> {l(call.muted ? 'unmute' : 'mute')}
