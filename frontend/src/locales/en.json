@@ -1,6 +1,7 @@
 {
   "pods": {
     "githubCheck": {
+      "failureDetail": "Job / step",
       "title": "Check a build later",
       "help": "Checks the latest run on the default branch once, even if you close the chat. Push notification only for a confirmed failure.",
       "loading": "Loading checks…",

@@ -16,6 +16,7 @@ type Check = {
   checkedAt?: string;
   status: Status;
   runUrl?: string;
+  failureDetail?: string;
   delivery?: 'pending' | 'sent' | 'off' | 'failed' | 'unknown';
 };
 type CheckList = { connected: boolean; checks: Check[] };
@@ -148,6 +149,7 @@ export function PodGitHubCheck({ pod, focusCheckId }: { pod: ReleasePod; focusCh
                   <small>{time(check.checkedAt || check.due)}</small>
                   {check.repo !== pod.repo || check.workflow !== pod.workflow
                     ? <small>{check.repo} · {check.workflow}</small> : null}
+                  {check.status === 'failed' && check.failureDetail && <small>{l('failureDetail')}: {check.failureDetail}</small>}
                   {check.status === 'failed' && check.delivery && <small>{l('delivery.' + check.delivery)}</small>}
                 </div>
                 {check.status === 'queued' && <button className="pod-btn" disabled={busy || loadError} type="button" onClick={() => void act(check)}>{l('cancel')}</button>}
