@@ -151,7 +151,7 @@ export function PodGitHubCheck({ pod, focusCheckId }: { pod: ReleasePod; focusCh
                   {check.status === 'failed' && check.delivery && <small>{l('delivery.' + check.delivery)}</small>}
                 </div>
                 {check.status === 'queued' && <button className="pod-btn" disabled={busy || loadError} type="button" onClick={() => void act(check)}>{l('cancel')}</button>}
-                {link && <a href={link} target="_blank" rel="noopener noreferrer">{l('openRun')} ↗</a>}
+                {link && <a className="pod-github-check__run" href={link} target="_blank" rel="noopener noreferrer">{l('openRun')}</a>}
               </li>
             );
           })}
