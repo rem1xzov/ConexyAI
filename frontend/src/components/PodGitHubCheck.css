@@ -1,0 +1,26 @@
+.pod-github-check { margin-block: 12px; }
+.pod-github-check .pod-panel__title { min-width: 0; overflow-wrap: anywhere; }
+.pod-github-check__schedule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.pod-github-check__schedule .pod-btn { min-height: 44px; }
+.pod-github-check__history { margin: 0; padding: 0; list-style: none; }
+.pod-github-check__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 0 0;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.pod-github-check__row strong, .pod-github-check__row small { display: block; }
+.pod-github-check__row small { color: var(--muted); margin-block: 2px; }
+@media (max-width: 400px) {
+  .pod-github-check__schedule { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+}

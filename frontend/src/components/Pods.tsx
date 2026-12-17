@@ -1,3 +1,4 @@
+import { PodGitHubCheck } from './PodGitHubCheck';
 import { PersonalPod } from './PersonalPod';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -84,7 +85,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
       return;
     }
     select(target.split(':')[1]);
-    setScreen('chat');
+    setScreen(target.endsWith(':github-checks') ? 'activity' : 'chat');
     setOpen(true);
   }, [target, enabled]);
 
@@ -458,6 +459,8 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                           <strong>{pod.workflow}</strong>
                           <span className="pod-meta">{next(pod)}</span>
                         </div>
+                        {pod.repo && pod.workflow && <PodGitHubCheck key={pod.id} pod={pod}
+                          focusCheckId={target?.endsWith(':github-checks') ? target.split(':')[2] : undefined} />}
                         {!pod.runs.length && (
                           <div className="pod-empty">
                             <span className="pod-empty__icon">

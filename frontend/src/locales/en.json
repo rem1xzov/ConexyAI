@@ -1,5 +1,39 @@
 {
   "pods": {
+    "githubCheck": {
+      "title": "Check a build later",
+      "help": "Checks the latest run on the default branch once, even if you close the chat. Push notification only for a confirmed failure.",
+      "loading": "Loading checks…",
+      "loadError": "Couldn’t load the checks. Retrying…",
+      "connect": "Connect GitHub in your account to schedule a build check.",
+      "alreadyChecked": "This check is no longer waiting.",
+      "activeExists": "One check is already scheduled for this Pod.",
+      "actionError": "Couldn’t confirm the change. Check the list or retry.",
+      "delay": "Check in (minutes)",
+      "schedule": "Schedule check",
+      "history": "Build checks",
+      "cancel": "Cancel check",
+      "openRun": "Open run",
+      "state": {
+        "queued": "Scheduled for",
+        "failed": "Build failed",
+        "success": "Build passed",
+        "in_progress": "Still running at check time",
+        "no_run": "No run found",
+        "other": "Run ended without a confirmed failure",
+        "access": "No access to this workflow",
+        "unavailable": "GitHub check unavailable",
+        "cancelled": "Check cancelled",
+        "plan": "Plan no longer includes Pods"
+      },
+      "delivery": {
+        "pending": "Notification pending",
+        "sent": "Notification sent",
+        "off": "Push notifications are off",
+        "failed": "Notification could not be sent",
+        "unknown": "Notification delivery not confirmed"
+      }
+    },
     "avatars": {
       "customize": "Customize avatar",
       "style": "Avatar style",
@@ -206,7 +240,7 @@
     "assistantSection": "Assistant",
     "moreSection": "More",
     "allPodsHint": "Back to all assistants",
-    "activityMenuHint": "GitHub releases and runs",
+    "activityMenuHint": "Releases and scheduled build checks",
     "tasksMenuHint": "Tasks Pod runs in the background",
     "scheduleMenuHint": "Reminders and recurring digests",
     "memoryMenuHint": "Facts, preferences and instructions",
