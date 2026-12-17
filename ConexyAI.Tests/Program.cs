@@ -27,9 +27,48 @@ using Npgsql;
 if (args.Length > 0 && args[0] == "eval")
     return await AgentEval.RunAsync(args.Skip(1).ToArray());
 
+// PODS_FOCUSED: `dotnet run --project ConexyAI.Tests -- pods` runs only the Pods suites. The full
+// default suite still runs everything below; PODS_TEST_PG is required for the PostgreSQL suites.
+if (args.Length > 0 && args[0] == "pods")
+{
+    int podFailures = 0;
+    async Task RunPodAsync(string name, Func<Task> test)
+    {
+        try
+        {
+            await test();
+            Console.WriteLine("PASS  " + name);
+        }
+        catch (Exception ex)
+        {
+            podFailures++;
+            Console.WriteLine("FAIL  " + name);
+            Console.WriteLine("      " + ex.GetType().Name + ": " + ex.Message);
+            if (Environment.GetEnvironmentVariable("CONEXY_TEST_TRACE") == "1") Console.WriteLine(ex);
+        }
+    }
+    await RunPodAsync("Pods UTC intervals across DST and time zone changes", PodTests.Dst);
+    if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")))
+    {
+        Console.WriteLine("SKIP  Pods suites requiring PostgreSQL (set PODS_TEST_PG)");
+    }
+    else
+    {
+        await RunPodAsync("Pods PostgreSQL", PodTests.Run);
+        await RunPodAsync("Pods plan entitlement and unlimited worker", PodTests.Plan);
+        await RunPodAsync("Pods desktop Google tools and catalog", PodTests.DesktopGoogle);
+        await RunPodAsync("Pods run_agent tool", PodTests.Agents);
+    }
+    Console.WriteLine(podFailures == 0 ? "PODS TESTS PASSED" : $"PODS TESTS FAILED: {podFailures}");
+    return podFailures == 0 ? 0 : 1;
+}
+
 int failures = 0;
 await RunAsync("Pods UTC intervals across DST and time zone changes", PodTests.Dst);
 await RunOrSkipAsync("Pods PostgreSQL", PodTests.Run, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
+await RunOrSkipAsync("Pods plan entitlement and unlimited worker", PodTests.Plan, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
+await RunOrSkipAsync("Pods desktop Google tools and catalog", PodTests.DesktopGoogle, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
+await RunOrSkipAsync("Pods run_agent tool", PodTests.Agents, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
 
 await RunAsync("UpdateAsync avoids ChangeTracker conflict when entity is already tracked", TestUpdateAsyncAvoidsTrackingConflictAsync);
 await RunAsync("ExecuteAsync reuses an owned session and updates in place", TestExecuteAsyncReuseOwnedSessionAsync);

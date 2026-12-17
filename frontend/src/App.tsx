@@ -4504,6 +4504,7 @@ export default function App() {
       <Sidebar
         podTarget={podTarget}
         clearPodTarget={() => setPodTarget(undefined)}
+        podsEnabled={orchestraAvailable}
         open={sidebarOpen}
         activeTab={activeTab}
         search={search}

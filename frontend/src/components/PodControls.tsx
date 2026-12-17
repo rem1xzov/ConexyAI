@@ -39,6 +39,7 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
   const [saved, setSaved] = useState(false);
   const [editing, edit] = useState<PodSchedule>();
   const [google, setGoogle] = useState(false);
+  const [desktopSources, setDesktopSources] = useState<string[]>([]);
   const [memory, setMemory] = useState(data.pod.memory);
   const [repeat, setRepeat] = useState(false);
   const [resource, setResource] = useState('');
@@ -48,7 +49,10 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
     if (view === 'plugins')
       void http
         .get('/pods/catalog')
-        .then((r) => setGoogle(r.data.google))
+        .then((r) => {
+          setGoogle(Boolean(r.data.google));
+          setDesktopSources(Array.isArray(r.data.desktopSources) ? r.data.desktopSources : []);
+        })
         .catch(failed);
   }, [view]);
   async function act(work: () => Promise<unknown>) {
@@ -166,12 +170,15 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
   if (view === 'plugins')
     return (
       <div className="pod-controls__stack">
-        <div className={'pod-notice' + (google ? '' : ' pod-notice--warn')}>
+        <div className={'pod-notice' + (google || desktopSources.length ? '' : ' pod-notice--warn')}>
           <PlugIcon size={17} />
-          <span>{l(google ? 'readOnly' : 'noGoogle')}</span>
+          <span>
+            {desktopSources.length ? l('desktopGoogle') : google ? l('readOnly') : l('noGoogle')}
+          </span>
         </div>
         {['gmail', 'calendar', 'docs'].map((source) => {
           const g = data.grants.find((item) => item.source === source);
+          const fromDesktop = desktopSources.includes(source);
           const icon =
             source === 'gmail' ? (
               <GlobeIcon size={18} />
@@ -192,6 +199,9 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
                   <span className={'pod-badge' + (g.account.startsWith('?') ? '' : ' pod-badge--ok')}>
                     {g.account.startsWith('?') ? l('waiting') : l('connected')}
                   </span>
+                )}
+                {!g && fromDesktop && (
+                  <span className="pod-badge pod-badge--ok">{l('viaDesktop')}</span>
                 )}
               </div>
               {g ? (
@@ -221,7 +231,7 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
                     </button>
                   </div>
                 </>
-              ) : google ? (
+              ) : fromDesktop ? null : google ? (
                 <>
                   {source === 'docs' && (
                     <label className="pod-field">
@@ -433,19 +443,21 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
                 required
               />
             </label>
-            <label className="pod-field">
-              <span className="pod-field__label">{l('source')}</span>
-              <select name="source" defaultValue={editing?.grantId ?? ''}>
-                <option value="">{l('history')}</option>
-                {data.grants
-                  .filter((g) => g.account && !g.account.startsWith('?'))
-                  .map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.source} · {g.resource}
-                    </option>
-                  ))}
-              </select>
-            </label>
+            {data.grants.some((g) => g.account && !g.account.startsWith('?')) && (
+              <label className="pod-field">
+                <span className="pod-field__label">{l('source')}</span>
+                <select name="source" defaultValue={editing?.grantId ?? ''}>
+                  <option value="">{l('history')}</option>
+                  {data.grants
+                    .filter((g) => g.account && !g.account.startsWith('?'))
+                    .map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.source} · {g.resource}
+                      </option>
+                    ))}
+                </select>
+              </label>
+            )}
           </>
         )}
         <p className="pod-hint">

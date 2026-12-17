@@ -200,15 +200,6 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
                         label(page === 'create' ? 'newPod' : page)
                       )}
                     </h2>
-                    {page === 'list' && (
-                      <button
-                        className="pod-round pod-round--accent"
-                        aria-label={label('create')}
-                        onClick={create}
-                      >
-                        <PlusIcon size={20} />
-                      </button>
-                    )}
                     {page === 'activity' && (
                       <button
                         className="pod-round"

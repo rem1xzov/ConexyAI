@@ -12,6 +12,7 @@ public partial class PodsController
     [HttpGet("{id:guid}/conversation")]
     public async Task<IActionResult> Conversation(Guid id, Guid? thread, CancellationToken ct)
     {
+        if (await Gate(ct) is { } denied) return denied;
         var pod = await Mine.Where(p => p.Id == id).Select(p => new
         {
             p.Instructions,
@@ -20,7 +21,9 @@ public partial class PodsController
             p.BackgroundPaused
         }).SingleOrDefaultAsync(ct);
         if (pod == null) return NotFound();
-        var messages = await db.PodWork.Where(m => m.PodId == id && m.Thread == thread)
+        // CALLS_REMOVED: old voice-call rows and their transcripts are no longer part of conversation.
+        var messages = await db.PodWork.Where(m => m.PodId == id && m.Thread == thread &&
+                m.Kind != "call" && m.CallId == null)
             .OrderByDescending(m => m.Created).Take(100).Select(m => new
             {
                 m.Id,
@@ -51,6 +54,7 @@ public partial class PodsController
     [HttpPut("{id:guid}/memory")]
     public async Task<IActionResult> Remember(Guid id, Notes input, CancellationToken ct)
     {
+        if (await Gate(ct) is { } denied) return denied;
         if (input.Instructions.Length > 4000 || input.Memory.Length > 8000) return BadRequest();
         return await Mine.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
             .SetProperty(p => p.Instructions, input.Instructions)
@@ -64,6 +68,7 @@ public partial class PodsController
     [HttpPost("{id:guid}/messages"), RequestSizeLimit(8_000_000)]
     public async Task<IActionResult> Send(Guid id, Message input, CancellationToken ct)
     {
+        if (await Gate(ct) is { } denied) return denied;
         if (input.Kind is not ("chat" or "task") || input.Request == Guid.Empty ||
             input.Prompt.Contains((char)0) || input.Prompt.Length > 12000 || input.Transcript?.Length > 6000 ||
             input.Thread != null && (input.Kind != "chat" || input.GrantId != null)) return BadRequest();
@@ -132,6 +137,7 @@ public partial class PodsController
     [HttpGet("{id:guid}/answers/{work:guid}/{format}")]
     public async Task<IActionResult> Export(Guid id, Guid work, string format, CancellationToken ct)
     {
+        if (await Gate(ct) is { } denied) return denied;
         var answer = await db.PodWork.Where(m => m.PodId == id && m.Id == work && m.Pod.Owner == User.GetUserId() &&
             m.State == "done").Select(m => m.Answer).SingleOrDefaultAsync(ct);
         if (answer == null) return NotFound();
@@ -144,6 +150,7 @@ public partial class PodsController
     [HttpGet("{id:guid}/files/{work:guid}")]
     public async Task<IActionResult> Download(Guid id, Guid work, CancellationToken ct)
     {
+        if (await Gate(ct) is { } denied) return denied;
         var file = await db.PodWork.Where(m => m.Id == work && m.PodId == id && m.File != null &&
             Mine.Any(p => p.Id == m.PodId)).Select(m => new { m.File!.Data, m.Mime, m.FileName }).SingleOrDefaultAsync(ct);
         if (file == null) return NotFound();
@@ -153,20 +160,27 @@ public partial class PodsController
     }
 
     [HttpPost("{id:guid}/messages/{work:guid}/first")]
-    public async Task<IActionResult> Prioritize(Guid id, Guid work, CancellationToken ct) =>
-        await db.PodWork.Where(m => m.Id == work && m.PodId == id && Mine.Any(p => p.Id == id)
+    public async Task<IActionResult> Prioritize(Guid id, Guid work, CancellationToken ct)
+    {
+        if (await Gate(ct) is { } denied) return denied;
+        return await db.PodWork.Where(m => m.Id == work && m.PodId == id && Mine.Any(p => p.Id == id)
             && m.State == "queued" && m.Kind == "task").ExecuteUpdateAsync(s => s
             .SetProperty(m => m.Due, DateTime.UtcNow.AddYears(-1)), ct) == 1 ? NoContent() : NotFound();
+    }
 
     [HttpDelete("{id:guid}/messages/{work:guid}")]
-    public async Task<IActionResult> Cancel(Guid id, Guid work, CancellationToken ct) =>
-        await db.PodWork.Where(m => m.Id == work && m.PodId == id && Mine.Any(p => p.Id == id)
+    public async Task<IActionResult> Cancel(Guid id, Guid work, CancellationToken ct)
+    {
+        if (await Gate(ct) is { } denied) return denied;
+        return await db.PodWork.Where(m => m.Id == work && m.PodId == id && Mine.Any(p => p.Id == id)
             && (m.State == "queued" || m.State == "running")).ExecuteUpdateAsync(s => s
             .SetProperty(m => m.State, "stopped").SetProperty(m => m.Finished, DateTime.UtcNow), ct) == 1 ? NoContent() : NotFound();
+    }
 
     [HttpDelete("{id:guid}/temporary/{thread:guid}")]
     public async Task<IActionResult> ForgetThread(Guid id, Guid thread, CancellationToken ct)
     {
+        if (await Gate(ct) is { } denied) return denied;
         await db.PodWork.Where(m => m.PodId == id && m.Thread == thread && Mine.Any(p => p.Id == id)).ExecuteDeleteAsync(ct);
         return NoContent();
     }
@@ -176,6 +190,7 @@ public partial class PodsController
     [HttpPut("{id:guid}/schedules/{key:guid}")]
     public async Task<IActionResult> SetSchedule(Guid id, Guid key, ScheduleInput input, CancellationToken ct)
     {
+        if (await Gate(ct) is { } denied) return denied;
         if ((input.Minutes != 0 && input.Minutes is < 15 or > 525600) || input.Next <= DateTimeOffset.UtcNow ||
             input.Next > DateTimeOffset.UtcNow.AddYears(5) || string.IsNullOrWhiteSpace(input.Prompt) ||
             input.Prompt.Length > 4000 || !TimeZoneInfo.TryFindSystemTimeZoneById(input.Zone, out _) ||
@@ -203,6 +218,7 @@ public partial class PodsController
     [HttpPost("{id:guid}/schedules/{key:guid}/{actionName}")]
     public async Task<IActionResult> Control(Guid id, Guid key, string actionName, CancellationToken ct)
     {
+        if (await Gate(ct) is { } denied) return denied;
         var row = db.PodSchedules.Where(s => s.PodId == id && s.Id == key && Mine.Any(p => p.Id == id));
         if (actionName == "now") row = row.Where(s => !s.Paused && !s.Pod.BackgroundPaused);
         var count = actionName switch
@@ -216,7 +232,10 @@ public partial class PodsController
     }
 
     [HttpPut("{id:guid}/background")]
-    public async Task<IActionResult> Background(Guid id, bool paused, CancellationToken ct) =>
-        await Mine.Where(p => p.Id == id).ExecuteUpdateAsync(s => s.SetProperty(p => p.BackgroundPaused, paused), ct) == 1
+    public async Task<IActionResult> Background(Guid id, bool paused, CancellationToken ct)
+    {
+        if (await Gate(ct) is { } denied) return denied;
+        return await Mine.Where(p => p.Id == id).ExecuteUpdateAsync(s => s.SetProperty(p => p.BackgroundPaused, paused), ct) == 1
             ? NoContent() : NotFound();
+    }
 }

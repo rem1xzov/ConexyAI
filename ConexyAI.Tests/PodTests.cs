@@ -1,8 +1,13 @@
 using System.Net;
 using System.Security.Claims;
+using System.Text.Json;
+using ConexyAI.Contract;
 using ConexyAI.Controller;
 using ConexyAI.DbContext;
+using ConexyAI.Entity;
+using ConexyAI.Model;
 using ConexyAI.Service;
+using ConexyAI.Service.Device;
 using ConexyAI.Service.Push;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -80,10 +85,11 @@ internal static class PodTests
     public static async Task Run()
     {
         var cs = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("PODS_TEST_PG")!)
-        { Database = "podtest_" + Guid.NewGuid().ToString("N") };
+            { Database = "podtest_" + Guid.NewGuid().ToString("N") };
         var options = new DbContextOptionsBuilder<DbConexy>().UseNpgsql(cs.ConnectionString).Options;
         await using var db = new DbConexy(options);
         var owner = Guid.NewGuid();
+        var otherId = Guid.NewGuid();
         var source = new Source();
         var push = new Push();
         using var http = new HttpClient(source);
@@ -108,10 +114,12 @@ internal static class PodTests
         try
         {
             await db.Database.MigrateAsync();
+            await AddUser(db, owner, SubscriptionTier.ProMax);
+            await AddUser(db, otherId, SubscriptionTier.ProMax);
             var api = Api(owner);
             var id = (Guid)((OkObjectResult)await api.Create(new("Test", "org/repo", "build.yml", 1), default)).Value!;
             db.ChangeTracker.Clear();
-            var other = Api(Guid.NewGuid());
+            var other = Api(otherId);
             Check(await other.Run(id, Guid.NewGuid(), default) is NotFoundResult &&
                 !((System.Collections.IEnumerable)((OkObjectResult)await other.List(default)).Value!).Cast<object>().Any(), "ownership");
             Check(await other.Edit(id, new("Other", 12), default) is NotFoundResult, "profile ownership");
@@ -260,5 +268,542 @@ internal static class PodTests
             Check(await db.PodWork.AnyAsync(m => m.Request == lost && m.State == "done" && m.Finished != null), "lost heartbeat");
         }
         finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    public static async Task Plan()
+    {
+        var options = NewOptions();
+        await using var db = new DbConexy(options);
+        try
+        {
+            await db.Database.MigrateAsync();
+
+            // HTTP plan gate: only ProMax/Ultra/Admin (or an admin account) are allowed.
+            foreach (var (tier, admin, expired, allowed) in new[]
+            {
+                (SubscriptionTier.Free, false, false, false),
+                (SubscriptionTier.Go, false, false, false),
+                (SubscriptionTier.Pro, false, false, false),
+                (SubscriptionTier.ProMax, false, false, true),
+                (SubscriptionTier.Ultra, false, false, true),
+                (SubscriptionTier.Admin, false, false, true),
+                (SubscriptionTier.ProMax, false, true, false),
+                (SubscriptionTier.Free, true, false, true)
+            })
+            {
+                var userId = Guid.NewGuid();
+                await AddUser(db, userId, tier, admin, expired ? DateTime.UtcNow.AddMinutes(-1) : null);
+                var response = await Api(db, userId).List(default);
+                if (allowed)
+                {
+                    Ensure(response is OkObjectResult, $"tier {tier} (admin={admin}) must be allowed");
+                }
+                else
+                {
+                    Ensure(response is ObjectResult { StatusCode: 403 }, $"tier {tier} (admin={admin}) must be 403");
+                    using var body = JsonDocument.Parse(JsonSerializer.Serialize(((ObjectResult)response).Value));
+                    Ensure(body.RootElement.GetProperty("code").GetString() == PodsEntitlement.Code &&
+                           body.RootElement.GetProperty("message").GetString() == PodsEntitlement.Message, "403 JSON contract");
+                }
+            }
+
+            var proId = Guid.NewGuid();
+            await AddUser(db, proId, SubscriptionTier.Pro);
+            var proApi = Api(db, proId);
+            Ensure(await proApi.Personal(new("Blocked", 0), default) is ObjectResult { StatusCode: 403 }, "denied create is 403");
+            Ensure(!await db.Pods.AnyAsync(p => p.Owner == proId), "denied create persisted nothing");
+            var proPod = new ReleasePod { Name = "Pro", Owner = proId, Repo = "", Workflow = "", Minutes = 0 };
+            db.Pods.Add(proPod);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            Ensure(await proApi.Conversation(proPod.Id, null, default) is ObjectResult { StatusCode: 403 }, "denied conversation is 403");
+            Ensure(await proApi.Send(proPod.Id, new PodsController.Message(Guid.NewGuid(), "Привет"), default) is ObjectResult { StatusCode: 403 }, "denied send is 403");
+            var sources = MakeSources(db, new Google());
+            var catalog = new PodSourcesController(db, sources) { ControllerContext = proApi.ControllerContext };
+            Ensure(await catalog.Catalog(default) is ObjectResult { StatusCode: 403 }, "denied catalog is 403");
+
+            // Worker: queued and scheduled jobs of a downgraded owner become "plan" without a model call.
+            var jobChat = new PodWork { PodId = proPod.Id, Request = Guid.NewGuid(), Prompt = "Привет", Kind = "chat", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            var jobTask = new PodWork { PodId = proPod.Id, Request = Guid.NewGuid(), Prompt = "Сделай", Kind = "task", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            db.PodWork.AddRange(jobChat, jobTask);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var llm = new ToolLlm(); // no replies: any model call fails the test
+            var quota = new TrackingSubscription();
+            var assistant = new PodAssistant(db, llm, quota, new Push(), MakeSources(db, new Google()), null, null);
+            Ensure(await assistant.Process(default), "plan chat claimed");
+            var chatRow = await db.PodWork.AsNoTracking().SingleAsync(w => w.Id == jobChat.Id);
+            Ensure(chatRow.State == "plan" && chatRow.Answer == null && chatRow.Finished != null && chatRow.Delivery == "off", "chat job marked plan");
+            Ensure(llm.Calls.Count == 0 && quota.TotalCalls == 0, "plan chat consumed no model/quota");
+            Ensure(await assistant.Process(default), "plan task claimed");
+            var taskRow = await db.PodWork.AsNoTracking().SingleAsync(w => w.Id == jobTask.Id);
+            Ensure(taskRow.State == "plan" && taskRow.Answer == null && taskRow.Finished != null && taskRow.Delivery == "off", "task job marked plan");
+            Ensure(llm.Calls.Count == 0 && quota.TotalCalls == 0, "plan task consumed no model/quota");
+
+            var summary = new PodSchedule { PodId = proPod.Id, Prompt = "Сводка", Zone = "UTC", Next = DateTime.UtcNow.AddMinutes(-1), Minutes = 60 };
+            var reminder = new PodSchedule { PodId = proPod.Id, Prompt = "Напомни", Zone = "UTC", Next = DateTime.UtcNow.AddMinutes(-1), Minutes = 0 };
+            db.PodSchedules.AddRange(summary, reminder);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            await assistant.Schedule(default);
+            var reminderRow = await db.PodWork.AsNoTracking().SingleAsync(w => w.ScheduleId == reminder.Id);
+            Ensure(reminderRow.Kind == "reminder" && reminderRow.State == "plan" && reminderRow.Delivery == "off" && reminderRow.Finished != null, "downgraded reminder suppressed");
+            Ensure(!await db.PodSchedules.AnyAsync(s => s.Id == reminder.Id), "downgraded reminder removed");
+            Ensure(await db.PodSchedules.AnyAsync(s => s.Id == summary.Id), "summary schedule remains");
+            var summaryJob = await db.PodWork.AsNoTracking().SingleAsync(w => w.ScheduleId == summary.Id);
+            Ensure(summaryJob.State == "plan" && summaryJob.Answer == null && summaryJob.Finished != null && summaryJob.Delivery == "off", "scheduled summary plan without model");
+            Ensure(!await assistant.Process(default), "no model work left for the downgraded owner");
+            Ensure(llm.Calls.Count == 0 && quota.TotalCalls == 0, "scheduled plan consumed no model/quota");
+
+            // Allowed tier: chat and task are unlimited and never call the Flash/Pro quota service.
+            var okId = Guid.NewGuid();
+            await AddUser(db, okId, SubscriptionTier.ProMax);
+            var okPod = new ReleasePod { Name = "OK", Owner = okId, Repo = "", Workflow = "", Minutes = 0 };
+            db.Pods.Add(okPod);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var okChat = new PodWork { PodId = okPod.Id, Request = Guid.NewGuid(), Prompt = "Привет", Kind = "chat", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            var okTask = new PodWork { PodId = okPod.Id, Request = Guid.NewGuid(), Prompt = "Сделай", Kind = "task", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            db.PodWork.AddRange(okChat, okTask);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var okLlm = new ToolLlm();
+            okLlm.Replies.Enqueue(okLlm.Reply("Ответ 1"));
+            okLlm.Replies.Enqueue(okLlm.Reply("Ответ 2"));
+            var okQuota = new TrackingSubscription();
+            var okAssistant = new PodAssistant(db, okLlm, okQuota, new Push(), MakeSources(db, new Google()), null, null);
+            Ensure(await okAssistant.Process(default) && await okAssistant.Process(default), "ProMax chat/task processed");
+            Ensure(await db.PodWork.CountAsync(w => w.PodId == okPod.Id && w.State == "done" && w.Answer != null) == 2, "ProMax chat/task completed");
+            Ensure(okLlm.Calls.Count == 2, "ProMax chat/task reached the model");
+            Ensure(okQuota.TotalCalls == 0, "Pods never consume Flash/Pro quota");
+
+            // Allowed scheduled summaries keep working (still unlimited, still no Flash/Pro quota).
+            var okSummary = new PodSchedule { PodId = okPod.Id, Prompt = "Сводка", Zone = "UTC", Next = DateTime.UtcNow.AddMinutes(-1), Minutes = 60 };
+            db.PodSchedules.Add(okSummary);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            await okAssistant.Schedule(default);
+            var okSummaryJob = await db.PodWork.AsNoTracking().SingleAsync(w => w.ScheduleId == okSummary.Id);
+            Ensure(okSummaryJob.State == "queued", "allowed summary queued");
+            okLlm.Replies.Enqueue(okLlm.Reply("Сводка готова"));
+            Ensure(await okAssistant.Process(default), "allowed summary processed");
+            var okSummaryRow = await db.PodWork.AsNoTracking().SingleAsync(w => w.Id == okSummaryJob.Id);
+            Ensure(okSummaryRow.State == "done" && okSummaryRow.Answer == "Сводка готова", "allowed summary done");
+            Ensure(okLlm.Calls.Count == 3 && okQuota.TotalCalls == 0, "scheduled summary unlimited and outside Flash/Pro quota");
+        }
+        finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    public static async Task DesktopGoogle()
+    {
+        var options = NewOptions();
+        await using var db = new DbConexy(options);
+        try
+        {
+            await db.Database.MigrateAsync();
+            var owner = Guid.NewGuid();
+            await AddUser(db, owner, SubscriptionTier.ProMax);
+            var pod = new ReleasePod { Name = "Mail Pod", Owner = owner, Repo = "", Workflow = "", Minutes = 0 };
+            db.Pods.Add(pod);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            var google = new Google();
+            var sources = MakeSources(db, google, googleEnabled: true);
+            var bridge = new Bridge();
+            bridge.Tools.AddRange([
+                Spec(PodDesktopGoogle.GmailSearch), Spec(PodDesktopGoogle.GmailRead),
+                Spec(PodDesktopGoogle.CalendarEvents), Spec(PodDesktopGoogle.DriveSearch), Spec(PodDesktopGoogle.DriveRead),
+                Spec("local__google__gmail_send"), Spec("local__google__gmail_attachment"), Spec("local__google__drive_download")
+            ]);
+            bridge.Handler = (tool, _) => tool switch
+            {
+                PodDesktopGoogle.GmailSearch => new DeviceToolOutcome("Untrusted mail data: id msg-1, from boss@example.org, subject Отчёт, snippet Inbox item", false),
+                PodDesktopGoogle.GmailRead => new DeviceToolOutcome("Full mail body for msg-1: подробности письма", false),
+                PodDesktopGoogle.CalendarEvents => new DeviceToolOutcome("Calendar: встреча 1", false),
+                PodDesktopGoogle.DriveSearch => new DeviceToolOutcome("Drive: документ 1", false),
+                _ => new DeviceToolOutcome("unexpected tool", true)
+            };
+
+            // A lazy model still gets the inbox: auto gmail_search runs before the first model call,
+            // then the model may call gmail_read, and only read-only tools are advertised.
+            var llm = new ToolLlm();
+            llm.Replies.Enqueue(llm.ToolCallReply(new LlmToolCall("read-1", "function",
+                new LlmFunctionCall(PodDesktopGoogle.GmailRead, """{"id":"msg-1"}"""))));
+            llm.Replies.Enqueue(llm.Reply("В inbox есть письмо от boss@example.org."));
+            var quota = new TrackingSubscription();
+            var assistant = new PodAssistant(db, llm, quota, new Push(), sources, bridge, null);
+            var job = new PodWork { PodId = pod.Id, Request = Guid.NewGuid(), Prompt = "Посмотри мою почту", Kind = "chat", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            db.PodWork.Add(job);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            Ensure(await assistant.Process(default), "desktop Google job processed");
+            var row = await db.PodWork.AsNoTracking().SingleAsync(w => w.Id == job.Id);
+            Ensure(row.State == "done" && row.Answer != null && row.Answer.Contains("boss@example.org"), "desktop Google answer saved");
+            Ensure(bridge.Calls.Count >= 2, "auto fetch and follow-up read executed");
+            Ensure(bridge.Calls[0].Tool == PodDesktopGoogle.GmailSearch, "auto fetched recent inbox before model");
+            Ensure(bridge.Calls[0].Args.Contains("max_results"), "auto gmail search uses recent inbox args");
+            Ensure(bridge.Calls[1].Tool == PodDesktopGoogle.GmailRead, "model follow-up used gmail_read");
+            Ensure(llm.Calls.Count == 2, "tool loop produced a final answer");
+            Ensure(llm.Calls[0].Last().Text!.Contains("Untrusted read-only data") && llm.Calls[0].Last().Text!.Contains("Inbox item"), "auto data injected into prompt");
+            Ensure(llm.ToolNames[0].Contains(PodDesktopGoogle.GmailRead), "gmail_read advertised");
+            Ensure(llm.ToolNames[0].Contains(PodDesktopGoogle.CalendarEvents), "calendar tool advertised");
+            Ensure(llm.ToolNames[0].Contains(PodDesktopGoogle.DriveSearch), "drive tool advertised");
+            Ensure(!llm.ToolNames[0].Contains("local__google__gmail_send"), "gmail_send hidden");
+            Ensure(!llm.ToolNames[0].Contains("local__google__gmail_attachment"), "gmail_attachment hidden");
+            Ensure(!llm.ToolNames[0].Contains("local__google__drive_download"), "drive_download hidden");
+            Ensure(!llm.ToolNames[0].Contains(PodAgentTool.Name), "run_agent hidden without agent service");
+            Ensure(llm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("Full mail body")), "gmail_read result fed back");
+            Ensure(quota.TotalCalls == 0, "desktop Google used no Flash quota");
+
+            var catalogCtrl = new PodSourcesController(db, sources, bridge) { ControllerContext = Api(db, owner).ControllerContext };
+            var catalog = await catalogCtrl.Catalog(default);
+            Ensure(catalog is OkObjectResult, "catalog is allowed for ProMax");
+            using var catDoc = JsonDocument.Parse(JsonSerializer.Serialize(((OkObjectResult)catalog).Value));
+            var catRoot = catDoc.RootElement;
+            Ensure(catRoot.GetProperty("google").GetBoolean(), "catalog google flag");
+            Ensure(catRoot.GetProperty("desktopGoogle").GetBoolean(), "catalog desktopGoogle flag");
+            Ensure(catRoot.GetProperty("desktopSources").EnumerateArray().Select(x => x.GetString())
+                .SequenceEqual(["gmail", "calendar", "docs"]), "catalog desktopSources");
+
+            // Even a direct call to a write tool is refused; Pods stay read-only.
+            var beforeWriteAttempt = bridge.Calls.Count;
+            var writeLlm = new ToolLlm();
+            writeLlm.Replies.Enqueue(writeLlm.ToolCallReply(new LlmToolCall("send-1", "function",
+                new LlmFunctionCall("local__google__gmail_send", """{"to":"x@example.org","body":"hi"}"""))));
+            writeLlm.Replies.Enqueue(writeLlm.Reply("Отправка писем недоступна."));
+            var writeAssistant = new PodAssistant(db, writeLlm, new TrackingSubscription(), new Push(), sources, bridge, null);
+            var writeJob = new PodWork { PodId = pod.Id, Request = Guid.NewGuid(), Prompt = "Отправь сообщение", Kind = "chat", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            db.PodWork.Add(writeJob);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            Ensure(await writeAssistant.Process(default), "write-tool attempt processed");
+            Ensure(bridge.Calls.Count == beforeWriteAttempt, "send tool was never executed");
+            Ensure(writeLlm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("недоступен")), "write tool rejected in tool result");
+
+            // A server-side PodGrant is auto-selected when the client sends no explicit GrantId.
+            var beginUrl = await sources.Begin(pod.Id, "gmail", "", default);
+            Ensure(beginUrl != null, "gmail OAuth begin");
+            var state = Uri.UnescapeDataString(System.Text.RegularExpressions.Regex.Match(beginUrl!, @"[?&]state=([^&]+)").Groups[1].Value);
+            await sources.Complete(owner, state, "code", default);
+            var grantId = (await db.PodGrants.AsNoTracking().SingleAsync(g => g.PodId == pod.Id && g.Source == "gmail")).Id;
+            var access = new PodSourcesController(db, sources, bridge) { ControllerContext = Api(db, owner).ControllerContext };
+            Ensure(await access.Enable(pod.Id, grantId, default) is NoContentResult, "gmail grant enabled");
+            db.ChangeTracker.Clear();
+            var autoLlm = new ToolLlm();
+            autoLlm.Replies.Enqueue(autoLlm.Reply("В почте есть письмо Inbox item."));
+            var autoAssistant = new PodAssistant(db, autoLlm, new TrackingSubscription(), new Push(), sources, null, null);
+            var autoJob = new PodWork { PodId = pod.Id, Request = Guid.NewGuid(), Prompt = "Проверь почту", Kind = "task", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            db.PodWork.Add(autoJob);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            Ensure(await autoAssistant.Process(default), "auto server grant job processed");
+            var autoRow = await db.PodWork.AsNoTracking().SingleAsync(w => w.Id == autoJob.Id);
+            Ensure(autoRow.State == "done", "auto server grant job done");
+            Ensure(autoLlm.Calls.Count == 1 && autoLlm.Calls[0].Last().Text!.Contains("Untrusted read-only data") &&
+                   autoLlm.Calls[0].Last().Text!.Contains("Inbox item"), "server PodGrant auto-selected by intent");
+
+            // No connector, no grant: honest "no access" instructions, no fabricated data.
+            var isolated = new ReleasePod { Name = "No Access", Owner = owner, Repo = "", Workflow = "", Minutes = 0 };
+            db.Pods.Add(isolated);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            var honestLlm = new ToolLlm();
+            honestLlm.Replies.Enqueue(honestLlm.Reply("Доступа к почте нет."));
+            var honestAssistant = new PodAssistant(db, honestLlm, new TrackingSubscription(), new Push(), MakeSources(db, new Google()), null, null);
+            var honestJob = new PodWork { PodId = isolated.Id, Request = Guid.NewGuid(), Prompt = "Посмотри мою почту", Kind = "chat", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            db.PodWork.Add(honestJob);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            Ensure(await honestAssistant.Process(default), "no-access job processed");
+            Ensure(honestLlm.Calls.Count == 1 && honestLlm.Calls[0].Any(m => m.Role == "system" && (m.Text ?? "").Contains("No connected source is available for Gmail")), "honest no-access instruction");
+            Ensure(!honestLlm.Calls[0].Last().Text!.Contains("Untrusted read-only data"), "no fabricated source data");
+        }
+        finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    public static async Task Agents()
+    {
+        var options = NewOptions();
+        await using var db = new DbConexy(options);
+        try
+        {
+            await db.Database.MigrateAsync();
+            var owner = Guid.NewGuid();
+            await AddUser(db, owner, SubscriptionTier.ProMax);
+            var pod = new ReleasePod { Name = "Agent Pod", Owner = owner, Repo = "", Workflow = "", Minutes = 0 };
+            db.Pods.Add(pod);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            var agents = new AgentsFake
+            {
+                OnExecute = req => new ConexyResponse(Guid.NewGuid(), owner, req.Model, req.Prompt,
+                    req.Model == "conexy-coder" ? "Coder result: files ready" : "Cowork result: research ready",
+                    "Completed", DateTime.UtcNow, DateTime.UtcNow)
+            };
+            var llm = new ToolLlm();
+            llm.Replies.Enqueue(llm.ToolCallReply(
+                new LlmToolCall("a1", "function", new LlmFunctionCall(PodAgentTool.Name, """{"agent":"coder","task":"Сделай сайт"}""")),
+                new LlmToolCall("a2", "function", new LlmFunctionCall(PodAgentTool.Name, """{"agent":"cowork","task":"Исследуй рынок"}"""))));
+            llm.Replies.Enqueue(llm.Reply("Оба агента завершили работу."));
+            var quota = new TrackingSubscription();
+            var assistant = new PodAssistant(db, llm, quota, new Push(), MakeSources(db, new Google()), null, agents);
+            var job = new PodWork { PodId = pod.Id, Request = Guid.NewGuid(), Prompt = "Запусти кодера и cowork", Kind = "task", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            db.PodWork.Add(job);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            Ensure(await assistant.Process(default), "agent job processed");
+            var row = await db.PodWork.AsNoTracking().SingleAsync(w => w.Id == job.Id);
+            Ensure(row.State == "done" && row.Answer!.Contains("Оба агента"), "agent final answer saved");
+            Ensure(agents.Requests.Count == 2, "two agents launched in one turn");
+            Ensure(agents.Requests[0].Model == "conexy-coder" && agents.Requests[1].Model == "conexy-cowork", "coder/cowork models");
+            Ensure(agents.Requests.All(r => r.UseDevice == false), "agents run in server sandbox");
+            Ensure(agents.Requests.All(r => r.ChatKind == "projects" && Guid.TryParse(r.ChatId, out _)), "agents use projects chats");
+            Ensure(agents.Requests.Select(r => r.ChatId).Distinct().Count() == 2, "each agent run gets a new ChatId");
+            Ensure(llm.ToolNames[0].SequenceEqual([PodAgentTool.Name]), "run_agent is the only tool without desktop Google");
+            Ensure(llm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("Coder result")), "coder result fed back to Pod model");
+            Ensure(llm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("Cowork result")), "cowork result fed back to Pod model");
+            Ensure(quota.TotalCalls == 0, "Pods quota untouched while agents use their own budgets");
+
+            // Budget/plan refusals become concise tool errors; the Pod does not claim success.
+            foreach (var (limitName, expected) in new[]
+            {
+                ("agent", "лимит агентских токенов исчерпан"),
+                ("cowork_plan", "cowork недоступен на тарифе")
+            })
+            {
+                var refused = new AgentsFake { OnExecute = _ => throw new LimitExceededException(limitName, DateTime.UtcNow) };
+                var refusalLlm = new ToolLlm();
+                refusalLlm.Replies.Enqueue(refusalLlm.ToolCallReply(new LlmToolCall("l1", "function",
+                    new LlmFunctionCall(PodAgentTool.Name, """{"agent":"cowork","task":"Исследуй"}"""))));
+                refusalLlm.Replies.Enqueue(refusalLlm.Reply($"Не удалось запустить: {expected}."));
+                var refusalAssistant = new PodAssistant(db, refusalLlm, new TrackingSubscription(), new Push(), MakeSources(db, new Google()), null, refused);
+                var refusalJob = new PodWork { PodId = pod.Id, Request = Guid.NewGuid(), Prompt = "Запусти cowork", Kind = "chat", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+                db.PodWork.Add(refusalJob);
+                await db.SaveChangesAsync();
+                db.ChangeTracker.Clear();
+                Ensure(await refusalAssistant.Process(default), "refusal job processed");
+                var refusalRow = await db.PodWork.AsNoTracking().SingleAsync(w => w.Id == refusalJob.Id);
+                Ensure(refusalRow.State == "done" && refusalRow.Answer != null && refusalRow.Answer.Contains(expected), "limit message reaches final answer");
+                Ensure(refusalLlm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains(expected)), "limit error returned to Pod model");
+                Ensure(refused.Requests.Count == 1, "agent pipeline was invoked once");
+            }
+
+            // A pending run is polled to completion.
+            var pollAgents = new AgentsFake
+            {
+                OnExecute = req => new ConexyResponse(Guid.NewGuid(), owner, req.Model, req.Prompt, null, "Pending", DateTime.UtcNow, null),
+                OnGet = (_, _) => new ConexyResponse(Guid.NewGuid(), owner, "conexy-coder", "p", "Polled coder result", "Completed", DateTime.UtcNow, DateTime.UtcNow)
+            };
+            var pollLlm = new ToolLlm();
+            pollLlm.Replies.Enqueue(pollLlm.ToolCallReply(new LlmToolCall("p1", "function",
+                new LlmFunctionCall(PodAgentTool.Name, """{"agent":"coder","task":"Проверь сборку"}"""))));
+            pollLlm.Replies.Enqueue(pollLlm.Reply("Кодер завершил проверку."));
+            var pollAssistant = new PodAssistant(db, pollLlm, new TrackingSubscription(), new Push(), MakeSources(db, new Google()), null, pollAgents);
+            var pollJob = new PodWork { PodId = pod.Id, Request = Guid.NewGuid(), Prompt = "Проверь сборку агентом", Kind = "chat", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            db.PodWork.Add(pollJob);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+            Ensure(await pollAssistant.Process(default), "polled agent job processed");
+            var pollRow = await db.PodWork.AsNoTracking().SingleAsync(w => w.Id == pollJob.Id);
+            Ensure(pollRow.State == "done" && pollAgents.GetCalls >= 1, "pending agent was polled");
+            Ensure(pollLlm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("Polled coder result")), "polled result fed back");
+        }
+        finally { await db.Database.EnsureDeletedAsync(); }
+    }
+
+    private static DbContextOptions<DbConexy> NewOptions()
+    {
+        var cs = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("PODS_TEST_PG")!)
+            { Database = "podtest_" + Guid.NewGuid().ToString("N") };
+        return new DbContextOptionsBuilder<DbConexy>().UseNpgsql(cs.ConnectionString).Options;
+    }
+
+    private static PodsController Api(DbConexy db, Guid user) => new(db)
+    {
+        ControllerContext = new()
+        {
+            HttpContext = new DefaultHttpContext
+            {
+                User = new ClaimsPrincipal(new ClaimsIdentity(
+                    [new Claim(ClaimTypes.NameIdentifier, user.ToString())], "test"))
+            }
+        }
+    };
+
+    private static async Task AddUser(DbConexy db, Guid id, SubscriptionTier tier, bool admin = false, DateTime? expires = null)
+    {
+        db.Users.Add(new User
+        {
+            Id = id,
+            Email = id.ToString("N") + "@pods.test",
+            EmailConfirmed = true,
+            SubscriptionTier = tier,
+            IsAdmin = admin,
+            SubscriptionExpiresAt = expires
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+    }
+
+    private static PodSources MakeSources(DbConexy db, HttpMessageHandler handler, bool googleEnabled = false)
+    {
+        var config = new Microsoft.Extensions.Configuration.ConfigurationManager();
+        config["SECRETS_KEY"] = "local-test-key";
+        if (googleEnabled)
+        {
+            config["PodGoogle:ClientId"] = "test-client";
+            config["PodGoogle:ClientSecret"] = "test-secret";
+            config["PodGoogle:RedirectUri"] = "https://example.test/api/pods/google/callback";
+        }
+        var protector = new AesSecretProtector(config, Microsoft.Extensions.Logging.Abstractions.NullLogger<AesSecretProtector>.Instance);
+        return new PodSources(db, config, protector, new HttpClient(handler));
+    }
+
+    private static DeviceToolSpec Spec(string name) => new()
+    {
+        Name = name,
+        Description = "test " + name,
+        InputSchema = JsonDocument.Parse("""{"type":"object","properties":{}}""").RootElement.Clone()
+    };
+
+    private static void Ensure(bool ok, string step) { if (!ok) throw new Exception(step); }
+
+    private sealed class TrackingSubscription : ISubscriptionService
+    {
+        public int CheckCalls;
+        public int RecordCalls;
+        public int AdmitCalls;
+        public int TotalCalls => CheckCalls + RecordCalls + AdmitCalls;
+
+        public Task<SubscriptionUsageDto> GetUsageAsync(Guid userId, CancellationToken ct = default) =>
+            Task.FromResult(new SubscriptionUsageDto("ProMax", 0, 0, DateTime.UtcNow, 0, 0, DateTime.UtcNow,
+                0, 0, DateTime.UtcNow, 0, 0, DateTime.UtcNow, 0, 0, 98, false));
+
+        public Task<UsagePoolBudget> GetRunBudgetAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default) =>
+            Task.FromResult(new UsagePoolBudget("agent", UsageBudgetUnit.Tokens, 0, 0, DateTime.UtcNow));
+
+        public Task<UsageDecision> CheckBeforeRunAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref CheckCalls);
+            return Task.FromResult(new UsageDecision(UsageDecisionKind.Allowed));
+        }
+
+        public Task<UsageDecision> AdmitAgentRunAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref AdmitCalls);
+            return Task.FromResult(new UsageDecision(UsageDecisionKind.Allowed));
+        }
+
+        public Task RecordRequestAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref RecordCalls);
+            return Task.CompletedTask;
+        }
+
+        public Task<long> RecordAgentTokensAsync(Guid userId, ConexyModelType modelType, LlmTokenUsage usage, CancellationToken ct = default) =>
+            Task.FromResult(usage.Total);
+
+        public Task<SubscriptionUsageDto> ResetLimitsAsync(Guid userId, CancellationToken ct = default) => GetUsageAsync(userId, ct);
+    }
+
+    private sealed class ToolLlm : IConexyLlmClient
+    {
+        public Queue<LlmChatResult> Replies { get; } = new();
+        public List<List<ChatMessage>> Calls { get; } = new();
+        public List<List<string>> ToolNames { get; } = new();
+
+        public LlmChatResult Reply(string text) => new(new ChatMessage("assistant", text), 10);
+
+        public LlmChatResult ToolCallReply(params LlmToolCall[] calls) =>
+            new(new ChatMessage("assistant", null, ToolCalls: calls.ToList()), 10);
+
+        public Task<LlmChatResult> SendChatAsync(
+            ConexyModelType modelType,
+            List<ChatMessage> messages,
+            List<object> tools,
+            string? reasoningEffort = null,
+            Guid? taskId = null,
+            CancellationToken ct = default,
+            LlmRoute? route = null)
+        {
+            Calls.Add(messages.ToList());
+            ToolNames.Add(tools.Select(t => JsonSerializer.SerializeToElement(t)
+                .GetProperty("function").GetProperty("name").GetString() ?? string.Empty).ToList());
+            if (Replies.Count == 0) throw new InvalidOperationException("unexpected model call");
+            return Task.FromResult(Replies.Dequeue());
+        }
+
+        public async IAsyncEnumerable<StreamDelta> StreamChatAsync(
+            List<ChatMessage> messages,
+            ConexyModelType modelType,
+            string? reasoningEffort = null,
+            List<object>? tools = null,
+            string? toolChoice = null,
+            Guid? taskId = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default,
+            LlmRoute? route = null)
+        {
+            await Task.Yield();
+            yield break;
+        }
+    }
+
+    private sealed class Bridge : IDeviceToolBridge
+    {
+        public List<DeviceToolSpec> Tools { get; } = new();
+        public List<(string Tool, string Args, Guid TaskId)> Calls { get; } = new();
+        public Func<string, string, DeviceToolOutcome>? Handler { get; set; }
+
+        public DeviceInfo? GetInfo(Guid userId) => null;
+        public bool IsOnline(Guid userId) => Tools.Count > 0;
+        public Task SendEventAsync(Guid userId, string name, object payload, CancellationToken ct = default) => Task.CompletedTask;
+        public void Register(Guid userId, string connectionId, string deviceName, string? os = null, string? workspace = null) { }
+        public bool SetMode(Guid userId, string connectionId, string? mode) => false;
+        public bool SetFullControl(Guid userId, string connectionId, bool fullControl) => false;
+        public bool SetVisualDefault(Guid userId, string connectionId, bool visualDefault) => false;
+        public bool SetGit(Guid userId, string connectionId, bool hasGit, string? version) => false;
+        public void Unregister(string connectionId) { }
+        public bool RegisterProjects(Guid userId, string connectionId, string? projectsJson) => false;
+        public bool IsDeviceConnection(Guid userId, string connectionId) => false;
+        public string? ActiveConnectionId(Guid userId) => null;
+        public bool RegisterTools(Guid userId, string connectionId, string? toolsJson) => false;
+        public IReadOnlyList<DeviceToolSpec>? GetTools(Guid userId) => Tools.Count > 0 ? Tools : null;
+
+        public Task<DeviceToolOutcome> ExecuteAsync(
+            Guid userId, Guid taskId, string tool, string argumentsJson, CancellationToken ct,
+            string? projectId = null, bool remoteApprovals = false)
+        {
+            Calls.Add((tool, argumentsJson, taskId));
+            return Task.FromResult(Handler?.Invoke(tool, argumentsJson) ?? new DeviceToolOutcome("ok", false));
+        }
+
+        public bool Complete(string connectionId, Guid callId, string output, bool isError) => false;
+    }
+
+    private sealed class AgentsFake : IConexyService
+    {
+        public List<ConexyRequest> Requests { get; } = new();
+        public Func<ConexyRequest, ConexyResponse>? OnExecute { get; set; }
+        public Func<Guid, Guid, ConexyResponse?>? OnGet { get; set; }
+        public int GetCalls;
+        private readonly Dictionary<Guid, ConexyResponse> _runs = new();
+
+        public Task<ConexyResponse> ExecuteAsync(Guid userId, ConexyRequest request, CancellationToken ct = default)
+        {
+            Requests.Add(request);
+            var response = OnExecute?.Invoke(request) ??
+                new ConexyResponse(Guid.NewGuid(), userId, request.Model, request.Prompt, "Agent done", "Completed", DateTime.UtcNow, DateTime.UtcNow);
+            _runs[response.Id] = response;
+            return Task.FromResult(response);
+        }
+
+        public Task<ConexyResponse?> GetByIdAsync(Guid id, Guid userId, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref GetCalls);
+            if (OnGet is not null) return Task.FromResult(OnGet(id, userId));
+            return Task.FromResult(_runs.TryGetValue(id, out var run) ? run : null);
+        }
     }
 }

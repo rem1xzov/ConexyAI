@@ -15419,9 +15419,13 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
 }
 .pod-window button:disabled { cursor: default; }
 .pod-window :where(a) { color: inherit; }
-.pod-window :is(button, a, summary, input, textarea, select):focus-visible {
+.pod-window :is(button, a, summary):focus-visible {
   outline: 2px solid var(--pod-rose);
   outline-offset: 2px;
+}
+/* PODS_FLAT: поля ввода не подсвечиваются розовым; фокус — только нейтральная рамка. */
+.pod-window :is(input, textarea, select):focus-visible {
+  outline: none;
 }
 .pod-window select option {
   background: var(--pod-surface);
@@ -15521,6 +15525,16 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
   text-overflow: ellipsis;
 }
 .pod-window .pod-identity:disabled { opacity: 0.65; }
+.pod-window .pod-identity--static {
+  padding: 4px 8px;
+  border-color: transparent;
+  background: transparent;
+  cursor: default;
+}
+.pod-window .pod-identity--static:hover {
+  background: transparent;
+  border-color: transparent;
+}
 
 /* Alerts, links, buttons */
 .pod-window .pod-alert {
@@ -15929,7 +15943,7 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
 .pod-field input:focus,
 .pod-field textarea:focus,
 .pod-field select:focus {
-  border-color: var(--pod-rose);
+  border-color: var(--pod-border-strong);
   background: var(--pod-surface-3);
   outline: none;
 }
@@ -16723,6 +16737,7 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
 
 /* Composer */
 .pod-window .pod-compose {
+  position: relative;
   flex: none;
   width: 100%;
   padding: 6px 20px 18px;
@@ -16804,6 +16819,7 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
   font-size: 12.5px;
 }
 .pod-bar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -16812,10 +16828,6 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
   border: 1px solid var(--pod-border);
   border-radius: 28px;
   background: var(--pod-surface-2);
-  transition: border-color 0.15s ease;
-}
-.pod-bar:focus-within {
-  border-color: var(--pod-rose);
 }
 .pod-bar input[hidden] { display: none; }
 .pod-bar textarea {
@@ -17076,6 +17088,79 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
   .pod-dial-controls span { width: 54px; }
 }
 
+/* CHAT_MOTION: те же появления, что в обычном чате (messageIn / motionFadeUp / micPulse). */
+.pod-window .pod-enter {
+  animation: messageIn var(--motion-bubble, 220ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  will-change: transform, opacity;
+}
+.pod-window .pod-welcome {
+  animation: motionFadeUp var(--motion-bubble, 220ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.pod-window .pod-state,
+.pod-window .pod-mic-error {
+  animation: motionFadeUp var(--motion-bubble, 220ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.pod-window .pod-chip,
+.pod-window .pod-btn,
+.pod-window .pod-suggestion,
+.pod-window .pod-card,
+.pod-window .pod-menu__item {
+  transition:
+    transform var(--motion-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color var(--motion-fast, 120ms) ease,
+    border-color var(--motion-fast, 120ms) ease;
+}
+@media (pointer: coarse) {
+  .pod-window .pod-chip:active:not(:disabled),
+  .pod-window .pod-btn:active:not(:disabled),
+  .pod-window .pod-menu__item:active {
+    transform: scale(0.97);
+  }
+}
+.pod-window .pod-mic--recording {
+  color: var(--pod-rose);
+  animation: micPulse 1.2s ease-in-out infinite;
+}
+.pod-window .pod-mic-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(226, 121, 134, 0.32);
+  border-radius: 14px;
+  background: rgba(226, 121, 134, 0.12);
+  color: var(--pod-text);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.pod-window .pod-mic-error > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--pod-danger);
+}
+.pod-window .pod-mic-error > span { flex: 1; min-width: 0; }
+.pod-window .pod-scroll-bottom {
+  position: absolute;
+  right: 22px;
+  bottom: calc(100% + 6px);
+  z-index: 5;
+  width: 38px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--pod-border-strong);
+  border-radius: 50%;
+  background: var(--pod-surface-2);
+  color: var(--pod-text);
+  box-shadow: none;
+  animation: motionFadeUp var(--motion-fast, 150ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+.pod-window .pod-scroll-bottom:hover { background: var(--pod-surface-3); }
+.pod-window .pod-source__account small { line-height: 1.45; }
+
 /* Light theme */
 html[data-theme='light'] .pod-window {
   --pod-canvas: #fbf8fa;
@@ -17138,10 +17223,16 @@ html[data-theme='light'] .pod-window:has(.pod-dial) .pod-caller h2 { color: #fff
   .pod-window,
   .pod-window:has(.pod-chat) {
     position: fixed;
-    inset: 0 0 var(--kb-inset, 0px) 0;
+    /* KEYBOARD: как .app — высота считается по visualViewport (--app-height) и/или
+       нативному WebView (--window-height − --kb-native). Раньше здесь был только
+       --kb-inset: в Android-приложении он равен 0, и клавиатура перекрывала композер. */
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: auto;
+    height: min(var(--app-height, 100dvh), calc(var(--window-height, 100dvh) - var(--kb-native, 0px)));
     margin: 0;
     width: 100vw;
-    height: auto;
     max-width: none;
     max-height: none;
     border: 0;
@@ -17154,12 +17245,6 @@ html[data-theme='light'] .pod-window:has(.pod-dial) .pod-caller h2 { color: #fff
   }
   .pod-window:has(.pod-chat) {
     background: var(--pod-canvas);
-  }
-  .pod-window:has(.pod-dial) {
-    inset: 0;
-    height: 100dvh;
-    padding: 0;
-    background: #0b0710;
   }
   .pod-head { padding: 8px 12px; }
   .pod-head--chat { padding: 8px 10px 4px; }
@@ -17175,8 +17260,7 @@ html[data-theme='light'] .pod-window:has(.pod-dial) .pod-caller h2 { color: #fff
   .pod-window:has(.pod-chat) .pod-compose { width: 100%; padding: 6px 12px 10px; }
   .pod-window .pod-alert { margin: 2px 12px 8px; }
   .pod-window .pod-banner,
-  .pod-window .pod-consent,
-  .pod-window .pod-live { width: calc(100% - 24px); }
+  .pod-window .pod-banner { width: calc(100% - 24px); }
   .pod-editor { max-width: none; }
   .pod-intro { font-size: 12.5px; }
   .pod-avatar-stage { width: 148px; height: 148px; }
@@ -17207,11 +17291,11 @@ html[data-theme='light'] .pod-window:has(.pod-dial) .pod-caller h2 { color: #fff
   .pod-suggestion { min-height: 52px; }
   .pod-question { max-width: 88%; }
   .pod-reply .pod-answer { max-width: calc(100% - 40px); }
-  .pod-call-card { max-width: 90%; }
   .pod-panel { padding: 14px; border-radius: 18px; }
   .pod-window .pod-bar { padding: 5px; }
   .pod-bar textarea { padding: 10px 2px; }
   .pod-bar__btn { width: 44px; height: 44px; }
+  .pod-window .pod-scroll-bottom { right: 14px; width: 44px; height: 44px; }
   .pod-swatches-wrap { max-width: 300px; }
 }
 @media (max-width: 350px) {
