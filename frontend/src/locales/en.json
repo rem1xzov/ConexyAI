@@ -159,6 +159,7 @@
     "suggestionsTitle": "Try asking",
     "syncUnavailable": "Can’t load the conversation right now.",
     "syncPaused": "Updates paused. Showing the last loaded messages.",
+    "sending": "Sending…",
     "sendFailed": "Couldn’t confirm delivery. Your draft is still here.",
     "exitTaskMode": "Exit task mode",
     "welcomeHint": "Ask a question, attach a file or leave something for later.",

@@ -1,10 +1,12 @@
 import { saveBlobFile } from '../utils/download';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isAxiosError } from 'axios';
 import http from '../api/client';
 import type { PodConversation, PodMessage, ReleasePod } from '../types/pods';
 import { usePodDictation } from '../hooks/usePodDictation';
+import { useDrawerSwipe } from '../hooks/useDrawerSwipe';
+import { useIsMobile } from '../hooks/useMediaQuery';
 import { prefersReducedMotion } from '../motion/motionConfig';
 import { PodAvatar } from './PodAvatar';
 import { Markdown } from './Markdown';
@@ -109,6 +111,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   const url = '/pods/' + pod.id;
   const [view, setView] = useState(plugins ? 'plugins' : 'chat');
   const [fromMenu, setFromMenu] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [data, setData] = useState<PodConversation>();
   const [thread, setThread] = useState('');
   const [suggestion, setSuggestion] = useState<{ prompt: string; minutes: number }>();
@@ -120,9 +123,39 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   const [syncFailed, setSyncFailed] = useState(false);
   const [sendFailed, setSendFailed] = useState(false);
   const [file, setFile] = useState<File>();
-  const [progress, setProgress] = useState(0);
   const [showScroll, setShowScroll] = useState(false);
   const list = useRef<HTMLElement>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const drawer = useRef<HTMLElement>(null);
+  const backdrop = useRef<HTMLDivElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const menuClose = useRef<HTMLButtonElement>(null);
+  const menuHadFocus = useRef(false);
+  const drawerId = useId();
+  const isMobile = useIsMobile();
+  const chat = view === 'chat';
+  useDrawerSwipe({
+    enabled: chat && isMobile,
+    open: menuOpen,
+    onOpen: () => setMenuOpen(true),
+    onClose: () => setMenuOpen(false),
+    scopeRef: frame,
+    panelRef: drawer,
+    backdropRef: backdrop,
+    pushRefs: [content],
+  });
+  useLayoutEffect(() => {
+    if (content.current) content.current.inert = menuOpen;
+    if (drawer.current) drawer.current.inert = !menuOpen;
+    if (menuOpen) {
+      menuHadFocus.current = true;
+      menuClose.current?.focus({ preventScroll: true });
+    } else if (menuHadFocus.current) {
+      menuHadFocus.current = false;
+      if (chat) menuButton.current?.focus({ preventScroll: true });
+    }
+  }, [menuOpen, chat]);
   const composer = useRef<HTMLTextAreaElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const toolsId = useId();
@@ -132,6 +165,9 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   const request = useRef(crypto.randomUUID());
   const nearEnd = useRef(true);
   const firstScroll = useRef(true);
+  // Only animate arrivals, not the initial history or subsequent refreshes of the same turn.
+  const snapshot = useRef<{ scope: string; messages: PodMessage[] }>();
+  const arrivals = useRef<{ turns: Set<string>; replies: Set<string> }>({ turns: new Set(), replies: new Set() });
   async function load() {
     const n = ++serial.current;
     try {
@@ -140,6 +176,18 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
         timeout: 15000,
       });
       if (n === serial.current) {
+        const scope = url + ':' + thread;
+        const previous = snapshot.current;
+        arrivals.current = { turns: new Set(), replies: new Set() };
+        if (previous?.scope === scope) {
+          const seen = new Map(previous.messages.map((m) => [m.id, m]));
+          for (const m of result.data.messages) {
+            const old = seen.get(m.id);
+            if (!old) arrivals.current.turns.add(m.id);
+            else if (!old.answer && m.answer) arrivals.current.replies.add(m.id);
+          }
+        }
+        snapshot.current = { scope, messages: result.data.messages };
         setData(result.data);
         setSyncFailed(false);
       }
@@ -235,7 +283,6 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     dictation.stopForSend();
     setBusy(true);
     setError('');
-    setProgress(0);
     setSendFailed(false);
     const controller = new AbortController();
     abort.current = controller;
@@ -253,7 +300,6 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
         },
         {
           signal: controller.signal,
-          onUploadProgress: (p) => setProgress(Math.round((p.progress ?? 0) * 100)),
         },
       );
       setDraft('');
@@ -279,6 +325,8 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     nearEnd.current = true;
     setShowScroll(false);
     setView(next);
+    arrivals.current = { turns: new Set(), replies: new Set() };
+    setMenuOpen(false);
     setMore(false);
     setError('');
   }
@@ -289,7 +337,8 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   function backView() {
     if (!chat && fromMenu) {
       setFromMenu(false);
-      changeView('menu');
+      changeView('chat');
+      setMenuOpen(true);
       return;
     }
     changeView('chat');
@@ -333,7 +382,6 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
       setBusy(false);
     }
   }
-  const chat = view === 'chat';
   const taskMessages = messages.filter((m) => m.kind !== 'chat');
   const activeTasks = taskMessages.some((m) => m.state === 'queued' || m.state === 'running');
   const releasePod = !!pod.repo;
@@ -341,11 +389,9 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     ? [
         { prompt: l('suggestReleases'), icon: <LightbulbIcon size={17} />, task: false },
         { prompt: l('suggestBuilds'), icon: <CheckSquareIcon size={17} />, task: false },
-        { prompt: l('suggestReleaseSummary'), icon: <ClockIcon size={17} />, task: false },
         { prompt: l('suggestReleaseReminder'), icon: <CalendarIcon size={17} />, task: false },
       ]
     : [
-        { prompt: l('suggestCapabilities'), icon: <LightbulbIcon size={17} />, task: false },
         { prompt: l('suggestPlan'), icon: <CheckSquareIcon size={17} />, task: false },
         { prompt: l('suggestTask'), icon: <ClockIcon size={17} />, task: true },
         { prompt: l('suggestReminder'), icon: <CalendarIcon size={17} />, task: false },
@@ -397,122 +443,85 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     },
   ];
   return (
-    <>
-      <header className={chat ? 'pod-head pod-head--chat' : 'pod-head'}>
-        <button
-          className="pod-round"
-          aria-label={l(chat ? 'menu' : 'back')}
-          onClick={() => {
-            if (chat) {
-              setFromMenu(false);
-              changeView('menu');
-            } else {
-              backView();
-            }
-          }}
-        >
-          {chat ? <MenuLinesIcon size={20} /> : <ChevronLeftIcon size={22} />}
-        </button>
-        <h2 id="pod-title">
-          {chat ? (
-            <span className="pod-identity pod-identity--static">
-              <PodAvatar value={pod.avatar} size={30} />
-              <span className="pod-identity__text">
-                <span className="pod-name">{pod.name}</span>
-                <span className="pod-identity__type">{l(releasePod ? 'template' : 'personal')}</span>
-              </span>
-            </span>
-          ) : (
-            l(view)
-          )}
-        </h2>
-        {chat && !thread ? (
-          <button
-            type="button"
-            className="pod-round pod-task-jump"
-            aria-label={l('task')}
-            title={l('task')}
-            onClick={() => {
-              setFromMenu(false);
-              changeView('task');
-            }}
+    <div
+      ref={frame}
+      data-drawer-swipe-scope
+      className={'pod-chat-frame' + (chat ? ' pod-chat-frame--conversation' : '') + (menuOpen ? ' pod-chat-frame--drawer-open' : '')}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !menuOpen) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuOpen(false);
+      }}
+    >
+      {chat && (
+        <>
+          <aside
+            id={drawerId}
+            className="pod-drawer"
+            ref={drawer}
+            aria-label={l('menu')}
+            aria-hidden={!menuOpen}
           >
-            <CheckSquareIcon size={19} />
-            {activeTasks && <span className="pod-task-jump__active" aria-hidden="true" />}
-          </button>
-        ) : <span aria-hidden="true" />}
-      </header>
-      {syncFailed && (
-        <div className="pod-alert" role="status">
-          <AlertCircleIcon size={17} />
-          <span>{l(data ? 'syncPaused' : 'syncUnavailable')}</span>
-          <button type="button" className="pod-link" onClick={() => void load()}>
-            {l('retryShort')}
-          </button>
-        </div>
-      )}
-      {error && (
-        <div className="pod-alert" role="alert">
-          <AlertCircleIcon size={17} />
-          <span>{l(error)}</span>
-          <button
-            type="button"
-            className="pod-link"
-            onClick={() => {
-              setError('');
-              void load();
-            }}
-          >
-            {l('retryShort')}
-          </button>
-        </div>
-      )}
-      {thread && (
-        <div className="pod-banner pod-banner--temp">
-          <GhostIcon size={16} />
-          <span>{l('temporary')}</span>
-          <button type="button" className="pod-pill-btn" onClick={temporary} disabled={busy}>
-            {l('endTemp')}
-          </button>
-        </div>
-      )}
-      <main
-        key={view}
-        ref={list}
-        className={chat ? 'pod-chat' : 'pod-main pod-main--panel pod-main--' + view}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-          const atEnd = distance < 90;
-          nearEnd.current = atEnd;
-          if (view === 'chat') setShowScroll((prev) => (prev === !atEnd ? prev : !atEnd));
-        }}
-      >
-        {view === 'menu' && (
-          <nav className="pod-menu" aria-label={l('menu')}>
-            <div className="pod-menu__intro">
-              <PodAvatar value={pod.avatar} size={44} />
-              <span>
-                <strong>{pod.name}</strong>
-                <small>{l(releasePod ? 'template' : 'personal')}</small>
-              </span>
+            <div className="pod-drawer__head">
+              <strong>{pod.name}</strong>
+              <button
+                type="button"
+                ref={menuClose}
+                className={'pod-round' + (menuOpen ? ' pod-collapse' : '')}
+                aria-label={l('close')}
+                onClick={() => setMenuOpen(false)}
+              >
+                <CloseIcon size={20} />
+              </button>
             </div>
-            <button type="button" className="pod-menu__item pod-menu__all" onClick={back}>
-              <span className="pod-menu__icon">
-                <GridIcon size={19} />
-              </span>
-              <span className="pod-menu__text">
-                <strong>{l('allPods')}</strong>
-                <small>{l('allPodsHint')}</small>
-              </span>
-              <span className="pod-menu__chev" aria-hidden="true">
-                <ChevronRightIcon size={17} />
-              </span>
-            </button>
-            {!thread && (
+            <nav className="pod-menu" aria-label={l('menu')}>
+              <button type="button" className="pod-menu__item pod-menu__all" onClick={back}>
+                <span className="pod-menu__icon">
+                  <GridIcon size={19} />
+                </span>
+                <span className="pod-menu__text">
+                  <strong>{l('allPods')}</strong>
+                  <small>{l('allPodsHint')}</small>
+                </span>
+                <span className="pod-menu__chev" aria-hidden="true">
+                  <ChevronRightIcon size={17} />
+                </span>
+              </button>
+              {!thread && (
+                <div className="pod-menu__group">
+                  <span className="pod-menu__label">{l('assistantSection')}</span>
+                  {menu.map((item) => (
+                    <button type="button" key={item.key} className="pod-menu__item" onClick={item.run}>
+                      <span className="pod-menu__icon">{item.icon}</span>
+                      <span className="pod-menu__text">
+                        <strong>{l(item.key)}</strong>
+                        <small>{item.hint}</small>
+                      </span>
+                      <span className="pod-menu__chev" aria-hidden="true">
+                        <ChevronRightIcon size={17} />
+                      </span>
+                    </button>
+                  ))}
+                  {pod.repo && (
+                    <button type="button" className="pod-menu__item" onClick={releases}>
+                      <span className="pod-menu__icon">
+                        <GitHubIcon size={19} />
+                      </span>
+                      <span className="pod-menu__text">
+                        <strong>GitHub · {l('activity')}</strong>
+                        <small>{l('activityMenuHint')}</small>
+                      </span>
+                      <span className="pod-menu__chev" aria-hidden="true">
+                        <ChevronRightIcon size={17} />
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
               <div className="pod-menu__group">
-                <span className="pod-menu__label">{l('assistantSection')}</span>
-                {menu.map((item) => (
+                <span className="pod-menu__label">{l('moreSection')}</span>
+                {(thread ? extra.filter((item) => item.key === 'profile') : extra).map((item) => (
                   <button type="button" key={item.key} className="pod-menu__item" onClick={item.run}>
                     <span className="pod-menu__icon">{item.icon}</span>
                     <span className="pod-menu__text">
@@ -524,451 +533,478 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                     </span>
                   </button>
                 ))}
-                {pod.repo && (
-                  <button type="button" className="pod-menu__item" onClick={releases}>
-                    <span className="pod-menu__icon">
-                      <GitHubIcon size={19} />
-                    </span>
-                    <span className="pod-menu__text">
-                      <strong>GitHub · {l('activity')}</strong>
-                      <small>{l('activityMenuHint')}</small>
-                    </span>
-                    <span className="pod-menu__chev" aria-hidden="true">
-                      <ChevronRightIcon size={17} />
-                    </span>
-                  </button>
-                )}
               </div>
+            </nav>
+          </aside>
+          <div className="pod-drawer__backdrop" ref={backdrop} aria-hidden="true" onClick={() => setMenuOpen(false)} />
+        </>
+      )}
+      <div className="pod-chat-content" ref={content} aria-hidden={menuOpen || undefined}>
+        <header className={chat ? 'pod-head pod-head--chat' : 'pod-head'}>
+          <button
+            type="button"
+            className="pod-round"
+            ref={chat ? menuButton : undefined}
+            aria-label={l(chat ? 'menu' : 'back')}
+            aria-controls={chat ? drawerId : undefined}
+            aria-expanded={chat ? menuOpen : undefined}
+            onClick={() => chat ? setMenuOpen(true) : backView()}
+          >
+            {chat ? <MenuLinesIcon size={20} /> : <ChevronLeftIcon size={22} />}
+          </button>
+          <h2 id="pod-title">
+            {chat ? (
+              <span className="pod-identity pod-identity--static">
+                <PodAvatar value={pod.avatar} size={30} />
+                <span className="pod-identity__text">
+                  <span className="pod-name">{pod.name}</span>
+                </span>
+              </span>
+            ) : (
+              l(view)
             )}
-            <div className="pod-menu__group">
-              <span className="pod-menu__label">{l('moreSection')}</span>
-              {(thread ? extra.filter((item) => item.key === 'profile') : extra).map((item) => (
-                <button type="button" key={item.key} className="pod-menu__item" onClick={item.run}>
-                  <span className="pod-menu__icon">{item.icon}</span>
-                  <span className="pod-menu__text">
-                    <strong>{l(item.key)}</strong>
-                    <small>{item.hint}</small>
-                  </span>
-                  <span className="pod-menu__chev" aria-hidden="true">
-                    <ChevronRightIcon size={17} />
-                  </span>
-                </button>
-              ))}
-            </div>
-          </nav>
-        )}
-        {chat && data && !last && (
-          <div className="pod-welcome">
-            <div className="pod-welcome__avatar">
-              <PodAvatar value={pod.avatar} size={54} />
-            </div>
-            <h3>{l(thread ? 'temporary' : 'welcome')}</h3>
-            <p>{l(thread ? 'temporaryHint' : releasePod ? 'releaseWelcomeHint' : 'welcomeHint')}</p>
-            {!thread && (
-              <div className="pod-suggestions" role="group" aria-label={l('suggestionsTitle')}>
-                {suggestions.map((s) => (
-                  <button
-                    type="button"
-                    key={s.prompt}
-                    className="pod-suggestion"
-                    onClick={() => pickSuggestion(s.prompt, s.task)}
-                  >
-                    <span className="pod-suggestion__icon">{s.icon}</span>
-                    <span>{s.prompt}</span>
-                    <ChevronRightIcon size={15} aria-hidden="true" />
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-        {chat && !data && !syncFailed && !error && (
-          <div className="pod-loading" role="status">
-            <span className="pod-spinner" aria-hidden="true" />
-            <span>{l('loading')}</span>
-          </div>
-        )}
-        {view === 'task' && data && !taskMessages.length && (
-          <div className="pod-empty pod-empty--tasks">
-            <span className="pod-empty__icon">
-              <CheckSquareIcon size={26} />
-            </span>
-            <h3>{l('tasksEmptyTitle')}</h3>
-            <p>{l('tasksEmptyText')}</p>
-            <button type="button" className="pod-btn pod-btn--primary" onClick={startTask}>
-              <PlusIcon size={18} />
-              {l('newTask')}
+          </h2>
+          {chat && !thread ? (
+            <button
+              type="button"
+              className="pod-round pod-task-jump"
+              aria-label={l('task')}
+              title={l('task')}
+              onClick={() => {
+                setFromMenu(false);
+                changeView('task');
+              }}
+            >
+              <CheckSquareIcon size={19} />
+              {activeTasks && <span className="pod-task-jump__active" aria-hidden="true" />}
+            </button>
+          ) : <span aria-hidden="true" />}
+        </header>
+        {syncFailed && (
+          <div className="pod-alert" role="status">
+            <AlertCircleIcon size={17} />
+            <span>{l(data ? 'syncPaused' : 'syncUnavailable')}</span>
+            <button type="button" className="pod-link" onClick={() => void load()}>
+              {l('retryShort')}
             </button>
           </div>
         )}
-        {view === 'task' && !data && !syncFailed && !error && (
-          <div className="pod-loading" role="status">
-            <span className="pod-spinner" aria-hidden="true" />
-            <span>{l('loading')}</span>
+        {error && (
+          <div className="pod-alert" role="alert">
+            <AlertCircleIcon size={17} />
+            <span>{l(error)}</span>
+            <button
+              type="button"
+              className="pod-link"
+              onClick={() => {
+                setError('');
+                void load();
+              }}
+            >
+              {l('retryShort')}
+            </button>
           </div>
         )}
-        {['schedule', 'memory', 'plugins'].includes(view) && !data && !syncFailed && !error && (
-          <div className="pod-loading" role="status">
-            <span className="pod-spinner" aria-hidden="true" />
-            <span>{l('loading')}</span>
+        {thread && (
+          <div className="pod-banner pod-banner--temp">
+            <GhostIcon size={16} />
+            <span>{l('temporary')}</span>
+            <button type="button" className="pod-pill-btn" onClick={temporary} disabled={busy}>
+              {l('endTemp')}
+            </button>
           </div>
         )}
-        {(chat || view === 'task') &&
-          messages
-            .filter((m) => chat || m.kind !== 'chat')
-            .map((m, index, items) => (
-              <div
-                className={'pod-turn' + (Date.now() - Date.parse(m.created) < 2500 ? ' pod-enter' : '')}
-                key={m.id}
-              >
-                {(!index ||
-                  m.kind !== 'chat' ||
-                  Date.parse(m.created) - Date.parse(items[index - 1].created) > 600000) && (
-                  <small className="pod-turn__date">
-                    {new Date(m.created).toLocaleString(i18n.language, {
-                      dateStyle: 'short',
-                      timeStyle: 'short',
-                    })}{' '}
-                    {m.kind !== 'chat' && kindLabel(m.kind)}
-                  </small>
-                )}
-                {m.kind === 'reminder' ? (
-                  <div className="pod-reminder">
-                    <CalendarIcon size={16} />
-                    {m.fileName && <PodFile url={url} m={m} />}
-                    <span>{m.prompt}</span>
+        <main
+          key={view}
+          ref={list}
+          className={chat ? 'pod-chat' : 'pod-main pod-main--panel pod-main--' + view}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+            const atEnd = distance < 90;
+            nearEnd.current = atEnd;
+            if (view === 'chat') setShowScroll((prev) => (prev === !atEnd ? prev : !atEnd));
+          }}
+        >
+          {chat && data && !last && (
+            <div className="pod-welcome">
+              <div className="pod-welcome__avatar">
+                <PodAvatar value={pod.avatar} size={54} />
+              </div>
+              <h3>{l(thread ? 'temporary' : 'welcome')}</h3>
+              <p>{l(thread ? 'temporaryHint' : releasePod ? 'releaseWelcomeHint' : 'welcomeHint')}</p>
+              {!thread && (
+                <div className="pod-suggestions" role="group" aria-label={l('suggestionsTitle')}>
+                  {suggestions.map((s) => (
+                    <button
+                      type="button"
+                      key={s.prompt}
+                      className="pod-suggestion"
+                      onClick={() => pickSuggestion(s.prompt, s.task)}
+                    >
+                      <span className="pod-suggestion__icon">{s.icon}</span>
+                      <span>{s.prompt}</span>
+                      <ChevronRightIcon size={15} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {chat && !data && !syncFailed && !error && (
+            <div className="pod-loading" role="status">
+              <span className="pod-spinner" aria-hidden="true" />
+              <span>{l('loading')}</span>
+            </div>
+          )}
+          {view === 'task' && data && !taskMessages.length && (
+            <div className="pod-empty pod-empty--tasks">
+              <span className="pod-empty__icon">
+                <CheckSquareIcon size={26} />
+              </span>
+              <h3>{l('tasksEmptyTitle')}</h3>
+              <p>{l('tasksEmptyText')}</p>
+              <button type="button" className="pod-btn pod-btn--primary" onClick={startTask}>
+                <PlusIcon size={18} />
+                {l('newTask')}
+              </button>
+            </div>
+          )}
+          {view === 'task' && !data && !syncFailed && !error && (
+            <div className="pod-loading" role="status">
+              <span className="pod-spinner" aria-hidden="true" />
+              <span>{l('loading')}</span>
+            </div>
+          )}
+          {['schedule', 'memory', 'plugins'].includes(view) && !data && !syncFailed && !error && (
+            <div className="pod-loading" role="status">
+              <span className="pod-spinner" aria-hidden="true" />
+              <span>{l('loading')}</span>
+            </div>
+          )}
+          {(chat || view === 'task') &&
+            messages
+              .filter((m) => chat || m.kind !== 'chat')
+              .map((m, index, items) => (
+                <div
+                  className={'pod-turn' + (chat && arrivals.current.turns.has(m.id) ? ' msg-enter' : '')}
+                  key={m.id}
+                >
+                  {(!index ||
+                    m.kind !== 'chat' ||
+                    Date.parse(m.created) - Date.parse(items[index - 1].created) > 600000) && (
+                    <small className="pod-turn__date">
+                      {new Date(m.created).toLocaleString(i18n.language, {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      })}{' '}
+                      {m.kind !== 'chat' && kindLabel(m.kind)}
+                    </small>
+                  )}
+                  {m.kind === 'reminder' ? (
+                    <div className="pod-reminder">
+                      <CalendarIcon size={16} />
+                      {m.fileName && <PodFile url={url} m={m} />}
+                      <span>{m.prompt}</span>
+                    </div>
+                  ) : (
+                    <div className="pod-question">
+                      {m.fileName && <PodFile url={url} m={m} />}
+                      {m.prompt}
+                    </div>
+                  )}
+                  {m.answer && (
+                    <div className={'pod-reply' + (chat && arrivals.current.replies.has(m.id) ? ' msg-enter' : '')}>
+                      <span className="pod-reply__avatar">
+                        <PodAvatar value={pod.avatar} size={24} />
+                      </span>
+                      <div className="pod-answer">
+                        <Markdown text={m.answer} />
+                      </div>
+                    </div>
+                  )}
+                  {m.state !== 'done' && (
+                    <div className="pod-state" data-state={m.state} role="status">
+                      {['running', 'queued'].includes(m.state) && (
+                        <span className="pod-spinner" aria-hidden="true" />
+                      )}
+                      {['error', 'access', 'plan'].includes(m.state) && <AlertCircleIcon size={15} />}
+                      <span>
+                        {l(
+                          m.state === 'access'
+                            ? 'sourceError'
+                            : m.state === 'error'
+                              ? 'workError'
+                              : m.state === 'plan'
+                                ? 'plan'
+                                : m.state,
+                        )}
+                      </span>
+                      {view === 'task' && m.kind === 'task' && m.state === 'queued' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void http
+                              .post(url + '/messages/' + m.id + '/first')
+                              .then(load)
+                              .catch(() => setError('retry'))
+                          }
+                        >
+                          {l('priority')}
+                        </button>
+                      )}
+                      {m.state === 'error' && ['chat', 'task'].includes(m.kind) && !m.callId && (
+                        <button type="button" disabled={busy} onClick={() => void retryMessage(m)}>
+                          {l('retryShort')}
+                        </button>
+                      )}
+                      {['running', 'queued'].includes(m.state) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void http
+                              .delete(url + '/messages/' + m.id)
+                              .then(load)
+                              .catch(() => setError('retry'))
+                          }
+                        >
+                          {l('stop')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {m.delivery && m.delivery !== 'off' && (
+                    <small className="pod-delivery">{l(m.delivery)}</small>
+                  )}
+                </div>
+              ))}
+          {data && !thread && ['memory', 'schedule', 'plugins'].includes(view) && (
+            <div className="pod-controls">
+              <PodControls
+                suggestion={suggestion}
+                applied={() => {
+                  if (suggestion) setDraft('');
+                  setSuggestion(undefined);
+                }}
+                view={view}
+                data={data}
+                url={url}
+                refresh={load}
+                failed={() => setError('retry')}
+              />
+            </div>
+          )}
+        </main>
+        {(chat || view === 'task') && (
+          <div
+            className={'pod-compose' + (view === 'task' ? ' pod-compose--task' : '')}
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape' || !more || thread) return;
+              e.preventDefault();
+              e.stopPropagation();
+              setMore(false);
+              moreButton.current?.focus();
+            }}
+          >
+            {view === 'task' && taskMessages.length > 0 && (
+              <button type="button" className="pod-btn pod-btn--primary pod-btn--block" onClick={startTask}>
+                <PlusIcon size={18} />
+                {l('newTask')}
+              </button>
+            )}
+            {chat && (
+              <>
+                {!thread && more && (
+                  <div id={toolsId} className="pod-tools" role="group" aria-label={l('more')}>
+                    <button
+                      type="button"
+                      className="pod-chip"
+                      disabled={busy || dictation.isRecording}
+                      onClick={() => upload.current?.click()}
+                    >
+                      <FileIcon size={15} />
+                      {l('attach')}
+                    </button>
+                    <button
+                      type="button"
+                      className="pod-chip"
+                      aria-pressed={task}
+                      onClick={() => {
+                        setTask(!task);
+                        setMore(false);
+                        if (task) moreButton.current?.focus();
+                        else composer.current?.focus();
+                      }}
+                    >
+                      <CheckSquareIcon size={15} />
+                      {l('asTask')}
+                    </button>
+                    <button
+                      type="button"
+                      className="pod-chip"
+                      disabled={busy || dictation.isRecording}
+                      onClick={() => changeView('schedule')}
+                    >
+                      <CalendarIcon size={15} />
+                      {l('remind')}
+                    </button>
                   </div>
-                ) : (
-                  <div className="pod-question">
-                    {m.fileName && <PodFile url={url} m={m} />}
-                    {m.prompt}
+                )}
+                {task && !more && (
+                  <button type="button" className="pod-mode" onClick={() => setTask(false)} disabled={busy}>
+                    <CheckSquareIcon size={16} />
+                    <span>{l('asTask')}</span>
+                    <CloseIcon size={14} />
+                    <span className="pod-sr-only"> ({l('exitTaskMode')})</span>
+                  </button>
+                )}
+                {sendFailed && (
+                  <div className="pod-send-error" role="alert">
+                    <span>{l('sendFailed')}</span>
+                    <button type="button" className="pod-link" onClick={() => void send()}>
+                      {l('retryShort')}
+                    </button>
                   </div>
                 )}
-                {m.answer && (
-                  <div
-                    className={
-                      // Polling is 3s, so an answer may be observed up to ~3s после завершения —
-                      // окно появления шире, чем у обычного чата, иначе анимация не успевала бы.
-                      'pod-reply' + (m.finished && Date.now() - Date.parse(m.finished) < 6000 ? ' pod-enter' : '')
-                    }
-                  >
-                    <span className="pod-reply__avatar">
-                      <PodAvatar value={pod.avatar} size={24} />
-                    </span>
-                    <div className="pod-answer">
-                      <Markdown text={m.answer} />
-                      <details className="pod-export">
-                        <summary aria-label={l('download')} title={l('download')}>
-                          <DownloadIcon size={15} />
-                          <span>{l('download')}</span>
-                        </summary>
-                        <div className="pod-export__menu">
-                          {['md', 'docx', 'xlsx', 'pptx'].map((ext) => (
-                            <button
-                              type="button"
-                              key={ext}
-                              onClick={async () => {
-                                try {
-                                  const blob = (
-                                    await http.get<Blob>(url + '/answers/' + m.id + '/' + ext, {
-                                      responseType: 'blob',
-                                    })
-                                  ).data;
-                                  if (!(await saveBlobFile(blob, 'Pod-' + m.id + '.' + ext)).ok)
-                                    setError('retry');
-                                } catch {
-                                  setError('retry');
-                                }
-                              }}
-                            >
-                              {ext.toUpperCase()}
-                            </button>
-                          ))}
-                        </div>
-                      </details>
+                {file && (
+                  <div className="pod-preview">
+                    <div className="pod-preview__head">
+                      <FileIcon size={16} />
+                      <span className="pod-preview__name">{file.name}</span>
+                      <button
+                        type="button"
+                        className="pod-round"
+                        disabled={busy}
+                        onClick={() => void attach()}
+                        aria-label={l('delete')}
+                      >
+                        <CloseIcon size={16} />
+                      </button>
                     </div>
                   </div>
                 )}
-                {m.state !== 'done' && (
-                  <div className="pod-state" data-state={m.state} role="status">
-                    {['running', 'queued'].includes(m.state) && (
-                      <span className="pod-spinner" aria-hidden="true" />
-                    )}
-                    {['error', 'access', 'plan'].includes(m.state) && <AlertCircleIcon size={15} />}
-                    <span>
-                      {l(
-                        m.state === 'access'
-                          ? 'sourceError'
-                          : m.state === 'error'
-                            ? 'workError'
-                            : m.state === 'plan'
-                              ? 'plan'
-                              : m.state,
-                      )}
-                    </span>
-                    {m.kind === 'task' && m.state === 'queued' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void http
-                            .post(url + '/messages/' + m.id + '/first')
-                            .then(load)
-                            .catch(() => setError('retry'))
-                        }
-                      >
-                        {l('priority')}
-                      </button>
-                    )}
-                    {m.state === 'error' && ['chat', 'task'].includes(m.kind) && !m.callId && (
-                      <button type="button" disabled={busy} onClick={() => void retryMessage(m)}>
-                        {l('retryShort')}
-                      </button>
-                    )}
-                    {['running', 'queued'].includes(m.state) && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void http
-                            .delete(url + '/messages/' + m.id)
-                            .then(load)
-                            .catch(() => setError('retry'))
-                        }
-                      >
-                        {l('stop')}
-                      </button>
-                    )}
-                  </div>
-                )}
-                {m.delivery && m.delivery !== 'off' && (
-                  <small className="pod-delivery">{l(m.delivery)}</small>
-                )}
-              </div>
-            ))}
-        {data && !thread && ['memory', 'schedule', 'plugins'].includes(view) && (
-          <div className="pod-controls">
-            <PodControls
-              suggestion={suggestion}
-              applied={() => {
-                if (suggestion) setDraft('');
-                setSuggestion(undefined);
-              }}
-              view={view}
-              data={data}
-              url={url}
-              refresh={load}
-              failed={() => setError('retry')}
-            />
-          </div>
-        )}
-      </main>
-      {(chat || view === 'task') && (
-        <div
-          className={'pod-compose' + (view === 'task' ? ' pod-compose--task' : '')}
-          onKeyDown={(e) => {
-            if (e.key !== 'Escape' || !more || thread) return;
-            e.preventDefault();
-            e.stopPropagation();
-            setMore(false);
-            moreButton.current?.focus();
-          }}
-        >
-          {view === 'task' && taskMessages.length > 0 && (
-            <button type="button" className="pod-btn pod-btn--primary pod-btn--block" onClick={startTask}>
-              <PlusIcon size={18} />
-              {l('newTask')}
-            </button>
-          )}
-          {chat && (
-            <>
-              {!thread && more && (
-                <div id={toolsId} className="pod-tools" role="group" aria-label={l('more')}>
-                  <button
-                    type="button"
-                    className="pod-chip"
-                    disabled={busy || dictation.isRecording}
-                    onClick={() => upload.current?.click()}
-                  >
-                    <FileIcon size={15} />
-                    {l('attach')}
-                  </button>
-                  <button
-                    type="button"
-                    className="pod-chip"
-                    aria-pressed={task}
-                    onClick={() => {
-                      setTask(!task);
-                      setMore(false);
-                      if (task) moreButton.current?.focus();
-                      else composer.current?.focus();
-                    }}
-                  >
-                    <CheckSquareIcon size={15} />
-                    {l('asTask')}
-                  </button>
-                  <button
-                    type="button"
-                    className="pod-chip"
-                    disabled={busy || dictation.isRecording}
-                    onClick={() => changeView('schedule')}
-                  >
-                    <CalendarIcon size={15} />
-                    {l('remind')}
-                  </button>
-                </div>
-              )}
-              {task && !more && (
-                <button type="button" className="pod-mode" onClick={() => setTask(false)} disabled={busy}>
-                  <CheckSquareIcon size={16} />
-                  <span>{l('asTask')}</span>
-                  <CloseIcon size={14} />
-                  <span className="pod-sr-only"> ({l('exitTaskMode')})</span>
-                </button>
-              )}
-              {sendFailed && (
-                <div className="pod-send-error" role="alert">
-                  <span>{l('sendFailed')}</span>
-                  <button type="button" className="pod-link" onClick={() => void send()}>
-                    {l('retryShort')}
-                  </button>
-                </div>
-              )}
-              {file && (
-                <div className="pod-preview">
-                  <div className="pod-preview__head">
-                    <FileIcon size={16} />
-                    <span className="pod-preview__name">{file.name}</span>
-                    <button
-                      type="button"
-                      className="pod-round"
-                      disabled={busy}
-                      onClick={() => void attach()}
-                      aria-label={l('delete')}
-                    >
-                      <CloseIcon size={16} />
+                {dictation.micError && (
+                  <div className="pod-mic-error" role="alert">
+                    <AlertCircleIcon size={15} />
+                    <span>{dictation.micError}</span>
+                    <button type="button" className="pod-link" onClick={dictation.dismissError}>
+                      {l('close')}
                     </button>
                   </div>
-                </div>
-              )}
-              {dictation.micError && (
-                <div className="pod-mic-error" role="alert">
-                  <AlertCircleIcon size={15} />
-                  <span>{dictation.micError}</span>
-                  <button type="button" className="pod-link" onClick={dictation.dismissError}>
-                    {l('close')}
+                )}
+                {dictation.isTranscribing && (
+                  <div className="pod-busy" role="status">
+                    <span className="pod-spinner" aria-hidden="true" />
+                    {l('transcribing')}
+                  </div>
+                )}
+                {busy && abort.current && (
+                  <div className="pod-busy" role="status">
+                    <span className="pod-spinner" aria-hidden="true" />
+                    <span>{l('sending')}</span>
+                    <button type="button" className="pod-link" onClick={() => abort.current?.abort()}>
+                      {l('stop')}
+                    </button>
+                  </div>
+                )}
+                <div className="pod-bar">
+                  <input
+                    type="file"
+                    hidden
+                    ref={upload}
+                    accept=".pdf,.docx,.pptx,.xlsx,.csv,.txt,.md,.json,.py,.cs,.js,.ts,.png,.jpg,.jpeg,.webp"
+                    onChange={(e) => {
+                      void attach(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="pod-bar__btn"
+                    ref={moreButton}
+                    disabled={busy || dictation.isRecording}
+                    aria-label={l(thread ? 'attach' : 'more')}
+                    aria-expanded={thread ? undefined : more}
+                    aria-controls={!thread && more ? toolsId : undefined}
+                    title={l(thread ? 'attach' : 'more')}
+                    onClick={() => (thread ? upload.current?.click() : setMore(!more))}
+                  >
+                    <PlusIcon size={21} />
                   </button>
-                </div>
-              )}
-              {dictation.isTranscribing && (
-                <div className="pod-busy" role="status">
-                  <span className="pod-spinner" aria-hidden="true" />
-                  {l('transcribing')}
-                </div>
-              )}
-              {busy && (
-                <div className="pod-busy" role="status">
-                  <button type="button" className="pod-chip" onClick={() => abort.current?.abort()}>
-                    <StopIcon size={15} />
-                    {l('stop')} · {progress}%
-                  </button>
-                </div>
-              )}
-              <div className="pod-bar">
-                <input
-                  type="file"
-                  hidden
-                  ref={upload}
-                  accept=".pdf,.docx,.pptx,.xlsx,.csv,.txt,.md,.json,.py,.cs,.js,.ts,.png,.jpg,.jpeg,.webp"
-                  onChange={(e) => {
-                    void attach(e.target.files?.[0]);
-                    e.target.value = '';
-                  }}
-                />
-                <button
-                  type="button"
-                  className="pod-bar__btn"
-                  ref={moreButton}
-                  disabled={busy || dictation.isRecording}
-                  aria-label={l(thread ? 'attach' : 'more')}
-                  aria-expanded={thread ? undefined : more}
-                  aria-controls={!thread && more ? toolsId : undefined}
-                  title={l(thread ? 'attach' : 'more')}
-                  onClick={() => (thread ? upload.current?.click() : setMore(!more))}
-                >
-                  <PlusIcon size={21} />
-                </button>
-                <textarea
-                  ref={composer}
-                  rows={1}
-                  value={draft}
-                  disabled={busy}
-                  aria-label={l('chatWith') + ' ' + pod.name}
-                  placeholder={
-                    dictation.isRecording
-                      ? l('recording')
-                      : task
-                        ? l('taskPlaceholder')
-                        : l('messagePlaceholder')
-                  }
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === 'Enter' &&
-                      !e.shiftKey &&
-                      !e.nativeEvent.isComposing &&
-                      !dictation.isTranscribing &&
-                      !dictation.isRecording &&
-                      matchMedia('(pointer:fine)').matches
-                    ) {
-                      e.preventDefault();
-                      void send();
+                  <textarea
+                    ref={composer}
+                    rows={1}
+                    value={draft}
+                    disabled={busy}
+                    aria-label={l('chatWith') + ' ' + pod.name}
+                    placeholder={
+                      dictation.isRecording
+                        ? l('recording')
+                        : task
+                          ? l('taskPlaceholder')
+                          : l('messagePlaceholder')
                     }
-                  }}
-                />
-                <button
-                  type="button"
-                  className={'pod-bar__btn pod-mic' + (dictation.isRecording ? ' pod-mic--recording' : '')}
-                  disabled={busy || dictation.isTranscribing}
-                  aria-label={l(dictation.isRecording ? 'stop' : 'voice')}
-                  aria-pressed={dictation.isRecording}
-                  title={l(dictation.isRecording ? 'stop' : 'voice')}
-                  onClick={() => void dictation.toggle()}
-                >
-                  {dictation.isRecording ? <StopIcon size={19} /> : <MicIcon size={20} />}
-                </button>
-                <button
-                  type="button"
-                  disabled={busy || dictation.isTranscribing || !draft.trim()}
-                  className="pod-bar__btn pod-send"
-                  aria-label={l('send')}
-                  onClick={() => void send()}
-                >
-                  <SendIcon size={18} />
-                </button>
-              </div>
-              {showScroll && (
-                <button
-                  type="button"
-                  className="pod-scroll-bottom"
-                  aria-label={l('scrollToBottom')}
-                  title={l('scrollToBottom')}
-                  onClick={() => {
-                    const el = list.current;
-                    if (!el) return;
-                    nearEnd.current = true;
-                    setShowScroll(false);
-                    el.scrollTo({
-                      top: el.scrollHeight,
-                      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-                    });
-                  }}
-                >
-                  <ChevronDownIcon size={18} />
-                </button>
-              )}
-            </>
-          )}
-        </div>
-      )}
-    </>
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'Enter' &&
+                        !e.shiftKey &&
+                        !e.nativeEvent.isComposing &&
+                        !dictation.isTranscribing &&
+                        !dictation.isRecording &&
+                        matchMedia('(pointer:fine)').matches
+                      ) {
+                        e.preventDefault();
+                        void send();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className={'pod-bar__btn pod-mic' + (dictation.isRecording ? ' pod-mic--recording' : '')}
+                    disabled={busy || dictation.isTranscribing}
+                    aria-label={l(dictation.isRecording ? 'stop' : 'voice')}
+                    aria-pressed={dictation.isRecording}
+                    title={l(dictation.isRecording ? 'stop' : 'voice')}
+                    onClick={() => void dictation.toggle()}
+                  >
+                    {dictation.isRecording ? <StopIcon size={19} /> : <MicIcon size={20} />}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy || dictation.isTranscribing || !draft.trim()}
+                    className="pod-bar__btn pod-send"
+                    aria-label={l('send')}
+                    onClick={() => void send()}
+                  >
+                    <SendIcon size={18} />
+                  </button>
+                </div>
+                {showScroll && (
+                  <button
+                    type="button"
+                    className="pod-scroll-bottom"
+                    aria-label={l('scrollToBottom')}
+                    title={l('scrollToBottom')}
+                    onClick={() => {
+                      const el = list.current;
+                      if (!el) return;
+                      nearEnd.current = true;
+                      setShowScroll(false);
+                      el.scrollTo({
+                        top: el.scrollHeight,
+                        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+                      });
+                    }}
+                  >
+                    <ChevronDownIcon size={18} />
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

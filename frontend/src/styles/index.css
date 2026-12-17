@@ -16255,24 +16255,6 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
 
 /* Pod menu */
 .pod-menu { display: grid; gap: 16px; width: 100%; max-width: 460px; margin: 0 auto; padding: 2px 0 12px; }
-.pod-menu__intro {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--pod-border);
-  border-radius: 20px;
-  background: var(--pod-surface-2);
-}
-.pod-menu__intro > span { display: grid; gap: 2px; min-width: 0; }
-.pod-menu__intro strong {
-  font-family: var(--font-display);
-  font-size: 20px;
-  font-weight: 500;
-  line-height: 1.25;
-  overflow-wrap: anywhere;
-}
-.pod-menu__intro small { color: var(--pod-muted); font-size: 12.5px; }
 .pod-menu__group { display: grid; gap: 4px; }
 .pod-menu__label {
   padding: 4px 8px 2px;
@@ -16526,41 +16508,6 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
 }
 .pod-answer code { font-size: 0.92em; }
 .pod-answer a { color: var(--pod-rose); }
-.pod-export { margin-top: 8px; padding-top: 4px; border-top: 1px solid var(--pod-border); }
-.pod-export summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  margin-left: -8px;
-  padding: 0 8px;
-  border-radius: 10px;
-  color: var(--pod-muted);
-  font-size: 12px;
-  font-weight: 550;
-  list-style: none;
-  cursor: pointer;
-}
-.pod-export summary::-webkit-details-marker { display: none; }
-.pod-export summary:hover { background: var(--pod-surface-2); color: var(--pod-text); }
-.pod-export[open] summary { color: var(--pod-text); }
-.pod-export__menu { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 4px; }
-.pod-export__menu button {
-  min-height: 44px;
-  padding: 0 13px;
-  border: 1px solid var(--pod-border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--pod-text);
-  font-size: 11.5px;
-  font-weight: 650;
-  letter-spacing: 0.03em;
-  cursor: pointer;
-}
-.pod-export__menu button:hover {
-  background: var(--pod-surface-2);
-  border-color: var(--pod-border-strong);
-}
 .pod-state {
   display: flex;
   align-items: center;
@@ -17088,11 +17035,7 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
   .pod-dial-controls span { width: 54px; }
 }
 
-/* CHAT_MOTION: те же появления, что в обычном чате (messageIn / motionFadeUp / micPulse). */
-.pod-window .pod-enter {
-  animation: messageIn var(--motion-bubble, 220ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
-  will-change: transform, opacity;
-}
+/* Use the main chat's animation tokens for Pod panels and status. */
 .pod-window .pod-welcome {
   animation: motionFadeUp var(--motion-bubble, 220ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
@@ -17367,7 +17310,6 @@ html[data-theme='light'] .pod-window:has(.pod-dial) .pod-caller h2 { color: #fff
   text-align: left;
 }
 .pod-identity__text { display: grid; gap: 2px; min-width: 0; }
-.pod-identity__type { color: var(--pod-muted); font-size: 11px; font-weight: 450; }
 .pod-task-jump { position: relative; }
 .pod-task-jump__active {
   position: absolute;
@@ -17462,13 +17404,9 @@ html[data-theme='light'] .pod-window:has(.pod-dial) .pod-caller h2 { color: #fff
   overflow: visible;
   padding: 4px 0 10px;
   transform-origin: bottom left;
-  animation: pod-tools-reveal 170ms cubic-bezier(0.2, 0.8, 0.25, 1) both;
+  animation: motionMenuIn var(--motion-menu, 150ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 .pod-window .pod-tools .pod-chip { min-height: 44px; white-space: normal; }
-@keyframes pod-tools-reveal {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
 .pod-mode {
   display: flex;
   align-items: center;
@@ -17508,4 +17446,101 @@ html[data-theme='light'] .pod-window:has(.pod-dial) .pod-caller h2 { color: #fff
   .pod-chat .pod-welcome { padding: 6px 4px 12px; }
   .pod-chat .pod-welcome__avatar { display: none; }
   .pod-chat .pod-suggestions { margin-top: 4px; }
+}
+
+
+/* Reuse the main chat's push-drawer geometry, spring and timing in the Pods dialog. */
+.pod-chat-frame,
+.pod-chat-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+}
+.pod-chat-frame {
+  position: relative;
+  --pod-drawer-w: min(85%, 360px);
+  --pod-drawer-ease: var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.pod-chat-frame--conversation { overflow: hidden; }
+.pod-chat-frame--conversation .pod-chat-content,
+.pod-chat-frame--conversation .pod-drawer {
+  transition: transform 280ms var(--pod-drawer-ease);
+}
+.pod-drawer {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 3;
+  box-sizing: border-box;
+  width: var(--pod-drawer-w);
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 14px 14px;
+  border-right: 1px solid var(--pod-border-strong);
+  background: var(--pod-surface);
+  color: var(--pod-text);
+  transform: translate3d(-100%, 0, 0);
+  pointer-events: none;
+  touch-action: pan-y;
+}
+.pod-drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 50px;
+  gap: 8px;
+  padding: 0 2px 6px 8px;
+}
+.pod-drawer__head strong {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.pod-drawer__head .pod-round {
+  background: transparent;
+  border-color: transparent;
+}
+.pod-drawer .pod-menu { gap: 10px; }
+.pod-drawer .pod-menu__item {
+  grid-template-columns: 26px minmax(0, 1fr) 16px;
+  min-height: 54px;
+  gap: 9px;
+  padding: 7px 8px;
+  border-radius: 9px;
+}
+.pod-drawer .pod-menu__icon {
+  width: 26px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+}
+.pod-drawer__backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background: var(--bg-overlay);
+  opacity: 0;
+  pointer-events: none;
+  touch-action: pan-y;
+  transition: opacity 250ms ease;
+}
+.pod-chat-frame--drawer-open .pod-chat-content { transform: translate3d(var(--pod-drawer-w), 0, 0); }
+.pod-chat-frame--drawer-open .pod-drawer {
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+}
+.pod-chat-frame--drawer-open .pod-drawer__backdrop {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pod-chat-frame--conversation .pod-chat-content,
+  .pod-chat-frame--conversation .pod-drawer,
+  .pod-drawer__backdrop { transition: none !important; }
 }
