@@ -1,0 +1,69 @@
+.pod-avatar-studio { width: 100%; min-width: 0; gap: 12px; }
+.pod-avatar-studio button { font: inherit; color: inherit; cursor: pointer; }
+.pod-avatar-studio__stage {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-soft);
+}
+.pod-avatar-studio__summary { min-width: 0; }
+.pod-avatar-studio__name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 650;
+}
+.pod-avatar-studio__styles { display: flex; flex-wrap: wrap; gap: 4px; }
+.pod-avatar-studio__styles button {
+  min-height: 44px;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: left;
+}
+.pod-avatar-studio__styles button:hover { color: var(--text); }
+.pod-avatar-studio__styles button[aria-pressed='true'] {
+  border-color: var(--border);
+  background: var(--bg-hover);
+  color: var(--text);
+  font-weight: 650;
+}
+.pod-avatar-studio__stage .pod-avatar-studio__styles { margin-top: 4px; }
+.pod-avatar-studio__controls { display: grid; gap: 8px; width: 100%; }
+.pod-avatar-studio__choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(62px, 1fr));
+  align-items: stretch;
+  gap: 5px;
+}
+.pod-avatar-studio .pod-avatar-studio__choice {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  min-height: 56px;
+  padding: 4px 3px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+}
+.pod-avatar-studio .pod-avatar-studio__choice--finish { min-height: 44px; }
+.pod-avatar-studio .pod-avatar-studio__choice:is(:hover, [aria-pressed='true']) { background: var(--bg-hover); }
+.pod-avatar-studio .pod-avatar-studio__choice[aria-pressed='true'] { border-color: var(--text); }
+.pod-avatar-studio button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.pod-avatar-studio__choice-color {
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+}
+.pod-avatar-studio__choice-text { font-size: 11px; line-height: 1.15; text-align: center; }

@@ -8,6 +8,7 @@ import {
   type AvatarAxis,
 } from './PodAvatarModel';
 import './PodAvatar.css';
+import './PodAvatarPicker.css';
 import { useTranslation } from 'react-i18next';
 
 // Reuse the silhouette and inset eyes of the desktop island at every size.
@@ -19,7 +20,7 @@ const bodies = [
   'M9 29Q3 13 21 18Q31 3 43 18Q61 13 55 29Q62 44 43 41Q32 54 21 41Q2 44 9 29Z',
 ];
 export function PodAvatar({ value, size = 56, animated }: { value: number; size?: number; animated?: boolean }) {
-  const look = unpackPodAvatar(value);
+  const look = value === 0 ? { body: 0, finish: 5, eyewear: 0, headwear: 0 } : unpackPodAvatar(value);
   return look ? <PodAvatarMascot look={look} size={size} animated={animated} />
     : <LegacyPodAvatar value={value} size={size} />;
 }
@@ -70,22 +71,24 @@ export function AvatarPicker({
     change(previous.current[modern ? 'modern' : 'legacy']);
   };
   const label = (key: string) => t('pods.avatars.' + key);
-  const groupedAxes = Object.keys(POD_AVATAR_AXES) as AvatarAxis[];
-  const [axis, setAxis] = useState<AvatarAxis>('body');
+  const groupedAxes = ['eyewear', 'headwear', 'finish'] as const satisfies readonly AvatarAxis[];
+  const [axis, setAxis] = useState<(typeof groupedAxes)[number]>('eyewear');
   const choicesId = useId();
   return (
     <div className="pod-picker pod-avatar-studio">
-      <div className="pod-avatar-studio__styles" role="group" aria-label={label('style')}>
-        <button type="button" onClick={() => selectStyle(true)} aria-pressed={!!look}>
-          {label('modern')}
-        </button>
-        <button type="button" onClick={() => selectStyle(false)} aria-pressed={!look}>
-          {label('classic')}
-        </button>
-      </div>
       <div className="pod-avatar-studio__stage">
-        <PodAvatar key={value} value={value} size={160} />
-        {name && <span className="pod-avatar-studio__name">{name}</span>}
+        <PodAvatar key={value} value={value} size={90} animated />
+        <div className="pod-avatar-studio__summary">
+          <span className="pod-avatar-studio__name">{name || label('customize')}</span>
+          <div className="pod-avatar-studio__styles" role="group" aria-label={label('style')}>
+            <button type="button" onClick={() => selectStyle(true)} aria-pressed={!!look}>
+              {label('modern')}
+            </button>
+            <button type="button" onClick={() => selectStyle(false)} aria-pressed={!look}>
+              {label('classic')}
+            </button>
+          </div>
+        </div>
       </div>
       {look ? (
         <div className="pod-avatar-studio__controls">
@@ -103,7 +106,8 @@ export function AvatarPicker({
             ))}
           </div>
           <div id={choicesId} className="pod-avatar-studio__choices" role="group" aria-label={label(axis)}>
-            {POD_AVATAR_AXES[axis].map((choice, index) => {
+            {(axis === 'finish' ? [5, 0, 1, 2, 3, 4] : POD_AVATAR_AXES[axis].map((_, index) => index)).map((index) => {
+              const choice = POD_AVATAR_AXES[axis][index];
               const preview = packPodAvatar({ ...look, [axis]: index });
               const optionName = label(choice);
               return (
@@ -118,10 +122,10 @@ export function AvatarPicker({
                 >
                   {axis === 'finish' ? (
                     <span className="pod-avatar-studio__choice-color" style={{
-                      background: `linear-gradient(145deg, ${POD_AVATAR_FINISHES[index][0]}, ${POD_AVATAR_FINISHES[index][2]})`,
+                      background: POD_AVATAR_FINISHES[index][0],
                     }} />
                   ) : (
-                    <PodAvatar value={preview} size={42} animated={false} />
+                    <PodAvatar value={preview} size={36} animated={false} />
                   )}
                   {axis !== 'finish' && <span className="pod-avatar-studio__choice-text">{optionName}</span>}
                 </button>
