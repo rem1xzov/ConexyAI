@@ -56,3 +56,28 @@ html[data-theme="light"] .pod-mascot__outline { display: inline; }
   .pod-classic-avatar--animated,
   .pod-classic-avatar--animated .pod-classic-avatar__eyes { animation: none; }
 }
+
+/* Only the large preview, its options, and the active chat header repeat.
+   Their shared idle cycle moves for ~1.6s, then rests for ~7s. */
+.pod-avatar-idle { display: inline-flex; flex: none; vertical-align: middle; }
+.pod-avatar-idle .pod-mascot--animated .pod-mascot__body,
+.pod-avatar-idle .pod-classic-avatar--animated {
+  animation: pod-avatar-resting-idle 9s ease-in-out var(--pod-idle-delay, 0s) infinite;
+}
+.pod-avatar-idle .pod-mascot--animated .pod-mascot__eyes,
+.pod-avatar-idle .pod-classic-avatar--animated .pod-classic-avatar__eyes {
+  animation: pod-avatar-resting-blink 9s linear var(--pod-idle-delay, 0s) infinite;
+}
+@keyframes pod-avatar-resting-idle {
+  0%, 19%, 100% { transform: none; }
+  9% { transform: translateY(-2px); }
+}
+@keyframes pod-avatar-resting-blink {
+  0%, 12%, 17%, 100% { transform: none; }
+  14%, 15% { transform: scaleY(.18); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pod-avatar-idle .pod-mascot--animated :is(.pod-mascot__body, .pod-mascot__eyes),
+  .pod-avatar-idle .pod-classic-avatar--animated,
+  .pod-avatar-idle .pod-classic-avatar--animated .pod-classic-avatar__eyes { animation: none; }
+}

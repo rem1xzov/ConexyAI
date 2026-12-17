@@ -555,7 +555,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
           <h2 id="pod-title">
             {chat ? (
               <span className="pod-identity pod-identity--static">
-                <PodAvatar value={pod.avatar} size={30} animated />
+                <PodAvatar value={pod.avatar} size={30} idle />
                 <span className="pod-identity__text">
                   <span className="pod-name">{pod.name}</span>
                 </span>

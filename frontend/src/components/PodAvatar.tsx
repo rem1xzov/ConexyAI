@@ -19,10 +19,11 @@ const bodies = [
   'M8 31Q9 18 22 17L31 5L35 15C60 13 61 43 41 43H21Q8 43 8 31Z',
   'M9 29Q3 13 21 18Q31 3 43 18Q61 13 55 29Q62 44 43 41Q32 54 21 41Q2 44 9 29Z',
 ];
-export function PodAvatar({ value, size = 56, animated = true }: { value: number; size?: number; animated?: boolean }) {
+export function PodAvatar({ value, size = 56, animated = true, idle = false }: { value: number; size?: number; animated?: boolean; idle?: boolean }) {
   const look = value === 0 ? { body: 0, finish: 5, eyewear: 0, headwear: 0 } : unpackPodAvatar(value);
-  return look ? <PodAvatarMascot look={look} size={size} animated={animated} />
+  const avatar = look ? <PodAvatarMascot look={look} size={size} animated={animated} />
     : <LegacyPodAvatar value={value} size={size} animated={animated} />;
+  return animated && idle ? <span className="pod-avatar-idle" style={{ '--pod-idle-delay': `${(value % 4) * .32}s` } as React.CSSProperties}>{avatar}</span> : avatar;
 }
 
 function LegacyPodAvatar({ value, size, animated }: { value: number; size: number; animated: boolean }) {
@@ -81,7 +82,7 @@ export function AvatarPicker({
   return (
     <div className="pod-picker pod-avatar-studio">
       <div className="pod-avatar-studio__stage">
-        <PodAvatar key={value} value={value} size={90} animated />
+        <PodAvatar key={value} value={value} size={90} idle />
         <div className="pod-avatar-studio__summary">
           <span className="pod-avatar-studio__name">{name || label('customize')}</span>
           <div className="pod-avatar-studio__styles" role="group" aria-label={label('style')}>
@@ -129,7 +130,7 @@ export function AvatarPicker({
                       background: POD_AVATAR_FINISHES[index][0],
                     }} />
                   ) : (
-                    <PodAvatar value={preview} size={36} />
+                    <PodAvatar value={preview} size={36} idle />
                   )}
                   {axis !== 'finish' && <span className="pod-avatar-studio__choice-text">{optionName}</span>}
                 </button>
@@ -157,7 +158,7 @@ export function AvatarPicker({
                         onClick={() => change(n)}
                       >
                         {i === 1 ? <span className="pod-color" style={{ background: colors[j] }} />
-                          : <PodAvatar value={n} size={i === 0 ? 44 : 34} />}
+                          : <PodAvatar value={n} size={i === 0 ? 44 : 34} idle />}
                       </button>
                     );
                   })}
