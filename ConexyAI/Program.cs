@@ -351,6 +351,7 @@ builder.Services.AddHttpClient<PodSources>(c => { c.MaxResponseContentBufferSize
 builder.Services.AddScoped<PodAssistant>();
 builder.Services.AddHostedService<PersonalPodWorker>();
 builder.Services.AddScoped<PodJobs>();
+builder.Services.AddScoped<PodGitHubCheckJobs>();
 builder.Services.AddHostedService<PodWorker>();
 builder.Services.AddHostedService<IncognitoCleanupService>();
 // CHAT_OWNERSHIP: добавлено 2026-09-24 — ревью C1: владелец каждого chat id.

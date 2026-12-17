@@ -23,6 +23,7 @@ public class DbConexy : Microsoft.EntityFrameworkCore.DbContext
     public DbSet<PodSchedule> PodSchedules => Set<PodSchedule>();
     public DbSet<ReleasePod> Pods => Set<ReleasePod>();
     public DbSet<PodRun> PodRuns => Set<PodRun>();
+    public DbSet<PodGitHubCheck> PodGitHubChecks => Set<PodGitHubCheck>();
     // GITHUB_OAUTH: добавлено 2026-09-19
     public DbSet<User> Users => Set<User>();
 

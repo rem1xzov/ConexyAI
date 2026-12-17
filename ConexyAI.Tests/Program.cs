@@ -70,6 +70,7 @@ if (args.Length > 0 && args[0] == "pods")
     else
     {
         await RunPodAsync("Pods PostgreSQL", PodTests.Run);
+        await RunPodAsync("Pod GitHub one-time check and push", PodGitHubCheckTests.Run);
         await RunPodAsync("Pods plan entitlement and unlimited worker", PodTests.Plan);
         await RunPodAsync("Pods desktop Google tools and catalog", PodTests.DesktopGoogle);
         await RunPodAsync("Pods run_agent tool", PodTests.Agents);
@@ -81,6 +82,7 @@ if (args.Length > 0 && args[0] == "pods")
 int failures = 0;
 await RunAsync("Pods UTC intervals across DST and time zone changes", PodTests.Dst);
 await RunOrSkipAsync("Pods PostgreSQL", PodTests.Run, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
+await RunOrSkipAsync("Pod GitHub one-time check and push", PodGitHubCheckTests.Run, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
 await RunOrSkipAsync("Pods plan entitlement and unlimited worker", PodTests.Plan, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
 await RunOrSkipAsync("Pods desktop Google tools and catalog", PodTests.DesktopGoogle, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
 await RunOrSkipAsync("Pods run_agent tool", PodTests.Agents, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");

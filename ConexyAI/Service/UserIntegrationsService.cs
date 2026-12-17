@@ -26,6 +26,10 @@ public interface IUserIntegrationsService
 
     /// <summary>Расшифрованные креды для запуска задачи агента (фолбэк, когда запрос их не принёс).</summary>
     Task<StoredIntegrations> GetForRunAsync(Guid userId, CancellationToken ct = default);
+
+    // Background GitHub checks only need the owner's GitHub credential, never personal MCP data.
+    async Task<string?> GetGitHubTokenAsync(Guid userId, CancellationToken ct = default) =>
+        (await GetForRunAsync(userId, ct)).GitHubToken;
 }
 
 public class UserIntegrationsService : IUserIntegrationsService
@@ -46,6 +50,13 @@ public class UserIntegrationsService : IUserIntegrationsService
     {
         var row = await _db.UserIntegrations.AsNoTracking().FirstOrDefaultAsync(x => x.UserId == userId, ct);
         return !string.IsNullOrEmpty(_protector.Unprotect(row?.GitHubToken));
+    }
+
+    public async Task<string?> GetGitHubTokenAsync(Guid userId, CancellationToken ct = default)
+    {
+        var encrypted = await _db.UserIntegrations.AsNoTracking().Where(x => x.UserId == userId)
+            .Select(x => x.GitHubToken).SingleOrDefaultAsync(ct);
+        return _protector.Unprotect(encrypted);
     }
 
     public async Task SaveGitHubTokenAsync(Guid userId, string token, CancellationToken ct = default)

@@ -15,9 +15,12 @@ public sealed class PodWorker(IServiceScopeFactory scopes, ILogger<PodWorker> lo
             {
                 await using var scope = scopes.CreateAsyncScope();
                 var jobs = scope.ServiceProvider.GetRequiredService<PodJobs>();
+                var checks = scope.ServiceProvider.GetRequiredService<PodGitHubCheckJobs>();
                 await jobs.Schedule(ct);
                 await jobs.Deliver(ct);
-                if (await jobs.Process(ct)) continue;
+                await checks.Deliver(ct);
+                var checkedGitHub = await checks.Process(ct);
+                if (await jobs.Process(ct) || checkedGitHub) continue;
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {

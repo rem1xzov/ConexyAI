@@ -778,6 +778,56 @@ namespace ConexyAI.Migrations
                     b.ToTable("PodGrants");
                 });
 
+            modelBuilder.Entity("ConexyAI.Entity.PodGitHubCheck", b =>
+                {
+                    b.Property<Guid>("PodId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("CheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Conclusion")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("Created")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Delivery")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("Due")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FailureDetail")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Repo")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("RunUrl")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Workflow")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("PodId", "Id");
+
+                    b.HasIndex("Delivery");
+
+                    b.HasIndex("Status", "Due");
+
+                    b.ToTable("PodGitHubChecks");
+                });
+
             modelBuilder.Entity("ConexyAI.Entity.PodRun", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1531,6 +1581,17 @@ namespace ConexyAI.Migrations
                 });
 
             modelBuilder.Entity("ConexyAI.Entity.PodGrant", b =>
+                {
+                    b.HasOne("ConexyAI.Entity.ReleasePod", "Pod")
+                        .WithMany()
+                        .HasForeignKey("PodId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Pod");
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.PodGitHubCheck", b =>
                 {
                     b.HasOne("ConexyAI.Entity.ReleasePod", "Pod")
                         .WithMany()
