@@ -1,6 +1,7 @@
 {
   "pods": {
     "avatars": {
+      "customize": "Customize avatar",
       "style": "Avatar style",
       "modern": "3D mascot",
       "classic": "Classic",

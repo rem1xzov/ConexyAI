@@ -1,6 +1,7 @@
 {
   "pods": {
     "avatars": {
+      "customize": "Настроить аватар",
       "style": "Стиль аватара",
       "modern": "3D-маскот",
       "classic": "Классика",

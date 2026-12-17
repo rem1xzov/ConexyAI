@@ -68,8 +68,16 @@
   letter-spacing: -.01em;
 }
 .pod-avatar-studio__controls { display: grid; gap: 14px; width: 100%; max-width: 390px; }
-.pod-avatar-studio__group { display: grid; gap: 5px; }
-.pod-avatar-studio__choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.pod-avatar-studio__categories { gap: 4px; }
+.pod-avatar-studio__categories button { padding-inline: 8px; }
+.pod-avatar-studio__choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: flex-start;
+  min-height: 60px;
+  gap: 4px;
+}
 .pod-avatar-studio .pod-avatar-studio__choice {
   display: grid;
   justify-items: center;

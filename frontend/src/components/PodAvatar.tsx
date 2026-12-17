@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useId, useRef, useState } from 'react';
 import { PodAvatarMascot, POD_AVATAR_FINISHES } from './PodAvatarMascot';
 import {
   DEFAULT_POD_AVATAR,
@@ -71,6 +71,8 @@ export function AvatarPicker({
   };
   const label = (key: string) => t('pods.avatars.' + key);
   const groupedAxes = Object.keys(POD_AVATAR_AXES) as AvatarAxis[];
+  const [axis, setAxis] = useState<AvatarAxis>('body');
+  const choicesId = useId();
   return (
     <div className="pod-picker pod-avatar-studio">
       <div className="pod-avatar-studio__styles" role="group" aria-label={label('style')}>
@@ -87,37 +89,45 @@ export function AvatarPicker({
       </div>
       {look ? (
         <div className="pod-avatar-studio__controls">
-          {groupedAxes.map((axis) => (
-            <div className="pod-avatar-studio__group" key={axis}>
-              <span className="pod-swatch-label">{label(axis)}</span>
-              <div className="pod-avatar-studio__choices" role="group" aria-label={label(axis)}>
-                {POD_AVATAR_AXES[axis].map((choice, index) => {
-                  const preview = packPodAvatar({ ...look, [axis]: index });
-                  const name = label(choice);
-                  return (
-                    <button
-                      type="button"
-                      className={'pod-avatar-studio__choice pod-avatar-studio__choice--' + axis}
-                      key={choice}
-                      title={name}
-                      aria-label={name}
-                      aria-pressed={look[axis] === index}
-                      onClick={() => change(preview)}
-                    >
-                      {axis === 'finish' ? (
-                        <span className="pod-avatar-studio__choice-color" style={{
-                          background: `linear-gradient(145deg, ${POD_AVATAR_FINISHES[index][0]}, ${POD_AVATAR_FINISHES[index][2]})`,
-                        }} />
-                      ) : (
-                        <PodAvatar value={preview} size={42} animated={false} />
-                      )}
-                      {axis !== 'finish' && <span className="pod-avatar-studio__choice-text">{name}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+          <div className="pod-avatar-studio__styles pod-avatar-studio__categories" role="group" aria-label={label('customize')}>
+            {groupedAxes.map((key) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={axis === key}
+                aria-controls={choicesId}
+                onClick={() => setAxis(key)}
+              >
+                {label(key)}
+              </button>
+            ))}
+          </div>
+          <div id={choicesId} className="pod-avatar-studio__choices" role="group" aria-label={label(axis)}>
+            {POD_AVATAR_AXES[axis].map((choice, index) => {
+              const preview = packPodAvatar({ ...look, [axis]: index });
+              const optionName = label(choice);
+              return (
+                <button
+                  type="button"
+                  className={'pod-avatar-studio__choice pod-avatar-studio__choice--' + axis}
+                  key={choice}
+                  title={optionName}
+                  aria-label={optionName}
+                  aria-pressed={look[axis] === index}
+                  onClick={() => change(preview)}
+                >
+                  {axis === 'finish' ? (
+                    <span className="pod-avatar-studio__choice-color" style={{
+                      background: `linear-gradient(145deg, ${POD_AVATAR_FINISHES[index][0]}, ${POD_AVATAR_FINISHES[index][2]})`,
+                    }} />
+                  ) : (
+                    <PodAvatar value={preview} size={42} animated={false} />
+                  )}
+                  {axis !== 'finish' && <span className="pod-avatar-studio__choice-text">{optionName}</span>}
+                </button>
+              );
+            })}
+          </div>
         </div>
       ) : (
         <div className="pod-swatches-wrap">
