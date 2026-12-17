@@ -1,3 +1,4 @@
+import { Pods } from './Pods';
 import { useEffect, useRef, useState, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChatSession, ChatSessionKind } from '../types/chat';
@@ -34,6 +35,8 @@ function highlightMatch(title: string, query: string) {
 }
 
 interface SidebarProps {
+  podTarget?: string;
+  clearPodTarget?: () => void;
   open: boolean;
   activeTab: ChatSessionKind;
   search: string;
@@ -256,6 +259,7 @@ export function Sidebar(props: SidebarProps) {
             ))}
           </div>
 
+          {user && <Pods key={user.email} target={props.podTarget} clearTarget={props.clearPodTarget} />}
           <button className="new-chat" onClick={() => onNewSession(activeTab)}>
             <PlusIcon size={16} /> {newLabel}
           </button>

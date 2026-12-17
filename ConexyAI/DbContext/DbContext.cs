@@ -17,6 +17,9 @@ public class DbConexy : Microsoft.EntityFrameworkCore.DbContext
     // CHAT_OWNERSHIP: добавлено 2026-09-24 — владелец каждого chat id (ревью C1).
     public DbSet<ChatEntity> Chats => Set<ChatEntity>();
 
+
+    public DbSet<ReleasePod> Pods => Set<ReleasePod>();
+    public DbSet<PodRun> PodRuns => Set<PodRun>();
     // GITHUB_OAUTH: добавлено 2026-09-19
     public DbSet<User> Users => Set<User>();
 

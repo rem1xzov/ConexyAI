@@ -1092,6 +1092,7 @@ static void PrintHelp()
             ("/rewind [N]", "откатить правки файлов за последние N ходов (команды терминала не откатываются)"),
         ]),
         ("Чат и агент", [
+            ("/pods", "Conexy Pods · релизные помощники, расписание и журнал · /pods help"),
             ("/chats", "все чаты (общие с сайтом): переключиться или создать; у каждого своя папка"),
             ("/share", "пожаловаться админам на этот чат: отправить переписку с комментарием и снимком окна"),
             ("/agent coder|cowork", "Coder — код и терминал; Cowork — исследования, документы, почта (платные тарифы)"),
@@ -1321,6 +1322,9 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                     else if (!int.TryParse(arg, out var number) || !Attachments.Remove(number))
                         Ui.Error("Нет вложения с таким номером.");
                     Ui.Info(Attachments.Pending.Count == 0 ? "  Вложений нет." : "  Вложения: " + Attachments.Describe());
+                    break;
+                case "/pods":
+                    await server.PodsAsync(arg);
                     break;
                 case "/chats":
                     if (await PickChatAsync(server, store, root, chatId) is { } picked)

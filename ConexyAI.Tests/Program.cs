@@ -28,6 +28,8 @@ if (args.Length > 0 && args[0] == "eval")
     return await AgentEval.RunAsync(args.Skip(1).ToArray());
 
 int failures = 0;
+await RunAsync("Pods UTC intervals across DST and time zone changes", PodTests.Dst);
+await RunOrSkipAsync("Pods PostgreSQL", PodTests.Run, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
 
 await RunAsync("UpdateAsync avoids ChangeTracker conflict when entity is already tracked", TestUpdateAsyncAvoidsTrackingConflictAsync);
 await RunAsync("ExecuteAsync reuses an owned session and updates in place", TestExecuteAsyncReuseOwnedSessionAsync);
@@ -1760,6 +1762,7 @@ sealed class FakeSubscriptionService : ISubscriptionService
 
 sealed class FakeUserIntegrationsService : IUserIntegrationsService
 {
+    public string? Token { get; init; }
     public Task<bool> HasGitHubTokenAsync(Guid userId, CancellationToken ct = default) => Task.FromResult(false);
     public Task SaveGitHubTokenAsync(Guid userId, string token, CancellationToken ct = default) => Task.CompletedTask;
     public Task ClearGitHubTokenAsync(Guid userId, CancellationToken ct = default) => Task.CompletedTask;
@@ -1768,7 +1771,7 @@ sealed class FakeUserIntegrationsService : IUserIntegrationsService
     public Task SaveMcpServersAsync(Guid userId, IReadOnlyList<McpServerInput> servers, CancellationToken ct = default) =>
         Task.CompletedTask;
     public Task<StoredIntegrations> GetForRunAsync(Guid userId, CancellationToken ct = default) =>
-        Task.FromResult(new StoredIntegrations(null, Array.Empty<McpServerInput>()));
+        Task.FromResult(new StoredIntegrations(Token, Array.Empty<McpServerInput>()));
 }
 
 sealed class FakeSandboxRunner : IDockerSandboxRunner

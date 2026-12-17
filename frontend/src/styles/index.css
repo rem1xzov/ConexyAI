@@ -15340,3 +15340,53 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
 .settings-mcp__row { margin-top: 10px; }
 .plugin-login { display: grid; gap: 8px; }
 .plugin-login input { min-width: 0; padding: 12px; color: inherit; background: transparent; border: 1px solid var(--border); border-radius: 12px; }
+
+.pod-launch { gap: 8px; }
+.pod-window {
+  margin: auto; padding: 0; width: min(660px, 94vw); height: min(830px, 92dvh);
+  max-height: none; max-width: none; border: 1px solid var(--border); border-radius: 28px;
+  color: var(--text); background: var(--surface-solid); box-shadow: 0 30px 90px #0005;
+  overflow: hidden; overflow-wrap: anywhere;
+}
+.pod-window::backdrop { background: var(--bg-overlay); backdrop-filter: blur(8px); }
+.pod-window section { height: 100%; display: flex; flex-direction: column; }
+.pod-window header { display: grid; grid-template-columns: 44px 1fr 44px; align-items: start; padding: 18px 20px 10px; }
+.pod-window h2 { font-size: 19px; margin: 0; text-align: center; line-height: 44px; min-width: 0; }
+.pod-window button:not(.dialog-btn) { background: transparent; color: inherit; border: none; cursor: pointer; min-height: 44px; }
+.pod-window button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pod-window button.pod-round { border-radius: 50%; display: grid; place-items: center; background: var(--surface-2); }
+.pod-window h2 button { display: grid; justify-items: center; margin: auto; max-width: 100%; font-size: 17px; font-weight: 600; }
+.pod-window h2 span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pod-window main { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 22px 24px; }
+.pod-window small { display: block; opacity: .76; font-size: 13px; line-height: 1.5; }
+.pod-window footer { display: flex; gap: 10px; padding: 12px 20px 20px; }
+.pod-window .dialog-btn { min-height: 46px; border-radius: 24px; flex: 1; justify-content: center; display: flex; align-items: center; gap: 8px; }
+.pod-window .dialog-btn:disabled { opacity: .55; }
+.pod-window [role=alert] { padding: 8px 22px; background: var(--bg-hover); }
+.pod-window button.pod-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; text-align: left; gap: 12px; width: 100%; padding: 18px 0; border-bottom: 1px solid var(--border); }
+.pod-row strong { font-size: 16px; }
+.pod-window button:hover:not(:disabled,.dialog-btn) { background-color: var(--bg-hover); }
+.pod-source, .pod-meta { text-align: center; font-size: 14px; line-height: 1.6; }
+.pod-source svg { vertical-align: middle; }
+.pod-window article { margin: 22px 0; }
+.pod-window article div { background: var(--surface-2); padding: 13px 17px; width: fit-content; margin-top: 6px; border-radius: 6px 21px 21px; line-height: 1.55; }
+.pod-window article a { display: block; color: inherit; text-decoration: underline; text-underline-offset: 3px; padding: 10px 0; }
+.pod-empty { margin: 12% auto; max-width: 38ch; text-align: center; line-height: 1.6; }
+.pod-window form { display: grid; gap: 14px; }
+.pod-window label { font-size: 14px; }
+.pod-window input { display: block; width: 100%; min-height: 44px; margin-top: 5px; font-size: 16px; }
+.pod-picker { text-align: center; min-width: 0; }
+.pod-tabs, .pod-swatches { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
+.pod-tabs button { font-size: 14px; opacity: .72; padding: 0 6px; }
+.pod-tabs button[aria-pressed=true] { opacity: 1; font-weight: 650; }
+.pod-window .pod-swatches button { display: grid; place-items: center; background: var(--surface-2); border-radius: 17px; width: 66px; height: 66px; }
+.pod-swatches span { width: 34px; height: 34px; border-radius: 50%; }
+.pod-swatches [aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-width: 620px) {
+  .pod-window { width: 100vw; height: 100dvh; border: none; border-radius: 0; padding: var(--safe-top-effective,0px) 0 var(--safe-bottom-effective,0px); }
+  .pod-window main { padding-inline: 16px; }
+  .pod-picker .pod-swatches { max-width: 280px; margin: auto; gap: 10px; }
+  .pod-window .pod-swatches button { width: 76px; height: 76px; }
+  .pod-tabs { gap: 0; }
+  .pod-tabs button { font-size: 13px; }
+}

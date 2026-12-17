@@ -35,7 +35,7 @@ public sealed record UsageInfo(string Tier, long AgentUsed, long AgentLimit, Dat
 }
 
 /// <summary>HTTP-часть: обмен ключа на JWT (с кэшем до истечения) и запуск задач агента.</summary>
-public sealed class ServerClient : IDisposable
+public sealed partial class ServerClient : IDisposable
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 

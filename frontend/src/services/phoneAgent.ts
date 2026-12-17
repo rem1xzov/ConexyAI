@@ -439,7 +439,7 @@ let openHandler: OpenHandler | null = null;
 let pendingOpen: PhoneNotificationTarget | null = null;
 
 function deliverOpen(target: PhoneNotificationTarget | null | undefined): void {
-  if (!target?.chatId) return;
+  if (!target?.chatId && !target?.taskId?.startsWith('pod:')) return;
   if (openHandler) openHandler(target);
   else pendingOpen = target;
 }

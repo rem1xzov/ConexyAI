@@ -383,6 +383,7 @@ export default function App() {
   // user moves to another chat, so an incognito session can never be resumed or reused.
   const [incognito, setIncognito] = useState(false);
   const [search, setSearch] = useState('');
+  const [podTarget, setPodTarget] = useState<string>();
   const [sidebarOpen, setSidebarOpen] = useState(() => !isMobile);
   // FOCUS_MODE: the start screen steps aside while the composer has focus (mobile layout only).
   const [composerFocused, setComposerFocused] = useState(false);
@@ -4210,6 +4211,11 @@ export default function App() {
   };
   useEffect(() => {
     setPhoneNotificationHandler((target) => {
+      if (target.taskId?.startsWith('pod:')) {
+        setPodTarget(target.taskId);
+        setSidebarOpen(true);
+        return;
+      }
       if (target.chatId) openChatFromNotificationRef.current(target.chatId);
     });
     return () => setPhoneNotificationHandler(null);
@@ -4476,6 +4482,8 @@ export default function App() {
       <ConnectionBanner />
       <div className={`app${isMobile && sidebarOpen ? ' app--drawer-open' : ''}${keyboardOpen ? ' app--keyboard-open' : ''}${isMobile && settingsOpen ? ' app--settings-open' : ''}`}>
       <Sidebar
+        podTarget={podTarget}
+        clearPodTarget={() => setPodTarget(undefined)}
         open={sidebarOpen}
         activeTab={activeTab}
         search={search}

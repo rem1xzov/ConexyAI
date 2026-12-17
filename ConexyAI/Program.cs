@@ -340,6 +340,12 @@ builder.Services.AddSingleton<IChatTitleQueue, ChatTitleQueue>();
 // INCOGNITO_CHAT: добавлено 2026-09-20
 builder.Services.AddSingleton<IIncognitoChatStore, IncognitoChatStore>();
 // INCOGNITO_CHAT: добавлено 2026-09-24 — ревью M7: файлы просроченных инкогнито-тредов удаляются.
+
+builder.Services.AddHttpClient<PodGitHub>(c => c.MaxResponseContentBufferSize = 8 * 1024 * 1024)
+    .RemoveAllLoggers()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddScoped<PodJobs>();
+builder.Services.AddHostedService<PodWorker>();
 builder.Services.AddHostedService<IncognitoCleanupService>();
 // CHAT_OWNERSHIP: добавлено 2026-09-24 — ревью C1: владелец каждого chat id.
 builder.Services.AddScoped<IChatAccessService, ChatAccessService>();
