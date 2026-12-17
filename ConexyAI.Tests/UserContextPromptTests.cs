@@ -60,7 +60,9 @@ internal static class UserContextPromptTests
         // лимит токенов. Прежняя формулировка («агентские режимы ... входят в платные тарифы»)
         // заставляла агента на бесплатном тарифе говорить, что доступа к рабочей области нет.
         Assert(text.Contains("включая Free"), "Coder must be stated as available on Free");
-        Assert(text.Contains("платным является только Cowork"), "only Cowork must be paid-only");
+        Assert(text.Contains("для Cowork нужна платная подписка"), "Cowork remains paid-only");
+        Assert(text.Contains("Max и Ultra, а также администраторам") && text.Contains("Free, Go и Pro открывает выбор подписки"),
+            "the product prompt must distinguish Pods access from opening the upgrade screen");
         Assert(!text.Contains("агентские режимы и Cowork входят в платные тарифы"),
             "the old paid-only agent wording must be gone");
         return Task.CompletedTask;
