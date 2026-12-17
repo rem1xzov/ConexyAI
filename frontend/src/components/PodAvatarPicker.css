@@ -67,3 +67,8 @@
   border-radius: 50%;
 }
 .pod-avatar-studio__choice-text { font-size: 11px; line-height: 1.15; text-align: center; }
+/* Keep the six finishes on one row, including narrow phones. */
+.pod-avatar-studio__choices:has(.pod-avatar-studio__choice--finish) {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
