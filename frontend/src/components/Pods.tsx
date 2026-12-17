@@ -1,6 +1,7 @@
 import { PersonalPod } from './PersonalPod';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { isAxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
 import http from '../api/client';
 import type { ReleasePod } from '../types/pods';
@@ -24,7 +25,14 @@ import {
 
 type Screen = 'list' | 'chat' | 'activity' | 'create' | 'profile' | 'settings';
 
-export function Pods({ target, clearTarget }: { target?: string; clearTarget?: () => void }) {
+interface PodsProps {
+  enabled: boolean;
+  target?: string;
+  clearTarget?: () => void;
+  onPlanRequired: () => void;
+}
+
+export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps) {
   const { t, i18n } = useTranslation();
   const [screen, setScreen] = useState<Screen>('list');
   const [selected, select] = useState('');
@@ -67,12 +75,22 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
     clearTarget?.();
   }
   useEffect(() => {
-    if (target) {
-      select(target.split(':')[1]);
-      setScreen('chat');
-      setOpen(true);
+    if (!target) return;
+    if (!enabled) {
+      clearTarget?.();
+      onPlanRequired();
+      return;
     }
-  }, [target]);
+    select(target.split(':')[1]);
+    setScreen('chat');
+    setOpen(true);
+  }, [target, enabled]);
+
+  useEffect(() => {
+    if (enabled || !open) return;
+    close();
+    if (!target) onPlanRequired();
+  }, [enabled, open]);
   async function refresh() {
     const n = ++version.current;
     try {
@@ -81,12 +99,18 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
         setPods(result.data);
         setLoaded(true);
       }
-    } catch {
-      if (n === version.current) setError(true);
+    } catch (e) {
+      if (n !== version.current) return;
+      if (isAxiosError(e) && e.response?.status === 403 && e.response.data?.code === 'pods_plan') {
+        close();
+        onPlanRequired();
+        return;
+      }
+      setError(true);
     }
   }
   useEffect(() => {
-    if (!open) return;
+    if (!enabled || !open) return;
     dialog.current?.showModal();
     void refresh();
     const timer = window.setInterval(refresh, 5000);
@@ -94,7 +118,7 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
       ++version.current;
       window.clearInterval(timer);
     };
-  }, [open]);
+  }, [enabled, open]);
   useEffect(() => {
     dialog.current?.querySelector('main')?.scrollTo(0, 0);
   }, [page, selected]);
@@ -137,10 +161,16 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
   };
   return (
     <>
-      <button className="new-chat pod-launch" onClick={() => visit('list', '')}>
-        <PodAvatar value={pods[0]?.avatar ?? 0} size={28} /> Pods
+      <button
+        type="button"
+        className="new-chat pod-launch"
+        onClick={() => enabled ? visit('list', '') : onPlanRequired()}
+      >
+        <PodAvatar value={pods[0]?.avatar ?? 0} size={28} />
+        <span>Pods</span>
+        {!enabled && <span className="pod-launch__plan">Max / Ultra</span>}
       </button>
-      {open &&
+      {enabled && open &&
         createPortal(
           <dialog
             className="pod-window"

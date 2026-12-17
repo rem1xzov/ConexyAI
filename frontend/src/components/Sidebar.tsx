@@ -37,8 +37,9 @@ function highlightMatch(title: string, query: string) {
 interface SidebarProps {
   podTarget?: string;
   clearPodTarget?: () => void;
-  /** PODS_PLAN: Pods доступны только на ProMax/Ultra (и Admin); на остальных тарифах вход скрыт. */
-  podsEnabled?: boolean;
+  /** The entry stays visible; the active tier decides whether it opens Pods or plans. */
+  podsEnabled: boolean;
+  onPodsUpgrade: () => void;
   open: boolean;
   activeTab: ChatSessionKind;
   search: string;
@@ -261,9 +262,13 @@ export function Sidebar(props: SidebarProps) {
             ))}
           </div>
 
-          {user && props.podsEnabled && (
-            <Pods key={user.email} target={props.podTarget} clearTarget={props.clearPodTarget} />
-          )}
+          <Pods
+            key={user?.email ?? 'guest'}
+            enabled={props.podsEnabled}
+            target={props.podTarget}
+            clearTarget={props.clearPodTarget}
+            onPlanRequired={props.onPodsUpgrade}
+          />
           <button className="new-chat" onClick={() => onNewSession(activeTab)}>
             <PlusIcon size={16} /> {newLabel}
           </button>

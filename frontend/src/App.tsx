@@ -24,6 +24,7 @@ import { useIsMobile } from './hooks/useMediaQuery';
 import { useFileDropZone, usePreventWindowFileDrop } from './hooks/useFileDrop';
 // MOBILE_DRAWER / MOBILE_KEYBOARD: добавлено 2026-09-24
 import { useDrawerSwipe } from './hooks/useDrawerSwipe';
+import { hasPodsEntitlement } from './utils/podsEntitlement';
 import { useKeyboardInset } from './hooks/useKeyboardInset';
 import { useKeyboardRestore } from './hooks/useKeyboardRestore';
 // MOBILE_BACK: системная кнопка «назад» в Android-приложении.
@@ -678,6 +679,7 @@ export default function App() {
   const [authModal, setAuthModal] = useState<AuthMode | null>(null);
   // ADMIN_PANEL: добавлено 2026-09-19
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [upgradeFromPods, setUpgradeFromPods] = useState(false);
   // YOOKASSA: добавлено 2026-09-27
   // Идёт создание платежа (кнопки тарифов блокируются) и id платежа, по которому мы вернулись
   // с оплаты — для него открывается окно статуса.
@@ -826,6 +828,14 @@ export default function App() {
   }
 
   function handleUpgrade() {
+    setUpgradeFromPods(false);
+    setUpgradeOpen(true);
+  }
+
+  function handlePodsUpgrade() {
+    setUpgradeFromPods(true);
+    setLimitExceeded(null);
+    if (isMobile) setSidebarOpen(false);
     setUpgradeOpen(true);
   }
 
@@ -4504,7 +4514,8 @@ export default function App() {
       <Sidebar
         podTarget={podTarget}
         clearPodTarget={() => setPodTarget(undefined)}
-        podsEnabled={orchestraAvailable}
+        podsEnabled={!!user && (user.isAdmin || hasPodsEntitlement(usage?.tier ?? user.tier))}
+        onPodsUpgrade={handlePodsUpgrade}
         open={sidebarOpen}
         activeTab={activeTab}
         search={search}
@@ -4955,12 +4966,14 @@ export default function App() {
       {upgradePresence.mounted && (
         <div className={`ui-presence${upgradePresence.closing ? ' is-closing' : ''}`}>
         <UpgradeModal
+          podsEntry={upgradeFromPods}
           limitInfo={limitExceeded}
           busy={paymentBusy}
           usage={usage}
           onReset={handleLimitsReset}
           onClose={() => {
             setUpgradeOpen(false);
+            setUpgradeFromPods(false);
             setLimitExceeded(null);
           }}
           onBuy={handleUpgradeBuy}

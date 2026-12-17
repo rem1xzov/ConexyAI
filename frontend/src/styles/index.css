@@ -15343,6 +15343,16 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
 
 /* ---------- Pods: личный помощник ---------- */
 .pod-launch { gap: 8px; }
+.pod-launch__plan {
+  margin-inline-start: auto;
+  padding: 3px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
 
 .pod-window {
   --pod-canvas: #0c0d10;
