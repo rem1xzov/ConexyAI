@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import http from '../api/client';
 import type { ReleasePod } from '../types/pods';
 import { AvatarPicker, PodAvatar } from './PodAvatar';
+import { DEFAULT_POD_AVATAR } from './PodAvatarModel';
 import {
   AlertCircleIcon,
   CalendarIcon,
@@ -37,7 +38,8 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
   const [screen, setScreen] = useState<Screen>('list');
   const [selected, select] = useState('');
   const [personal, setPersonal] = useState(true);
-  const [avatar, setAvatar] = useState(0);
+  const [avatar, setAvatar] = useState(DEFAULT_POD_AVATAR);
+  const [avatarName, setAvatarName] = useState('Pod');
   const [pods, setPods] = useState<ReleasePod[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -136,7 +138,8 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
   }
   function create() {
     setPersonal(true);
-    setAvatar(0);
+    setAvatar(DEFAULT_POD_AVATAR);
+    setAvatarName('Pod');
     visit('create', '');
   }
   function back() {
@@ -166,7 +169,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
         className="new-chat pod-launch"
         onClick={() => enabled ? visit('list', '') : onPlanRequired()}
       >
-        <PodAvatar value={pods[0]?.avatar ?? 0} size={28} />
+        <PodAvatar value={pods[0]?.avatar ?? DEFAULT_POD_AVATAR} size={28} />
         <span>Pods</span>
         {!enabled && <span className="pod-launch__plan">Max / Ultra</span>}
       </button>
@@ -196,6 +199,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                   back={back}
                   profile={() => {
                     setAvatar(pod.avatar);
+                    setAvatarName(pod.name);
                     visit('profile');
                   }}
                   releases={() => visit('activity')}
@@ -219,6 +223,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                           className="pod-identity"
                           onClick={() => {
                             setAvatar(pod.avatar);
+                            setAvatarName(pod.name);
                             visit('profile');
                           }}
                           aria-label={label('profile')}
@@ -268,7 +273,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                         {loaded && !pods.length && (
                           <div className="pod-empty-hero">
                             <div className="pod-aura">
-                              <PodAvatar value={0} size={112} />
+                              <PodAvatar value={DEFAULT_POD_AVATAR} size={112} />
                             </div>
                             <h3>{label('emptyTitle')}</h3>
                             <p>{label('emptyText')}</p>
@@ -385,7 +390,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                           </>
                         )}
                         {page === 'profile' && <p className="pod-intro">{label('profileIntro')}</p>}
-                        <AvatarPicker value={avatar} change={setAvatar} />
+                        <AvatarPicker value={avatar} change={setAvatar} name={avatarName.trim()} />
                         <label className="pod-field">
                           <span className="pod-field__label">{label('name')}</span>
                           <input
@@ -394,7 +399,8 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                             maxLength={80}
                             autoComplete="off"
                             placeholder={label('namePlaceholder')}
-                            defaultValue={page === 'create' ? 'Pod' : pod?.name}
+                            value={avatarName}
+                            onChange={(e) => setAvatarName(e.target.value)}
                           />
                         </label>
                         {page === 'create' && !personal && (
@@ -498,6 +504,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                           className="pod-profile-row"
                           onClick={() => {
                             setAvatar(pod.avatar);
+                            setAvatarName(pod.name);
                             visit('profile');
                           }}
                         >

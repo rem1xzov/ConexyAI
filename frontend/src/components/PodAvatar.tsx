@@ -1,3 +1,13 @@
+import { useRef } from 'react';
+import { PodAvatarMascot, POD_AVATAR_FINISHES } from './PodAvatarMascot';
+import {
+  DEFAULT_POD_AVATAR,
+  POD_AVATAR_AXES,
+  packPodAvatar,
+  unpackPodAvatar,
+  type AvatarAxis,
+} from './PodAvatarModel';
+import './PodAvatar.css';
 import { useTranslation } from 'react-i18next';
 
 // Reuse the silhouette and inset eyes of the desktop island at every size.
@@ -8,7 +18,14 @@ const bodies = [
   'M8 31Q9 18 22 17L31 5L35 15C60 13 61 43 41 43H21Q8 43 8 31Z',
   'M9 29Q3 13 21 18Q31 3 43 18Q61 13 55 29Q62 44 43 41Q32 54 21 41Q2 44 9 29Z',
 ];
-export function PodAvatar({ value, size = 56 }: { value: number; size?: number }) {
+export function PodAvatar({ value, size = 56, animated }: { value: number; size?: number; animated?: boolean }) {
+  const look = unpackPodAvatar(value);
+  return look ? <PodAvatarMascot look={look} size={size} animated={animated} />
+    : <LegacyPodAvatar value={value} size={size} />;
+}
+
+function LegacyPodAvatar({ value, size }: { value: number; size: number }) {
+  value = Number.isInteger(value) && value >= 0 && value < 144 ? value : 0;
   const shape = value % 4;
   const variant = Math.floor(value / 24);
   return (
@@ -38,44 +55,100 @@ export function PodAvatar({ value, size = 56 }: { value: number; size?: number }
   );
 }
 
-export function AvatarPicker({ value, change }: { value: number; change: (n: number) => void }) {
+export function AvatarPicker({
+  value, change, name,
+}: {
+  value: number;
+  change: (n: number) => void;
+  name?: string;
+}) {
   const { t } = useTranslation();
+  const previous = useRef({ legacy: 0, modern: DEFAULT_POD_AVATAR });
+  const look = unpackPodAvatar(value);
+  const selectStyle = (modern: boolean) => {
+    previous.current[look ? 'modern' : 'legacy'] = value;
+    change(previous.current[modern ? 'modern' : 'legacy']);
+  };
+  const label = (key: string) => t('pods.avatars.' + key);
+  const groupedAxes = Object.keys(POD_AVATAR_AXES) as AvatarAxis[];
   return (
-    <div className="pod-picker">
-      <div className="pod-avatar-stage" aria-hidden="true">
-        <PodAvatar value={value} size={128} />
+    <div className="pod-picker pod-avatar-studio">
+      <div className="pod-avatar-studio__styles" role="group" aria-label={label('style')}>
+        <button type="button" onClick={() => selectStyle(true)} aria-pressed={!!look}>
+          {label('modern')}
+        </button>
+        <button type="button" onClick={() => selectStyle(false)} aria-pressed={!look}>
+          {label('classic')}
+        </button>
       </div>
-      <div className="pod-swatches-wrap">
-        {['shape', 'color', 'eyes'].map((key, i) => {
-          const unit = [1, 4, 24][i],
-            count = i === 0 ? 4 : 6;
-          return (
-            <div className="pod-swatch-group" key={key}>
-              <span className="pod-swatch-label">{t('pods.' + key)}</span>
-              <div className="pod-swatches" role="group" aria-label={t('pods.' + key)}>
-                {Array.from({ length: count }, (_, j) => {
-                  const n = value + (j - (Math.floor(value / unit) % count)) * unit;
+      <div className="pod-avatar-studio__stage">
+        <PodAvatar key={value} value={value} size={160} />
+        {name && <span className="pod-avatar-studio__name">{name}</span>}
+      </div>
+      {look ? (
+        <div className="pod-avatar-studio__controls">
+          {groupedAxes.map((axis) => (
+            <div className="pod-avatar-studio__group" key={axis}>
+              <span className="pod-swatch-label">{label(axis)}</span>
+              <div className="pod-avatar-studio__choices" role="group" aria-label={label(axis)}>
+                {POD_AVATAR_AXES[axis].map((choice, index) => {
+                  const preview = packPodAvatar({ ...look, [axis]: index });
+                  const name = label(choice);
                   return (
                     <button
                       type="button"
-                      key={j}
-                      aria-label={t('pods.' + key) + ' ' + (j + 1)}
-                      aria-pressed={value === n}
-                      onClick={() => change(n)}
+                      className={'pod-avatar-studio__choice pod-avatar-studio__choice--' + axis}
+                      key={choice}
+                      title={name}
+                      aria-label={name}
+                      aria-pressed={look[axis] === index}
+                      onClick={() => change(preview)}
                     >
-                      {i === 1 ? (
-                        <span className="pod-color" style={{ background: colors[j] }} />
+                      {axis === 'finish' ? (
+                        <span className="pod-avatar-studio__choice-color" style={{
+                          background: `linear-gradient(145deg, ${POD_AVATAR_FINISHES[index][0]}, ${POD_AVATAR_FINISHES[index][2]})`,
+                        }} />
                       ) : (
-                        <PodAvatar value={n} size={i === 0 ? 44 : 34} />
+                        <PodAvatar value={preview} size={42} animated={false} />
                       )}
+                      {axis !== 'finish' && <span className="pod-avatar-studio__choice-text">{name}</span>}
                     </button>
                   );
                 })}
               </div>
             </div>
-          );
-        })}
-      </div>
+          ))}
+        </div>
+      ) : (
+        <div className="pod-swatches-wrap">
+          {['shape', 'color', 'eyes'].map((key, i) => {
+            const unit = [1, 4, 24][i];
+            const count = i === 0 ? 4 : 6;
+            return (
+              <div className="pod-swatch-group" key={key}>
+                <span className="pod-swatch-label">{t('pods.' + key)}</span>
+                <div className="pod-swatches" role="group" aria-label={t('pods.' + key)}>
+                  {Array.from({ length: count }, (_, j) => {
+                    const n = value + (j - (Math.floor(value / unit) % count)) * unit;
+                    return (
+                      <button
+                        type="button"
+                        key={j}
+                        aria-label={t('pods.' + key) + ' ' + (j + 1)}
+                        aria-pressed={value === n}
+                        onClick={() => change(n)}
+                      >
+                        {i === 1 ? <span className="pod-color" style={{ background: colors[j] }} />
+                          : <PodAvatar value={n} size={i === 0 ? 44 : 34} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

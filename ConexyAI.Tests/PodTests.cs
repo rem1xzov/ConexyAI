@@ -123,7 +123,7 @@ internal static class PodTests
             Check(await other.Run(id, Guid.NewGuid(), default) is NotFoundResult &&
                 !((System.Collections.IEnumerable)((OkObjectResult)await other.List(default)).Value!).Cast<object>().Any(), "ownership");
             Check(await other.Edit(id, new("Other", 12), default) is NotFoundResult, "profile ownership");
-            Check(await api.Edit(id, new("Test", 144), default) is BadRequestResult, "invalid avatar");
+            Check(await api.Edit(id, new("Test", 432), default) is BadRequestResult, "invalid avatar");
             Check(await api.Edit(id, new("Cloud", 53), default) is NoContentResult &&
                 await db.Pods.AnyAsync(p => p.Id == id && p.Name == "Cloud" && p.Avatar == 53), "shared avatar");
             var key = Guid.NewGuid();
@@ -159,7 +159,23 @@ internal static class PodTests
             await api.Schedule(id, true, 1, default);
             await jobs.Schedule(default);
             Check(!await Replica(), "pause");
-            var person = (Guid)((OkObjectResult)await api.Personal(new("Cloud", 0), default)).Value!;
+            // The modern ID round-trips via the same integer column and list API
+            // that a second client uses; legacy profiles continue to use their IDs.
+            const int customAvatar = 431;
+            var person = (Guid)((OkObjectResult)await api.Personal(new("Cloud", customAvatar), default)).Value!;
+            Check(await db.Pods.AnyAsync(p => p.Id == person && p.Avatar == customAvatar),
+                "personal avatar persisted on create");
+            Check(await api.Edit(person, new("Cloud", 162), default) is NoContentResult, "editable modern avatar");
+            var listJson = JsonSerializer.Serialize(((OkObjectResult)await api.List(default)).Value,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            using (var list = JsonDocument.Parse(listJson))
+            {
+                var profiles = list.RootElement.EnumerateArray().ToArray();
+                Check(profiles.Single(p => p.GetProperty("id").GetGuid() == person).GetProperty("avatar").GetInt32() == 162,
+                    "custom avatar round-trips to clients");
+                Check(profiles.Single(p => p.GetProperty("id").GetGuid() == id).GetProperty("avatar").GetInt32() == 53,
+                    "classic avatar untouched");
+            }
             db.ChangeTracker.Clear();
             var config = new Microsoft.Extensions.Configuration.ConfigurationManager();
             config["SECRETS_KEY"] = "local-test-key";

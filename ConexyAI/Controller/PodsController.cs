@@ -34,13 +34,19 @@ public partial class PodsController(DbConexy db) : ControllerBase
             }).ToListAsync(ct));
     }
 
+    // The first 144 avatar IDs remain the classic collection; modern IDs pack
+    // body, finish, eyewear and headwear. All profiles use the existing Avatar column.
+    private const int AvatarLimit = 144 + 3 * 6 * 4 * 4;
+
+    private static bool IsValidAvatar(int avatar) => avatar is >= 0 and < AvatarLimit;
+
     public record Input(string Name, string Repo, string Workflow, int Minutes, int Avatar = 0);
 
     [HttpPost("personal")]
     public async Task<IActionResult> Personal(Profile input, CancellationToken ct)
     {
         if (await Gate(ct) is { } denied) return denied;
-        if (input.Avatar is < 0 or >= 144 || string.IsNullOrWhiteSpace(input.Name) || input.Name.Length > 80 ||
+        if (!IsValidAvatar(input.Avatar) || string.IsNullOrWhiteSpace(input.Name) || input.Name.Length > 80 ||
             await Mine.CountAsync(ct) >= 20) return BadRequest();
         var pod = new ReleasePod { Name = input.Name.Trim(), Avatar = input.Avatar, Owner = User.GetUserId(),
             Repo = "", Workflow = "", Minutes = 0 };
@@ -53,7 +59,7 @@ public partial class PodsController(DbConexy db) : ControllerBase
     public async Task<IActionResult> Create(Input input, CancellationToken ct)
     {
         if (await Gate(ct) is { } denied) return denied;
-        if (input.Avatar is < 0 or >= 144 || string.IsNullOrWhiteSpace(input.Name) || input.Name.Length > 80 ||
+        if (!IsValidAvatar(input.Avatar) || string.IsNullOrWhiteSpace(input.Name) || input.Name.Length > 80 ||
             !Regex.IsMatch(input.Repo, @"\A[A-Za-z0-9-]{1,39}/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\z") ||
             !Regex.IsMatch(input.Workflow, @"\A([0-9]{1,20}|[A-Za-z0-9_.-]{1,100}\.ya?ml)\z") ||
             input.Minutes is < 1 or > 10080 || await Mine.CountAsync(ct) >= 20) return BadRequest();
@@ -101,7 +107,7 @@ public partial class PodsController(DbConexy db) : ControllerBase
     public async Task<IActionResult> Edit(Guid id, Profile input, CancellationToken ct)
     {
         if (await Gate(ct) is { } denied) return denied;
-        if (input.Avatar is < 0 or >= 144 || string.IsNullOrWhiteSpace(input.Name) || input.Name.Length > 80)
+        if (!IsValidAvatar(input.Avatar) || string.IsNullOrWhiteSpace(input.Name) || input.Name.Length > 80)
             return BadRequest();
         return await Mine.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
             .SetProperty(p => p.Name, input.Name.Trim()).SetProperty(p => p.Avatar, input.Avatar), ct) == 1
