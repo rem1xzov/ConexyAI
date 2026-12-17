@@ -74,16 +74,15 @@ public class PaymentService : IPaymentService
 
         // Двойной клик по «Купить» не должен плодить платежи: если незавершённый платёж на этот же
         // тариф ещё жив в ЮKassa, возвращаем его же ссылку, а новый не создаём.
-        var pending = await _payments.GetLatestPendingAsync(userId, planId, ct);
-        if (pending == null && planId.Equals(nameof(SubscriptionTier.Max), StringComparison.OrdinalIgnoreCase))
-            pending = await _payments.GetLatestPendingAsync(userId, SubscriptionTierNames.LegacyMax, ct);
-        if (pending is not null && !string.IsNullOrEmpty(pending.ProviderPaymentId))
+        var candidateIds = planId == nameof(SubscriptionTier.Max)
+            ? new[] { planId, SubscriptionTierNames.LegacyMax } : new[] { planId };
+        foreach (var candidateId in candidateIds)
         {
+            var pending = await _payments.GetLatestPendingAsync(userId, candidateId, ct);
+            if (string.IsNullOrEmpty(pending?.ProviderPaymentId)) continue;
             var current = await _client.GetPaymentAsync(pending.ProviderPaymentId, ct);
             if (current is { Status: "pending", ConfirmationUrl: { Length: > 0 } existingUrl })
-            {
-                return new CreatePaymentResponse(pending.Id, current.Status, existingUrl, pending.AmountRub, SubscriptionTierNames.Canonical(pending.PlanId));
-            }
+                return new CreatePaymentResponse(pending.Id, current.Status, existingUrl, pending.AmountRub, planId);
         }
 
         var user = await _users.GetByIdAsync(userId, ct);

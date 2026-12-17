@@ -146,6 +146,7 @@ builder.Services.Configure<LocalSpeechOptions>(builder.Configuration.GetSection(
 builder.Services.Configure<DangerousCommandOptions>(builder.Configuration.GetSection(DangerousCommandOptions.SectionName));
 // SUBSCRIPTION_TIERS: добавлено 2026-09-17
 builder.Services.Configure<SubscriptionLimitsOptions>(builder.Configuration.GetSection(SubscriptionLimitsOptions.SectionName));
+builder.Services.PostConfigure<SubscriptionLimitsOptions>(options => MaxPlanConfiguration.Apply(builder.Configuration, options));
 builder.Services.Configure<MemoryOptions>(builder.Configuration.GetSection(MemoryOptions.SectionName));
 // CONVERSATION_SERVICE: добавлено 2026-09-23 — глубина истории — одна настройка на все пути.
 builder.Services.Configure<ConversationOptions>(builder.Configuration.GetSection(ConversationOptions.SectionName));
@@ -188,6 +189,7 @@ builder.Services.PostConfigure<OperatorSettings>(options =>
 // прислать не может.
 builder.Services.Configure<YooKassaSettings>(builder.Configuration.GetSection(YooKassaSettings.SectionName));
 builder.Services.Configure<PaymentPlansOptions>(builder.Configuration.GetSection(PaymentPlansOptions.SectionName));
+builder.Services.PostConfigure<PaymentPlansOptions>(options => MaxPlanConfiguration.Apply(builder.Configuration, options));
 // EMAIL_AUTH: добавлено 2026-09-19
 builder.Services.Configure<AdminAccountsOptions>(options =>
 {

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using System.Net;
 using System.Runtime.CompilerServices;
 using ConexyAI.Configuration;
@@ -25,6 +26,8 @@ internal static class PaymentTests
         TestRegistry.Add("payments: YooKassa notification IPs are matched by subnet", NotificationIpsAsync);
         TestRegistry.Add("payments: a confirmed payment grants the tier and extends the expiry", GrantsTierAsync);
         TestRegistry.Add("payments: legacy Max invoice grants Max without rewriting history", LegacyMaxInvoiceAsync);
+        TestRegistry.Add("payments: old environment overrides survive Max rename", LegacyConfigurationAsync);
+        TestRegistry.Add("payments: expired new checkout reuses pending legacy invoice", PendingLegacyCheckoutAsync);
         TestRegistry.Add("payments: an unconfirmed payment grants nothing", UnconfirmedGrantsNothingAsync);
         TestRegistry.Add("payments: an expired paid tier falls back to Free", ExpiredTierAsync);
         TestRegistry.Add("payments: the summary returns only successful payments inside the period", SummaryPeriodAsync);
@@ -126,6 +129,53 @@ internal static class PaymentTests
         Assert((await db.Users.FindAsync(id))!.SubscriptionTier == SubscriptionTier.Max, "old invoices must grant Max");
         var stored = await payments.GetByProviderIdAsync("legacy_pay");
         Assert(stored!.PlanId == oldName && stored.ActivatedAt != null, "preserve invoice identity and activation");
+    }
+
+    private static Task LegacyConfigurationAsync()
+    {
+        var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["PaymentPlans:Plans:Max:AmountRub"] = "1590", ["PaymentPlans:Plans:Max:Tier"] = "Max",
+                ["PaymentPlans:Plans:Max:Months"] = "1", ["SubscriptionLimits:Max:AgentTokenBudget"] = "400",
+            })
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["PaymentPlans:Plans:ProMax:AmountRub"] = "1500",
+                ["SubscriptionLimits:ProMax:AgentTokenBudget"] = "500",
+                ["SubscriptionLimits:Max:AgentTokenBudget"] = "600",
+                ["SubscriptionLimits:ProMax:FlashRequestsPerWindow"] = "33",
+            }).Build();
+        var plans = new PaymentPlansOptions();
+        config.GetSection("PaymentPlans").Bind(plans);
+        MaxPlanConfiguration.Apply(config, plans);
+        Assert(plans.Find("ProMax") is { AmountRub: 1500, Months: 1, Tier: "Max" }, "respect legacy price override");
+        var limits = new SubscriptionLimitsOptions();
+        config.GetSection("SubscriptionLimits").Bind(limits);
+        MaxPlanConfiguration.Apply(config, limits);
+        Assert(limits.Max.AgentTokenBudget == 600 && limits.Max.FlashRequestsPerWindow == 33, "merge quotas by provider priority");
+        return Task.CompletedTask;
+    }
+
+    private static async Task PendingLegacyCheckoutAsync()
+    {
+        await using var db = NewContext("legacy_max_pending_" + Guid.NewGuid().ToString("N"));
+        var id = Guid.NewGuid();
+        db.Users.Add(new User { Id = id, SubscriptionTier = SubscriptionTier.Free });
+        await db.SaveChangesAsync();
+        var payments = new PaymentRepository(db);
+        foreach (var name in new[] { "Max", "ProMax" })
+            await payments.AddAsync(new PaymentEntity
+            {
+                UserId = id, PlanId = name, Tier = name, AmountRub = 1590, Months = 1,
+                ProviderPaymentId = name, IdempotenceKey = name, Status = "pending",
+            });
+        var provider = new FakeYooKassa { OverridePayment = key => key == "Max"
+            ? new(key, "canceled", null) : new(key, "pending", "https://example.test/legacy") };
+        var service = NewService(db, provider);
+        var checkout = await service.CreateAsync(id, "ProMax");
+        Assert(checkout.PlanId == "Max" && checkout.ConfirmationUrl == "https://example.test/legacy", "reuse live legacy URL and display Max");
+        Assert(await db.Payments.CountAsync() == 2, "do not create a third checkout");
     }
 
     private static async Task UnconfirmedGrantsNothingAsync()
@@ -493,6 +543,7 @@ internal static class PaymentTests
     /// <summary>Подставной клиент ЮKassa: создаёт платёж и отдаёт заранее заданный статус.</summary>
     private sealed class FakeYooKassa : IYooKassaClient
     {
+        public Func<string, YooKassaPayment>? OverridePayment { get; set; }
         public string Status { get; set; } = "succeeded";
 
         /// <summary>Адрес возврата последнего созданного платежа — проверяется в тесте доменов.</summary>
@@ -508,6 +559,6 @@ internal static class PaymentTests
         }
 
         public Task<YooKassaPayment?> GetPaymentAsync(string paymentId, CancellationToken ct = default) =>
-            Task.FromResult<YooKassaPayment?>(new YooKassaPayment(paymentId, Status, null));
+            Task.FromResult<YooKassaPayment?>(OverridePayment?.Invoke(paymentId) ?? new YooKassaPayment(paymentId, Status, null));
     }
 }

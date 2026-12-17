@@ -27,6 +27,21 @@ using Npgsql;
 if (args.Length > 0 && args[0] == "eval")
     return await AgentEval.RunAsync(args.Skip(1).ToArray());
 
+// Offline focused run: no model calls or real payment provider.
+if (args is ["plans"])
+{
+    var failed = 0;
+    foreach (var test in TestRegistry.Tests.Where(t =>
+        t.Name.StartsWith("payments") || t.Name.StartsWith("subs ") ||
+        t.Name.StartsWith("prompt:") || t.Name.StartsWith("orchestra", StringComparison.OrdinalIgnoreCase)))
+    {
+        if (test.SkipReason?.Invoke() is { } why) { Console.WriteLine($"SKIP  {test.Name}: {why}"); continue; }
+        try { await test.Body(); Console.WriteLine($"PASS  {test.Name}"); }
+        catch (Exception ex) { failed++; Console.WriteLine($"FAIL  {test.Name}: {ex.Message}"); }
+    }
+    return failed == 0 ? 0 : 1;
+}
+
 // PODS_FOCUSED: `dotnet run --project ConexyAI.Tests -- pods` runs only the Pods suites. The full
 // default suite still runs everything below; PODS_TEST_PG is required for the PostgreSQL suites.
 if (args.Length > 0 && args[0] == "pods")

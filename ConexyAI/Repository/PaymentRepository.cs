@@ -106,7 +106,7 @@ public class PaymentRepository : IPaymentRepository
             {
                 byId.TryGetValue(p.UserId, out var user);
                 return new AdminPaymentRow(
-                    p.Id, p.PaidAt!.Value, p.AmountRub, p.PlanId, p.Tier, p.UserId, user?.Email, user?.GitHubUsername);
+                    p.Id, p.PaidAt!.Value, p.AmountRub, Model.SubscriptionTierNames.Canonical(p.PlanId), Model.SubscriptionTierNames.Canonical(p.Tier), p.UserId, user?.Email, user?.GitHubUsername);
             })
             .ToList();
     }

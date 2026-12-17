@@ -18,8 +18,6 @@ public class SubscriptionLimitsOptions
 
     public TierLimits Pro { get; set; } = new();
     public TierLimits Max { get; set; } = new();
-    // Legacy deployment configuration key, not a second plan.
-    public TierLimits ProMax { get => Max; set => Max = value; }
 
     // ANNUAL_ULTRA: добавлено 2026-10-01 — годовой тариф Ultra (самые большие лимиты).
     public TierLimits Ultra { get; set; } = new();
