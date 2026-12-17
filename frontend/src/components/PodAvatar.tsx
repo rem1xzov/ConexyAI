@@ -19,19 +19,21 @@ const bodies = [
   'M8 31Q9 18 22 17L31 5L35 15C60 13 61 43 41 43H21Q8 43 8 31Z',
   'M9 29Q3 13 21 18Q31 3 43 18Q61 13 55 29Q62 44 43 41Q32 54 21 41Q2 44 9 29Z',
 ];
-export function PodAvatar({ value, size = 56, animated }: { value: number; size?: number; animated?: boolean }) {
+export function PodAvatar({ value, size = 56, animated = true }: { value: number; size?: number; animated?: boolean }) {
   const look = value === 0 ? { body: 0, finish: 5, eyewear: 0, headwear: 0 } : unpackPodAvatar(value);
   return look ? <PodAvatarMascot look={look} size={size} animated={animated} />
-    : <LegacyPodAvatar value={value} size={size} />;
+    : <LegacyPodAvatar value={value} size={size} animated={animated} />;
 }
 
-function LegacyPodAvatar({ value, size }: { value: number; size: number }) {
+function LegacyPodAvatar({ value, size, animated }: { value: number; size: number; animated: boolean }) {
   value = Number.isInteger(value) && value >= 0 && value < 144 ? value : 0;
   const shape = value % 4;
   const variant = Math.floor(value / 24);
   return (
     <svg
       aria-hidden="true"
+      className={animated ? "pod-classic-avatar pod-classic-avatar--animated" : "pod-classic-avatar"}
+      data-motion={shape}
       width={size}
       height={size}
       viewBox="0 0 64 54"
@@ -39,6 +41,7 @@ function LegacyPodAvatar({ value, size }: { value: number; size: number }) {
     >
       <path d={bodies[shape]} />
       <g fill="var(--surface-solid)">
+        <g className="pod-classic-avatar__eyes">
         {[24, 35].map((x) => (
           <rect
             key={x}
@@ -49,6 +52,7 @@ function LegacyPodAvatar({ value, size }: { value: number; size: number }) {
             rx="3"
           />
         ))}
+        </g>
         {variant >= 2 && variant < 4 && <path d="M25 14L32 10L39 14L32 18Z" />}
         {variant >= 4 && <path d="M30 37L34 37L32 40Z" />}
       </g>
@@ -125,7 +129,7 @@ export function AvatarPicker({
                       background: POD_AVATAR_FINISHES[index][0],
                     }} />
                   ) : (
-                    <PodAvatar value={preview} size={36} animated={false} />
+                    <PodAvatar value={preview} size={36} />
                   )}
                   {axis !== 'finish' && <span className="pod-avatar-studio__choice-text">{optionName}</span>}
                 </button>

@@ -31,3 +31,28 @@ html[data-theme="light"] .pod-mascot__outline { display: inline; }
 @media (prefers-reduced-motion: reduce) {
   .pod-mascot--animated :is(.pod-mascot__body, .pod-mascot__eyes) { animation: none; }
 }
+
+/* Classic avatars retain their original art and IDs. Run one quiet, staggered
+   entrance (including all four picker shapes), then leave the chat still. */
+.pod-classic-avatar { display: inline-block; flex: none; vertical-align: middle; }
+.pod-classic-avatar--animated {
+  transform-origin: center;
+  animation: pod-cloud-sway 2.8s ease-in-out;
+}
+.pod-classic-avatar--animated[data-motion="1"] { animation-name: pod-cloud-hop; animation-delay: 80ms; }
+.pod-classic-avatar--animated[data-motion="2"] { animation-name: pod-cloud-nod; animation-delay: 150ms; }
+.pod-classic-avatar--animated[data-motion="3"] { animation-name: pod-classic-drift; animation-delay: 220ms; }
+.pod-classic-avatar--animated .pod-classic-avatar__eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pod-cloud-blink 2.8s linear;
+  animation-delay: inherit;
+}
+@keyframes pod-classic-drift {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  45% { transform: translateX(1px) rotate(2deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pod-classic-avatar--animated,
+  .pod-classic-avatar--animated .pod-classic-avatar__eyes { animation: none; }
+}
