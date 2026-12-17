@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { setAuthToken } from './api/client';
+import podHttp, { setAuthToken } from './api/client';
 import { getChats, getChat, getChatTranscript, deleteChat, renameChat, setChatPinned, setChatHidden, getSubscriptionUsage, resetLimits, getTaskStatus, runTask, generateIslandWidget, createChatShareLink, shareChatWithAdmin, type VerificationChallenge } from './api/conexyApi';
 // YOOKASSA: добавлено 2026-09-27 — создание платежа и окно возврата после оплаты.
 import { createPayment } from './api/paymentsApi';
@@ -753,6 +753,17 @@ export default function App() {
     // PHONE_AGENT: плагину — JWT для кнопок уведомления и регистрация push-токена (null — выход).
     setPhoneAuth(token);
   }, [token]);
+
+  useEffect(() => {
+    if (!token || !user || !location.hash.startsWith('#pod-google=')) return;
+    const params = new URLSearchParams(location.hash.slice(1));
+    window.history.replaceState(null, '', location.pathname + location.search);
+    void podHttp.post('/pods/google/finish', { state: params.get('pod-google'), code: params.get('code') })
+      .then(({ data }) => {
+        setPodTarget('pod:' + data.id + ':plugins');
+        setSidebarOpen(true);
+      }).catch(() => showToast(t('pods.sourceError')));
+  }, [token, user]);
 
   // TURN_SCOPE: добавлено 2026-09-24 (H6/H7) — вместо одного глобального streamingRef: по контексту
   // на каждый идущий ход, с ключом taskId (и индексом по чату).

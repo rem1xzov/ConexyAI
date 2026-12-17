@@ -36,7 +36,7 @@ public sealed class PodJobs(DbConexy db, PodGitHub github, IPushService push)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var pods = await db.Pods.FromSqlRaw("""
-            SELECT * FROM "Pods" p WHERE "Next" <= now()
+            SELECT * FROM "Pods" p WHERE "Next" <= now() AND NOT p."BackgroundPaused"
             AND NOT EXISTS (SELECT FROM "PodRuns" WHERE "PodId"=p."Id" AND "State"='queued')
             ORDER BY "Next" LIMIT 20 FOR UPDATE SKIP LOCKED
             """).ToListAsync(ct);
@@ -56,7 +56,8 @@ public sealed class PodJobs(DbConexy db, PodGitHub github, IPushService push)
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var run = (await db.PodRuns.FromSqlRaw("""
             SELECT r.* FROM "PodRuns" r JOIN "Pods" p ON p."Id"=r."PodId"
-            WHERE "State"='queued' AND "Due" <= now() AND ("Next" IS NOT NULL OR "Key" LIKE 'm%')
+            WHERE NOT EXISTS (SELECT FROM "PodWork" w WHERE w."PodId"=p."Id" AND w."State"='running' AND w."Lease">now())
+            AND (NOT p."BackgroundPaused" OR "Key" LIKE 'm%') AND "State"='queued' AND "Due" <= now() AND ("Next" IS NOT NULL OR "Key" LIKE 'm%')
             ORDER BY "Due" LIMIT 1 FOR UPDATE OF p,r SKIP LOCKED
             """).ToListAsync(ct)).SingleOrDefault();
         if (run == null) return false;

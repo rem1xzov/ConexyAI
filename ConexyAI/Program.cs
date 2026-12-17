@@ -344,6 +344,10 @@ builder.Services.AddSingleton<IIncognitoChatStore, IncognitoChatStore>();
 builder.Services.AddHttpClient<PodGitHub>(c => c.MaxResponseContentBufferSize = 8 * 1024 * 1024)
     .RemoveAllLoggers()
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddHttpClient<PodSources>(c => { c.MaxResponseContentBufferSize = 2 * 1024 * 1024; c.Timeout = TimeSpan.FromSeconds(15); })
+    .RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+builder.Services.AddScoped<PodAssistant>();
+builder.Services.AddHostedService<PersonalPodWorker>();
 builder.Services.AddScoped<PodJobs>();
 builder.Services.AddHostedService<PodWorker>();
 builder.Services.AddHostedService<IncognitoCleanupService>();

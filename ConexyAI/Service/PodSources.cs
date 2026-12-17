@@ -1,0 +1,167 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using ConexyAI.DbContext;
+using ConexyAI.Entity;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
+
+namespace ConexyAI.Service;
+
+public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtector protector, HttpClient http)
+{
+    private string? Client => config["PodGoogle:ClientId"];
+    private string? Secret => config["PodGoogle:ClientSecret"];
+    private string? Redirect => config["PodGoogle:RedirectUri"];
+    public bool Enabled => !string.IsNullOrWhiteSpace(Client) && !string.IsNullOrWhiteSpace(Secret)
+        && Uri.TryCreate(Redirect, UriKind.Absolute, out var uri) && (uri.Scheme == "https" || uri.IsLoopback);
+
+    private static readonly Dictionary<string, string> Scopes = new()
+    {
+        ["gmail"] = "gmail.readonly",
+        ["calendar"] = "calendar.events.readonly",
+        ["docs"] = "documents.readonly"
+    };
+
+    private record Challenge(Guid Id, DateTime Until);
+
+    public async Task<string?> Begin(Guid podId, string source, string resource, CancellationToken ct)
+    {
+        if (!Enabled || !Scopes.TryGetValue(source, out var scope)) return null;
+        if (source == "docs" && !System.Text.RegularExpressions.Regex.IsMatch(resource, @"\A[a-zA-Z0-9_-]{10,180}\z")) return null;
+        var verifier = WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+        var grant = new PodGrant
+        {
+            PodId = podId,
+            Source = source,
+            Resource = source switch
+            {
+                "gmail" => "INBOX",
+                "calendar" => "primary",
+                _ => resource
+            },
+            Account = "",
+            Secret = protector.Protect(verifier)!
+        };
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.PodGrants.Where(g => g.PodId == podId && g.Source == source && g.Account == "").ExecuteDeleteAsync(ct);
+        if (await db.PodGrants.AnyAsync(g => g.PodId == podId && g.Source == source, ct)) return null;
+        db.PodGrants.Add(grant);
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        var state = protector.Protect(JsonSerializer.Serialize(new Challenge(grant.Id, DateTime.UtcNow.AddMinutes(10))));
+        return QueryHelpers.AddQueryString("https://accounts.google.com/o/oauth2/v2/auth", new Dictionary<string, string?>
+        {
+            ["client_id"] = Client,
+            ["redirect_uri"] = Redirect,
+            ["response_type"] = "code",
+            ["state"] = state,
+            ["scope"] = "openid email https://www.googleapis.com/auth/" + scope,
+            ["access_type"] = "offline",
+            ["prompt"] = "consent",
+            ["code_challenge"] = WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier))),
+            ["code_challenge_method"] = "S256"
+        });
+    }
+
+    private async Task<JsonElement> Exchange(Dictionary<string, string> data, CancellationToken ct)
+    {
+        data["client_id"] = Client!;
+        data["client_secret"] = Secret!;
+        using var form = new FormUrlEncodedContent(data);
+        using var r = await http.PostAsync("https://oauth2.googleapis.com/token", form, ct);
+        if (!r.IsSuccessStatusCode) throw new PodAccessException();
+        return await r.Content.ReadFromJsonAsync<JsonElement>(ct);
+    }
+
+    private async Task<JsonElement> Get(string url, string token, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Authorization = new("Bearer", token);
+        using var r = await http.SendAsync(request, ct);
+        if (r.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+            throw new PodAccessException();
+        r.EnsureSuccessStatusCode();
+        return await r.Content.ReadFromJsonAsync<JsonElement>(ct);
+    }
+
+    public async Task<Guid> Complete(Guid owner, string state, string code, CancellationToken ct)
+    {
+        var challenge = JsonSerializer.Deserialize<Challenge>(protector.Unprotect(state) ?? "{}")!;
+        if (!Enabled || challenge.Until < DateTime.UtcNow) throw new PodAccessException();
+        var pending = db.PodGrants.Where(g => g.Id == challenge.Id && g.Pod.Owner == owner && g.Account == "");
+        var grant = await pending.AsNoTracking().SingleAsync(ct);
+        var response = await Exchange(new()
+        {
+            ["code"] = code,
+            ["grant_type"] = "authorization_code",
+            ["code_verifier"] = protector.Unprotect(grant.Secret)!,
+            ["redirect_uri"] = Redirect!
+        }, ct);
+        var token = response.GetProperty("access_token").GetString()!;
+        var account = (await Get("https://openidconnect.googleapis.com/v1/userinfo", token, ct)).GetProperty("email").GetString()!;
+        var secret = protector.Protect(response.GetProperty("refresh_token").GetString())!;
+        await Fetch(grant, token, ct);
+        if (await pending.ExecuteUpdateAsync(s => s.SetProperty(g => g.Secret, secret)
+            .SetProperty(g => g.Account, "?" + account), ct) != 1) throw new PodAccessException();
+        return grant.PodId;
+    }
+
+    public async Task<string> Read(Guid podId, Guid id, CancellationToken ct)
+    {
+        var g = await db.PodGrants.AsNoTracking().SingleOrDefaultAsync(g => g.Id == id && g.PodId == podId, ct);
+        if (!Enabled || g == null || g.Account == "" || g.Account.StartsWith('?')) throw new PodAccessException();
+        var refresh = protector.Unprotect(g.Secret) ?? throw new PodAccessException();
+        var response = await Exchange(new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh }, ct);
+        return await Fetch(g, response.GetProperty("access_token").GetString()!, ct);
+    }
+
+    private async Task<string> Fetch(PodGrant grant, string token, CancellationToken ct)
+    {
+        async Task<JsonElement> ReadAllowed(string url)
+        {
+            if (!await db.PodGrants.AnyAsync(g => g.Id == grant.Id && g.PodId == grant.PodId, ct)) throw new PodAccessException();
+            return await Get(url, token, ct);
+        }
+        var result = new StringBuilder(grant.Source + " " + grant.Resource + "\n");
+        if (grant.Source == "gmail")
+        {
+            const string root = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
+            var inbox = await ReadAllowed(root + "?labelIds=INBOX&maxResults=8");
+            if (inbox.TryGetProperty("messages", out var items))
+                foreach (var item in items.EnumerateArray().Take(8))
+                {
+                    var id = Uri.EscapeDataString(item.GetProperty("id").GetString()!);
+                    var mail = await ReadAllowed(root + "/" + id + "?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date&fields=labelIds,snippet,payload(headers)");
+                    if (mail.GetProperty("labelIds").EnumerateArray().Any(l => l.GetString() == "INBOX"))
+                        result.AppendLine(mail + " https://mail.google.com/mail/u/0/#inbox/" + id);
+                }
+        }
+        else if (grant.Source == "calendar")
+        {
+            var url = QueryHelpers.AddQueryString("https://www.googleapis.com/calendar/v3/calendars/primary/events",
+                new Dictionary<string, string?>
+                {
+                    ["timeMin"] = DateTime.UtcNow.ToString("O"),
+                    ["timeMax"] = DateTime.UtcNow.AddDays(7).ToString("O"),
+                    ["singleEvents"] = "true",
+                    ["orderBy"] = "startTime",
+                    ["maxResults"] = "25",
+                    ["fields"] = "items(summary,start,end,htmlLink)"
+                });
+            result.Append(await ReadAllowed(url));
+        }
+        else if (grant.Source == "docs")
+        {
+            var doc = await ReadAllowed("https://docs.googleapis.com/v1/documents/" + Uri.EscapeDataString(grant.Resource));
+            result.AppendLine("https://docs.google.com/document/d/" + grant.Resource);
+            foreach (var part in doc.GetProperty("body").GetProperty("content").EnumerateArray())
+                if (part.TryGetProperty("paragraph", out var paragraph))
+                    foreach (var el in paragraph.GetProperty("elements").EnumerateArray())
+                        if (el.TryGetProperty("textRun", out var text)) result.Append(text.GetProperty("content").GetString());
+        }
+        else throw new PodAccessException();
+        return TextSanitizer.Truncate(TextSanitizer.Clean(result.ToString()), 20000);
+    }
+}

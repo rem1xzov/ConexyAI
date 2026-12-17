@@ -18,6 +18,9 @@ public class DbConexy : Microsoft.EntityFrameworkCore.DbContext
     public DbSet<ChatEntity> Chats => Set<ChatEntity>();
 
 
+    public DbSet<PodWork> PodWork => Set<PodWork>();
+    public DbSet<PodGrant> PodGrants => Set<PodGrant>();
+    public DbSet<PodSchedule> PodSchedules => Set<PodSchedule>();
     public DbSet<ReleasePod> Pods => Set<ReleasePod>();
     public DbSet<PodRun> PodRuns => Set<PodRun>();
     // GITHUB_OAUTH: добавлено 2026-09-19

@@ -9,18 +9,34 @@ using Microsoft.EntityFrameworkCore;
 namespace ConexyAI.Controller;
 
 [ApiController, Authorize, Route("api/pods")]
-public class PodsController(DbConexy db) : ControllerBase
+public partial class PodsController(DbConexy db) : ControllerBase
 {
     private IQueryable<ReleasePod> Mine => db.Pods.Where(p => p.Owner == User.GetUserId());
 
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken ct) => Ok(await Mine.OrderBy(p => p.Name)
-        .Select(p => new { p.Id, p.Name, p.Avatar, p.Repo, p.Workflow, p.Minutes, p.Next,
+        .Select(p => new { p.Id, p.Name, p.Avatar, p.Repo, p.Workflow, p.Minutes, p.Next, p.BackgroundPaused,
+            lastMessage = db.PodWork.Where(m => m.PodId == p.Id && m.Thread == null)
+                .OrderByDescending(m => m.Created).Select(m => new {m.State,m.Created,m.Kind}).FirstOrDefault(),
+            nextReminder = db.PodSchedules.Where(s => s.PodId == p.Id && !s.Paused)
+                .OrderBy(s => s.Next).Select(s => (DateTime?)s.Next).FirstOrDefault(),
             runs = p.Runs.OrderByDescending(r => r.Created).Take(50)
                 .Select(r => new { r.Id, r.Created, r.State, r.Events, r.Delivery, manual = r.Key.StartsWith("m") })
         }).ToListAsync(ct));
 
     public record Input(string Name, string Repo, string Workflow, int Minutes, int Avatar = 0);
+
+    [HttpPost("personal")]
+    public async Task<IActionResult> Personal(Profile input, CancellationToken ct)
+    {
+        if (input.Avatar is < 0 or >= 144 || string.IsNullOrWhiteSpace(input.Name) || input.Name.Length > 80 ||
+            await Mine.CountAsync(ct) >= 20) return BadRequest();
+        var pod = new ReleasePod { Name = input.Name.Trim(), Avatar = input.Avatar, Owner = User.GetUserId(),
+            Repo = "", Workflow = "", Minutes = 0 };
+        db.Pods.Add(pod);
+        await db.SaveChangesAsync(ct);
+        return Ok(pod.Id);
+    }
 
     [HttpPost]
     public async Task<IActionResult> Create(Input input, CancellationToken ct)
@@ -44,6 +60,7 @@ public class PodsController(DbConexy db) : ControllerBase
         var pod = await db.Pods.FromSqlInterpolated(
             $"""SELECT * FROM "Pods" WHERE "Id"={id} AND "Owner"={owner} FOR UPDATE""").SingleOrDefaultAsync(ct);
         if (pod == null) return NotFound();
+        if (pod.Repo == "") return BadRequest();
         var runs = db.PodRuns.Where(r => r.PodId == id);
         var request = "m" + key;
         if (await runs.AnyAsync(r => r.Key == request, ct)) return Accepted();
@@ -60,7 +77,7 @@ public class PodsController(DbConexy db) : ControllerBase
     {
         if (minutes is < 1 or > 10080) return BadRequest();
         DateTime? next = paused ? null : DateTime.UtcNow.AddMinutes(minutes);
-        return await Mine.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
+        return await Mine.Where(p => p.Id == id && p.Repo != "").ExecuteUpdateAsync(s => s
             .SetProperty(p => p.Next, next).SetProperty(p => p.Minutes, minutes), ct) == 1 ? NoContent() : NotFound();
     }
 

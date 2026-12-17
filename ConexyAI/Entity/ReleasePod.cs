@@ -8,6 +8,10 @@ public class ReleasePod
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid Owner { get; set; }
+    public string Instructions { get; set; } = "";
+    public string Memory { get; set; } = "";
+    public bool MemoryOff { get; set; }
+    public bool BackgroundPaused { get; set; }
     public int Avatar { get; set; }
     public required string Name { get; set; }
     public required string Repo { get; set; }

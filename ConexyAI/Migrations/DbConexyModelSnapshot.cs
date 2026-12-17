@@ -731,6 +731,53 @@ namespace ConexyAI.Migrations
                     b.ToTable("conexy_pending_action", (string)null);
                 });
 
+            modelBuilder.Entity("ConexyAI.Entity.PodBlob", b =>
+                {
+                    b.Property<Guid>("PodWorkId")
+                        .HasColumnType("uuid");
+
+                    b.Property<byte[]>("Data")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.HasKey("PodWorkId");
+
+                    b.ToTable("PodBlob");
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.PodGrant", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Account")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("PodId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Resource")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Secret")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PodId", "Source")
+                        .IsUnique();
+
+                    b.ToTable("PodGrants");
+                });
+
             modelBuilder.Entity("ConexyAI.Entity.PodRun", b =>
                 {
                     b.Property<Guid>("Id")
@@ -774,6 +821,122 @@ namespace ConexyAI.Migrations
                     b.ToTable("PodRuns");
                 });
 
+            modelBuilder.Entity("ConexyAI.Entity.PodSchedule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("GrantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Minutes")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("Next")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("Paused")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("PodId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Prompt")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Zone")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Next");
+
+                    b.HasIndex("PodId");
+
+                    b.ToTable("PodSchedules");
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.PodWork", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Answer")
+                        .HasColumnType("text");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("Claim")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("Created")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Delivery")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime>("Due")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FileName")
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("Finished")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("GrantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTime?>("Lease")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Mime")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("PodId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Prompt")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("Request")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ScheduleId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("Thread")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Transcript")
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Delivery");
+
+                    b.HasIndex("PodId", "Request")
+                        .IsUnique();
+
+                    b.HasIndex("State", "Due");
+
+                    b.ToTable("PodWork");
+                });
+
             modelBuilder.Entity("ConexyAI.Entity.ReleasePod", b =>
                 {
                     b.Property<Guid>("Id")
@@ -782,6 +945,20 @@ namespace ConexyAI.Migrations
 
                     b.Property<int>("Avatar")
                         .HasColumnType("integer");
+
+                    b.Property<bool>("BackgroundPaused")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Instructions")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Memory")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("MemoryOff")
+                        .HasColumnType("boolean");
 
                     b.Property<int>("Minutes")
                         .HasColumnType("integer");
@@ -1339,10 +1516,54 @@ namespace ConexyAI.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("ConexyAI.Entity.PodBlob", b =>
+                {
+                    b.HasOne("ConexyAI.Entity.PodWork", "PodWork")
+                        .WithOne("File")
+                        .HasForeignKey("ConexyAI.Entity.PodBlob", "PodWorkId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("PodWork");
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.PodGrant", b =>
+                {
+                    b.HasOne("ConexyAI.Entity.ReleasePod", "Pod")
+                        .WithMany()
+                        .HasForeignKey("PodId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Pod");
+                });
+
             modelBuilder.Entity("ConexyAI.Entity.PodRun", b =>
                 {
                     b.HasOne("ConexyAI.Entity.ReleasePod", "Pod")
                         .WithMany("Runs")
+                        .HasForeignKey("PodId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Pod");
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.PodSchedule", b =>
+                {
+                    b.HasOne("ConexyAI.Entity.ReleasePod", "Pod")
+                        .WithMany()
+                        .HasForeignKey("PodId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Pod");
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.PodWork", b =>
+                {
+                    b.HasOne("ConexyAI.Entity.ReleasePod", "Pod")
+                        .WithMany()
                         .HasForeignKey("PodId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
@@ -1438,6 +1659,11 @@ namespace ConexyAI.Migrations
             modelBuilder.Entity("ConexyAI.Entity.Document", b =>
                 {
                     b.Navigation("Chunks");
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.PodWork", b =>
+                {
+                    b.Navigation("File");
                 });
 
             modelBuilder.Entity("ConexyAI.Entity.ReleasePod", b =>

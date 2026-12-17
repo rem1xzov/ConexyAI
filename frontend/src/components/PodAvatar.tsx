@@ -1,64 +1,74 @@
-import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-const colors = ['#a16aff', '#f3f5ff', '#fa779e', '#53c8ad', '#ffc350', '#64afff'];
-const shapes = [
-  'M27 37C15 9 44 14 47 28C47 5 72 6 65 29C82 9 99 30 81 41C119 73 91 103 55 103S-5 70 27 37Z',
-  'M32 29C37 5 68 6 73 27C99 21 112 46 99 61C115 85 89 105 73 96C59 115 34 106 31 94C6 100 -2 72 12 60C-3 40 14 21 32 29Z',
-  'M10 60C10 1 102 1 102 60C102 120 10 120 10 60Z',
-  'M36 28Q55 0 76 28L101 72Q113 101 81 101H30Q-2 101 11 72Z',
+// Reuse the silhouette and inset eyes of the desktop island at every size.
+const colors = ['var(--text)', '#8cc8da', '#f4b599', '#9ec8a6', '#e3b65e', '#acabd9'];
+const bodies = [
+  'M12 35C6 29 11 19 20 20C24 4 44 6 46 21C59 21 59 39 48 41Q32 47 16 41Q13 40 12 35Z',
+  'M7 40Q15 7 28 17Q35 0 42 17Q52 10 57 40Q43 48 32 41Q19 49 7 40Z',
+  'M8 31Q9 18 22 17L31 5L35 15C60 13 61 43 41 43H21Q8 43 8 31Z',
+  'M9 29Q3 13 21 18Q31 3 43 18Q61 13 55 29Q62 44 43 41Q32 54 21 41Q2 44 9 29Z',
 ];
-
-// Stable profile encoding shared with the desktop client. Shape + 4 × hue + 24 × eyes + 48 × frames.
 export function PodAvatar({ value, size = 56 }: { value: number; size?: number }) {
-  const id = useId().replace(/:/g, '');
-  const color = colors[Math.floor(value / 4) % 6];
-  const frames = Math.floor(value / 48);
-  const happy = Math.floor(value / 24) % 2;
-  return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 112 112">
-    <defs>
-      <radialGradient id={id} cx=".35" cy=".23" r=".82">
-        <stop stopColor="white" stopOpacity=".56" /><stop offset=".48" stopColor={color} />
-        <stop offset=".84" stopColor="#351754" stopOpacity=".12" /><stop offset="1" stopColor="#230644" stopOpacity=".45" />
-      </radialGradient>
-      <linearGradient id={id+'lens'} x2="0" y2="1">
-        <stop stopColor="#473f53" /><stop offset=".32" stopColor="#221f2d" /><stop offset="1" stopColor="#100f18" />
-      </linearGradient>
-    </defs>
-    <path d={shapes[value%4]} fill={color}/><path d={shapes[value%4]} fill={`url(#${id})`}/>
-    {frames === 0 ? <g fill={`url(#${id}lens)`}>
-      <path d="M19 48H47Q54 48 52 56L47 70Q46 74 40 74H25Q20 74 19 69L15 55Q13 48 19 48M93 48H65Q58 48 60 56L65 70Q66 74 72 74H87Q92 74 93 69L97 55Q99 48 93 48"/>
-      <path d="M51 56Q56 52 61 56" stroke="#262230" strokeWidth="4"/>
-      <path d="M22 52H38L25 63ZM68 52H86L73 63Z" fill="white" opacity=".12"/>
-    </g> : <>
-      {[40,72].map(x => <g key={x} transform={`translate(${x},59)`}>
-        {happy ? <path d="M-6 2Q0 -10 6 2" stroke="#211626" strokeWidth="4" fill="none" strokeLinecap="round"/> :
-          <><ellipse rx="5.6" ry="8.5" fill="#211626"/><circle cx="-1" cy="-4" r="1.7" fill="white"/></>}
-        {frames===2 && <circle r="15" fill="none" stroke="#2b2132" strokeWidth="3"/>}
-      </g>)}
-    </>}
-    {happy ? <path d="M49 78Q56 89 63 78Z" fill="#362039"/> :
-      <path d="M51 79Q56 84 61 79" fill="none" stroke="#362039" strokeWidth="2.6" strokeLinecap="round"/>}
-  </svg>;
+  const shape = value % 4;
+  const variant = Math.floor(value / 24);
+  return (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 64 54"
+      fill={colors[Math.floor(value / 4) % 6]}
+    >
+      <path d={bodies[shape]} />
+      <g fill="var(--surface-solid)">
+        {[24, 35].map((x) => (
+          <rect
+            key={x}
+            x={x}
+            y={variant % 2 && x === 35 ? 30 : 25}
+            width="6"
+            height={variant % 2 && x === 35 ? 3 : 11}
+            rx="3"
+          />
+        ))}
+        {variant >= 2 && variant < 4 && <path d="M25 14L32 10L39 14L32 18Z" />}
+        {variant >= 4 && <path d="M30 37L34 37L32 40Z" />}
+      </g>
+    </svg>
+  );
 }
 
-export function AvatarPicker({ value, change }: { value: number; change: (n:number) => void }) {
+export function AvatarPicker({ value, change }: { value: number; change: (n: number) => void }) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState(0);
-  const options = ['characters', 'shape', 'eyes', 'frames', 'color'];
-  const unit = [1,1,24,48,4][tab];
-  const count = [6,4,2,3,6][tab];
-  const presets = [0,53,58,87,113,70];
-  return <div className="pod-picker">
-    <PodAvatar value={value} size={132}/>
-    <div className="pod-tabs">{options.map((key,i) =>
-      <button type="button" key={key} aria-pressed={tab===i} onClick={() => setTab(i)}>{t('pods.'+key)}</button>)}</div>
-    <div className="pod-swatches">{Array.from({ length:count }, (_,i) => {
-      const n = tab ? value + (i - Math.floor(value/unit)%count)*unit : presets[i];
-      return <button key={i} type="button" aria-label={t('pods.'+options[tab])+' '+(i+1)}
-        aria-pressed={value===n} onClick={() => change(n)}>
-        {tab===4 ? <span style={{background:colors[i]}}/> : <PodAvatar value={n} size={50}/>}
-      </button>;
-    })}</div>
-  </div>;
+  return (
+    <div className="pod-picker">
+      <PodAvatar value={value} size={142} />
+      {['shape', 'color', 'eyes'].map((key, i) => {
+        const unit = [1, 4, 24][i],
+          count = i === 0 ? 4 : 6;
+        return (
+          <div className="pod-swatches" key={key} role="group" aria-label={t('pods.' + key)}>
+            {Array.from({ length: count }, (_, j) => {
+              const n = value + (j - (Math.floor(value / unit) % count)) * unit;
+              return (
+                <button
+                  type="button"
+                  key={j}
+                  aria-label={t('pods.' + key) + ' ' + (j + 1)}
+                  aria-pressed={value === n}
+                  onClick={() => change(n)}
+                >
+                  {i === 1 ? (
+                    <span style={{ background: colors[j] }} />
+                  ) : (
+                    <PodAvatar value={n} size={i === 0 ? 52 : 38} />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
