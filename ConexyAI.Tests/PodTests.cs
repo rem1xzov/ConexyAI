@@ -186,6 +186,38 @@ internal static class PodTests
             Check(await db.PodWork.AnyAsync(x => x.State == "done" && x.Answer == "Reply"), "persisted answer");
             Check(await other.Export(person, work.Id, "docx", default) is NotFoundResult &&
                 await api.Export(person, work.Id, "docx", default) is FileContentResult { FileContents.Length: > 100 }, "private result export");
+            // Retry through the API with a real worker after a failed model response.
+            // Two devices must not queue duplicates, and the original attachment stays available.
+            var retryInput = message with { Request = Guid.NewGuid(), Prompt = "File retry" };
+            Check(await api.Send(person, retryInput, default) is AcceptedResult, "send retry fixture");
+            var failed = await db.PodWork.AsNoTracking().SingleAsync(m => m.Request == retryInput.Request);
+            var brokenAssistant = new PodAssistant(db, new ScriptedAgentLlm { AuditReply = " " },
+                new FakeSubscriptionService(), push, new PodSources(db, config, protector, http));
+            db.ChangeTracker.Clear();
+            Check(await brokenAssistant.Process(default) &&
+                await db.PodWork.AnyAsync(m => m.Id == failed.Id && m.State == "error"), "worker records retryable failure");
+            Check(await other.Retry(person, failed.Id, default) is NotFoundResult, "foreign retry");
+            Check(await api.Retry(person, work.Id, default) is ConflictResult, "completed work is not requeued");
+            async Task<IActionResult> RetryFromDevice()
+            {
+                await using var device = new DbConexy(options);
+                var controller = new PodsController(device) { ControllerContext = api.ControllerContext };
+                return await controller.Retry(person, failed.Id, default);
+            }
+            var retries = await Task.WhenAll(RetryFromDevice(), RetryFromDevice());
+            Check(retries.Count(r => r is AcceptedResult) == 1 &&
+                retries.Count(r => r is ConflictResult) == 1, "one accepted retry across devices");
+            db.ChangeTracker.Clear();
+            var requeued = await db.PodWork.AsNoTracking().SingleAsync(m => m.Request == retryInput.Request);
+            Check(requeued.Id == failed.Id && requeued.Created == failed.Created && requeued.Kind == "task" &&
+                requeued.FileName == "notes.txt" && requeued.State == "queued" && requeued.Attempts == 0 &&
+                requeued.Answer == null && requeued.Delivery == null && requeued.Claim == null &&
+                requeued.Finished == null && requeued.Lease == null, "retry preserves input and resets attempt state");
+            Check((await assistant.Context(requeued, default)).Last().Text!.Contains("Hello world"), "retry reuses original attachment");
+            Check(await assistant.Process(default) &&
+                await db.PodWork.AnyAsync(m => m.Id == failed.Id && m.State == "done" && m.Answer == "Reply" && m.Attempts == 1),
+                "the original work completes after retry");
+            await db.PodWork.Where(m => m.Id == failed.Id).ExecuteDeleteAsync();
             var thread = Guid.NewGuid();
             await api.Send(person, new(Guid.NewGuid(), "temp", "chat", thread), default);
             var temp = await db.PodWork.AsNoTracking().SingleAsync(x => x.Thread == thread);

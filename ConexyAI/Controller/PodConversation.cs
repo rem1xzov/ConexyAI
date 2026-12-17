@@ -168,6 +168,37 @@ public partial class PodsController
             .SetProperty(m => m.Due, DateTime.UtcNow.AddYears(-1)), ct) == 1 ? NoContent() : NotFound();
     }
 
+    [HttpPost("{id:guid}/messages/{work:guid}/retry")]
+    public async Task<IActionResult> Retry(Guid id, Guid work, CancellationToken ct)
+    {
+        if (await Gate(ct) is { } denied) return denied;
+        var conversation = db.PodWork.Where(m => m.PodId == id && Mine.Any(p => p.Id == id));
+        // Retry only user-submitted work; recurring summaries, reminders and old calls
+        // have a separate lifecycle. Reuse the row so all original input is kept.
+        var row = conversation.Where(m => m.Id == work && m.CallId == null &&
+            (m.Kind == "chat" || m.Kind == "task"));
+
+        var state = await row.Select(m => m.State).SingleOrDefaultAsync(ct);
+        if (state == null) return NotFound();
+        if (state != "error") return Conflict();
+
+        var now = DateTime.UtcNow;
+        if (await conversation.CountAsync(m => m.Id != work &&
+                (m.State == "queued" || m.Created > now.AddMinutes(-1)), ct) >= 20)
+            return StatusCode(429);
+
+        var requeued = await row.Where(m => m.State == "error").ExecuteUpdateAsync(s => s
+            .SetProperty(m => m.State, "queued")
+            .SetProperty(m => m.Due, now)
+            .SetProperty(m => m.Attempts, 0)
+            .SetProperty(m => m.Answer, (string?)null)
+            .SetProperty(m => m.Finished, (DateTime?)null)
+            .SetProperty(m => m.Lease, (DateTime?)null)
+            .SetProperty(m => m.Claim, (Guid?)null)
+            .SetProperty(m => m.Delivery, (string?)null), ct);
+        return requeued == 1 ? Accepted() : Conflict();
+    }
+
     [HttpDelete("{id:guid}/messages/{work:guid}")]
     public async Task<IActionResult> Cancel(Guid id, Guid work, CancellationToken ct)
     {
