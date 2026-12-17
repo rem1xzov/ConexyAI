@@ -5,7 +5,22 @@ import { useTranslation } from 'react-i18next';
 import http from '../api/client';
 import type { ReleasePod } from '../types/pods';
 import { AvatarPicker, PodAvatar } from './PodAvatar';
-import { CloseIcon, EditIcon, GitHubIcon, MenuLinesIcon, PlayIcon, PlusIcon } from './Icons';
+import {
+  AlertCircleIcon,
+  CalendarIcon,
+  CheckSquareIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  CloseIcon,
+  EditIcon,
+  GearIcon,
+  GitHubIcon,
+  LightbulbIcon,
+  PlayIcon,
+  PlusIcon,
+  TrashIcon,
+} from './Icons';
 
 type Screen = 'list' | 'chat' | 'activity' | 'create' | 'profile' | 'settings';
 
@@ -26,6 +41,16 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
   const label = (key: string) => t('pods.' + key);
   const date = (value: string) =>
     new Date(value).toLocaleString(i18n.language, { dateStyle: 'short', timeStyle: 'short' });
+  const kindLabel = (kind: string) =>
+    label(
+      kind === 'task'
+        ? 'kindTask'
+        : kind === 'call'
+          ? 'kindCall'
+          : kind === 'reminder'
+            ? 'kindReminder'
+            : 'kindChat',
+    );
   const pod = pods.find((p) => p.id === selected);
   const page = !pod && screen !== 'create' ? 'list' : screen;
   const url = '/pods/' + selected;
@@ -97,6 +122,19 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
   const editing = page === 'profile' || page === 'create';
   const next = (p: ReleasePod) =>
     p.next && !p.backgroundPaused ? label('next') + ' ' + date(p.next) : label('paused');
+  const meta = (p: ReleasePod) => {
+    if (p.repo) {
+      return [
+        p.runs[0] ? label(p.runs[0].state) : null,
+        p.nextReminder ? label('schedule') + ' — ' + date(p.nextReminder) : p.next ? next(p) : label('paused'),
+      ].filter(Boolean) as string[];
+    }
+    return [
+      p.lastMessage ? kindLabel(p.lastMessage.kind) + ' — ' + date(p.lastMessage.created) : null,
+      p.nextReminder ? label('schedule') + ' — ' + date(p.nextReminder) : null,
+      p.backgroundPaused ? label('paused') : null,
+    ].filter(Boolean) as string[];
+  };
   return (
     <>
       <button className="new-chat pod-launch" onClick={() => visit('list', '')}>
@@ -106,6 +144,7 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
         createPortal(
           <dialog
             className="pod-window"
+            data-screen={page}
             ref={dialog}
             aria-labelledby="pod-title"
             onCancel={(e) => {
@@ -134,34 +173,39 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
                 />
               ) : (
                 <>
-                  <header>
+                  <header className="pod-head">
                     <button
                       className="pod-round"
                       aria-label={label(page === 'list' ? 'close' : 'back')}
                       onClick={back}
                     >
-                      {page === 'activity' ? <MenuLinesIcon size={20} /> : <CloseIcon size={20} />}
+                      {page === 'list' ? <CloseIcon size={20} /> : <ChevronLeftIcon size={22} />}
                     </button>
                     <h2 id="pod-title">
                       {page === 'list' ? (
                         'Pods'
                       ) : page === 'activity' && pod ? (
                         <button
+                          className="pod-identity"
                           onClick={() => {
                             setAvatar(pod.avatar);
                             visit('profile');
                           }}
                           aria-label={label('profile')}
                         >
-                          <PodAvatar value={pod.avatar} size={68} />
-                          {pod.name}
+                          <PodAvatar value={pod.avatar} size={34} />
+                          <span className="pod-name">{pod.name}</span>
                         </button>
                       ) : (
                         label(page === 'create' ? 'newPod' : page)
                       )}
                     </h2>
                     {page === 'list' && (
-                      <button className="pod-round" aria-label={label('create')} onClick={create}>
+                      <button
+                        className="pod-round pod-round--accent"
+                        aria-label={label('create')}
+                        onClick={create}
+                      >
                         <PlusIcon size={20} />
                       </button>
                     )}
@@ -171,58 +215,115 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
                         aria-label={label('settings')}
                         onClick={() => visit('settings')}
                       >
-                        •••
+                        <GearIcon size={19} />
                       </button>
                     )}
                   </header>
-                  {error && <p role="alert">{label('problem')}</p>}
-                  <main>
+                  {error && (
+                    <div className="pod-alert" role="alert">
+                      <AlertCircleIcon size={17} />
+                      <span>{label('problem')}</span>
+                      <button
+                        type="button"
+                        className="pod-link"
+                        onClick={() => {
+                          setError(false);
+                          void refresh();
+                        }}
+                      >
+                        {label('retryShort')}
+                      </button>
+                    </div>
+                  )}
+                  <main className={'pod-main pod-main--' + page}>
                     {page === 'list' && (
                       <>
-                        {!loaded && !error && <progress />}
-                        {loaded && !pods.length && (
-                          <div className="pod-empty">
-                            <PodAvatar value={0} size={122} />
-                            <h3>{label('personal')}</h3>
-                            <p>{label('intro')}</p>
+                        {!loaded && !error && (
+                          <div className="pod-loading" role="status">
+                            <span className="pod-spinner" aria-hidden="true" />
+                            <span>{label('loading')}</span>
                           </div>
                         )}
-                        {pods.map((p) => (
-                          <button key={p.id} className="pod-row" onClick={() => visit('chat', p.id)}>
-                            <PodAvatar value={p.avatar} />
-                            <span>
-                              <strong>{p.name}</strong>
-                              <small>{p.repo ? p.repo + ' / ' + p.workflow : label('personal')}</small>
-                              {p.lastMessage && (
-                                <small>
-                                  {label(p.lastMessage.kind)} — {date(p.lastMessage.created)}
-                                </small>
-                              )}
-                              {p.backgroundPaused ? (
-                                <small>{label('paused')}</small>
-                              ) : (
-                                p.nextReminder && (
-                                  <small>
-                                    {label('schedule')} — {date(p.nextReminder)}
-                                  </small>
-                                )
-                              )}
-                              {p.repo && (
-                                <small>
-                                  {p.runs[0] && label(p.runs[0].state) + ' — '}
-                                  {next(p)}
-                                </small>
-                              )}
-                            </span>
-                            {p.repo && <GitHubIcon size={22} />}
-                          </button>
-                        ))}
+                        {loaded && !pods.length && (
+                          <div className="pod-empty-hero">
+                            <div className="pod-aura">
+                              <PodAvatar value={0} size={112} />
+                            </div>
+                            <h3>{label('emptyTitle')}</h3>
+                            <p>{label('emptyText')}</p>
+                            <div className="pod-features">
+                              <span className="pod-feature">
+                                <LightbulbIcon size={15} />
+                                {label('featureMemory')}
+                              </span>
+                              <span className="pod-feature">
+                                <CheckSquareIcon size={15} />
+                                {label('featureTasks')}
+                              </span>
+                              <span className="pod-feature">
+                                <CalendarIcon size={15} />
+                                {label('featureReminders')}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                        {loaded && pods.length > 0 && (
+                          <>
+                            <div className="pod-list-head">
+                              <span>{label('myPods')}</span>
+                              <span className="pod-count">{pods.length}</span>
+                            </div>
+                            <div className="pod-list">
+                              {pods.map((p) => {
+                                const lines = meta(p);
+                                return (
+                                  <button
+                                    key={p.id}
+                                    className="pod-card"
+                                    onClick={() => visit('chat', p.id)}
+                                  >
+                                    <span className="pod-card__avatar">
+                                      <PodAvatar value={p.avatar} size={44} />
+                                    </span>
+                                    <span className="pod-card__body">
+                                      <span className="pod-card__title">
+                                        <strong>{p.name}</strong>
+                                        {p.repo && (
+                                          <span className="pod-badge pod-badge--soft">
+                                            <GitHubIcon size={12} />
+                                            GitHub
+                                          </span>
+                                        )}
+                                      </span>
+                                      <span className="pod-card__sub">
+                                        {p.repo ? p.repo + ' / ' + p.workflow : label('personal')}
+                                      </span>
+                                      {lines.length > 0 ? (
+                                        <span className="pod-card__meta">
+                                          {lines.map((line, i) => (
+                                            <span key={i}>{line}</span>
+                                          ))}
+                                        </span>
+                                      ) : (
+                                        <span className="pod-card__meta">{label('ready')}</span>
+                                      )}
+                                    </span>
+                                    <span className="pod-card__chevron" aria-hidden="true">
+                                      <ChevronRightIcon size={18} />
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </>
+                        )}
                       </>
                     )}
                     {editing && (
                       <form
                         id="pod-editor"
                         key={page}
+                        className="pod-form pod-editor"
                         onSubmit={(e) => {
                           e.preventDefault();
                           const data = new FormData(e.currentTarget);
@@ -244,57 +345,66 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
                           });
                         }}
                       >
+                        {page === 'create' && (
+                          <>
+                            <p className="pod-intro">{label('createIntro')}</p>
+                            <div className="pod-segment" role="group" aria-label={label('type')}>
+                              {['personal', 'template'].map((k, i) => (
+                                <button
+                                  type="button"
+                                  key={k}
+                                  className="pod-segment__btn"
+                                  aria-pressed={personal === (i === 0)}
+                                  onClick={() => setPersonal(i === 0)}
+                                >
+                                  {label(k)}
+                                </button>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                        {page === 'profile' && <p className="pod-intro">{label('profileIntro')}</p>}
                         <AvatarPicker value={avatar} change={setAvatar} />
-                        <label>
-                          {label('name')}
+                        <label className="pod-field">
+                          <span className="pod-field__label">{label('name')}</span>
                           <input
-                            className="dialog-input"
                             name="name"
                             required
                             maxLength={80}
+                            autoComplete="off"
+                            placeholder={label('namePlaceholder')}
                             defaultValue={page === 'create' ? 'Pod' : pod?.name}
                           />
                         </label>
-                        {page === 'create' && (
-                          <div className="pod-tabs">
-                            {['personal', 'template'].map((k, i) => (
-                              <button
-                                type="button"
-                                key={k}
-                                aria-pressed={personal === (i === 0)}
-                                onClick={() => setPersonal(i === 0)}
-                              >
-                                {label(k)}
-                              </button>
-                            ))}
-                          </div>
-                        )}
                         {page === 'create' && !personal && (
                           <>
-                            <label>
-                              GitHub
+                            <div className="pod-grid2">
+                              <label className="pod-field">
+                                <span className="pod-field__label">GitHub</span>
+                                <input
+                                  name="repo"
+                                  required
+                                  placeholder="owner/repo"
+                                  autoCapitalize="none"
+                                  autoCorrect="off"
+                                  spellCheck={false}
+                                />
+                              </label>
+                              <label className="pod-field">
+                                <span className="pod-field__label">Workflow</span>
+                                <input
+                                  name="workflow"
+                                  required
+                                  placeholder="build.yml"
+                                  autoCapitalize="none"
+                                  autoCorrect="off"
+                                  spellCheck={false}
+                                />
+                              </label>
+                            </div>
+                            <label className="pod-field">
+                              <span className="pod-field__label">{label('minutes')}</span>
                               <input
-                                className="dialog-input"
-                                name="repo"
-                                required
-                                placeholder="owner/repo"
-                                autoCapitalize="none"
-                              />
-                            </label>
-                            <label>
-                              Workflow
-                              <input
-                                className="dialog-input"
-                                name="workflow"
-                                required
-                                placeholder="build.yml"
-                                autoCapitalize="none"
-                              />
-                            </label>
-                            <label>
-                              {label('minutes')}
-                              <input
-                                className="dialog-input"
                                 name="minutes"
                                 type="number"
                                 min={1}
@@ -303,39 +413,56 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
                                 defaultValue={60}
                               />
                             </label>
-                            <small>{label('help')}</small>
+                            <p className="pod-hint">
+                              <LightbulbIcon size={15} />
+                              <span>{label('help')}</span>
+                            </p>
                           </>
                         )}
                       </form>
                     )}
                     {pod && page === 'activity' && (
-                      <>
-                        <div className="pod-source">
-                          <GitHubIcon size={18} /> {pod.repo} · {pod.workflow}
+                      <div className="pod-activity">
+                        <div className="pod-activity__head">
+                          <span className="pod-badge pod-badge--soft">
+                            <GitHubIcon size={13} />
+                            {pod.repo}
+                          </span>
+                          <strong>{pod.workflow}</strong>
+                          <span className="pod-meta">{next(pod)}</span>
                         </div>
-                        <small className="pod-meta">{next(pod)}</small>
-                        {!pod.runs.length && <div className="pod-empty">{label('first')}</div>}
+                        {!pod.runs.length && (
+                          <div className="pod-empty">
+                            <span className="pod-empty__icon">
+                              <PlayIcon size={22} />
+                            </span>
+                            <p>{label('first')}</p>
+                          </div>
+                        )}
                         {pod.runs.map((r) => (
-                          <article key={r.id}>
-                            <small>
-                              {date(r.created)} · {label(r.manual ? 'manual' : 'timer')}
-                            </small>
-                            <div>
-                              {label(r.state)}
+                          <article key={r.id} className="pod-run">
+                            <div className="pod-run__top">
+                              <span className="pod-run__state">{label(r.state)}</span>
+                              <small>
+                                {date(r.created)} · {label(r.manual ? 'manual' : 'timer')}
+                              </small>
+                            </div>
+                            <div className="pod-run__links">
                               {r.events.map((link) => (
                                 <a key={link} href={link} target="_blank" rel="noreferrer">
                                   {label(link.includes('/actions/') ? 'failure' : 'release')} ·{' '}
                                   {decodeURIComponent(link.split('/').pop()!)} ↗
                                 </a>
                               ))}
-                              {r.delivery && <small>{label(r.delivery)}</small>}
                             </div>
+                            {r.delivery && <small>{label(r.delivery)}</small>}
                           </article>
                         ))}
-                      </>
+                      </div>
                     )}
                     {pod && page === 'settings' && (
                       <form
+                        className="pod-form pod-settings"
                         onSubmit={(e) => {
                           e.preventDefault();
                           const minutes = Number(new FormData(e.currentTarget).get('minutes'));
@@ -347,71 +474,105 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
                       >
                         <button
                           type="button"
-                          className="pod-row"
+                          className="pod-profile-row"
                           onClick={() => {
                             setAvatar(pod.avatar);
                             visit('profile');
                           }}
                         >
-                          <PodAvatar value={pod.avatar} />
-                          <span>
-                            {pod.name}
+                          <PodAvatar value={pod.avatar} size={48} />
+                          <span className="pod-profile-row__text">
+                            <strong>{pod.name}</strong>
                             <small>{label('profile')}</small>
                           </span>
                           <EditIcon size={18} />
                         </button>
                         {pod.repo && (
                           <>
-                            <strong>
-                              {pod.repo} · {pod.workflow}
-                            </strong>
-                            <small>
-                              {next(pod)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
-                            </small>
-                            <label>
-                              {label('minutes')}
-                              <input
-                                className="dialog-input"
-                                name="minutes"
-                                type="number"
-                                required
-                                min={1}
-                                max={10080}
-                                defaultValue={pod.minutes}
-                              />
-                            </label>
-                            <button className="dialog-btn dialog-btn--primary" disabled={busy}>
-                              {label('save')}
-                            </button>
-                            <small>{label('help')}</small>
+                            <section className="pod-panel">
+                              <div className="pod-panel__head">
+                                <span className="pod-panel__icon">
+                                  <GitHubIcon size={18} />
+                                </span>
+                                <div className="pod-panel__title">
+                                  <strong>{pod.repo}</strong>
+                                  <small>{pod.workflow}</small>
+                                </div>
+                              </div>
+                              <p className="pod-hint">
+                                <ClockIcon size={15} />
+                                <span>
+                                  {next(pod)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
+                                </span>
+                              </p>
+                              <label className="pod-field">
+                                <span className="pod-field__label">{label('minutes')}</span>
+                                <input
+                                  name="minutes"
+                                  type="number"
+                                  required
+                                  min={1}
+                                  max={10080}
+                                  defaultValue={pod.minutes}
+                                />
+                              </label>
+                              <p className="pod-hint">
+                                <LightbulbIcon size={15} />
+                                <span>{label('help')}</span>
+                              </p>
+                              <button
+                                className="pod-btn pod-btn--primary pod-btn--block"
+                                disabled={busy}
+                              >
+                                {label('save')}
+                              </button>
+                            </section>
                           </>
                         )}
-                        <button
-                          type="button"
-                          className="dialog-btn"
-                          disabled={busy}
-                          onClick={() => {
-                            if (window.confirm(label('confirm')))
-                              void act(async () => {
-                                await http.delete(url);
-                                setScreen('list');
-                              });
-                          }}
-                        >
-                          {label('delete')}
-                        </button>
+                        <section className="pod-panel pod-panel--danger">
+                          <div className="pod-panel__head">
+                            <span className="pod-panel__icon">
+                              <TrashIcon size={18} />
+                            </span>
+                            <div className="pod-panel__title">
+                              <strong>{label('delete')}</strong>
+                              <small>{label('deleteHint')}</small>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="pod-btn pod-btn--danger pod-btn--block"
+                            disabled={busy}
+                            onClick={() => {
+                              if (window.confirm(label('confirm')))
+                                void act(async () => {
+                                  await http.delete(url);
+                                  setScreen('list');
+                                });
+                            }}
+                          >
+                            {label('delete')}
+                          </button>
+                        </section>
                       </form>
                     )}
                   </main>
                   {page !== 'settings' && (
-                    <footer>
+                    <footer className="pod-footer">
                       {editing && (
-                        <button form="pod-editor" className="dialog-btn dialog-btn--primary" disabled={busy}>
-                          {label(page === 'create' ? 'create' : 'save')}
+                        <button
+                          form="pod-editor"
+                          className="pod-btn pod-btn--primary pod-btn--block"
+                          disabled={busy}
+                        >
+                          {label(page === 'create' ? (personal ? 'createPersonal' : 'create') : 'save')}
                         </button>
                       )}
                       {page === 'list' && (
-                        <button className="dialog-btn dialog-btn--primary" onClick={create}>
+                        <button
+                          className="pod-btn pod-btn--primary pod-btn--block"
+                          onClick={create}
+                        >
                           <PlusIcon size={18} />
                           {label('newPod')}
                         </button>
@@ -419,7 +580,7 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
                       {page === 'activity' && pod && (
                         <>
                           <button
-                            className="dialog-btn dialog-btn--primary"
+                            className="pod-btn pod-btn--primary"
                             disabled={busy || pod.runs[0]?.state === 'queued'}
                             onClick={() =>
                               void act(async () => {
@@ -434,11 +595,13 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
                             {label('run')}
                           </button>
                           <button
-                            className="dialog-btn"
+                            className="pod-btn pod-btn--ghost"
                             disabled={busy}
                             onClick={() =>
                               void act(() =>
-                                http.put(url, null, { params: { paused: !!pod.next, minutes: pod.minutes } }),
+                                http.put(url, null, {
+                                  params: { paused: !!pod.next, minutes: pod.minutes },
+                                }),
                               )
                             }
                           >

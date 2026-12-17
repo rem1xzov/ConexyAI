@@ -42,33 +42,40 @@ export function AvatarPicker({ value, change }: { value: number; change: (n: num
   const { t } = useTranslation();
   return (
     <div className="pod-picker">
-      <PodAvatar value={value} size={142} />
-      {['shape', 'color', 'eyes'].map((key, i) => {
-        const unit = [1, 4, 24][i],
-          count = i === 0 ? 4 : 6;
-        return (
-          <div className="pod-swatches" key={key} role="group" aria-label={t('pods.' + key)}>
-            {Array.from({ length: count }, (_, j) => {
-              const n = value + (j - (Math.floor(value / unit) % count)) * unit;
-              return (
-                <button
-                  type="button"
-                  key={j}
-                  aria-label={t('pods.' + key) + ' ' + (j + 1)}
-                  aria-pressed={value === n}
-                  onClick={() => change(n)}
-                >
-                  {i === 1 ? (
-                    <span style={{ background: colors[j] }} />
-                  ) : (
-                    <PodAvatar value={n} size={i === 0 ? 52 : 38} />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        );
-      })}
+      <div className="pod-avatar-stage" aria-hidden="true">
+        <PodAvatar value={value} size={128} />
+      </div>
+      <div className="pod-swatches-wrap">
+        {['shape', 'color', 'eyes'].map((key, i) => {
+          const unit = [1, 4, 24][i],
+            count = i === 0 ? 4 : 6;
+          return (
+            <div className="pod-swatch-group" key={key}>
+              <span className="pod-swatch-label">{t('pods.' + key)}</span>
+              <div className="pod-swatches" role="group" aria-label={t('pods.' + key)}>
+                {Array.from({ length: count }, (_, j) => {
+                  const n = value + (j - (Math.floor(value / unit) % count)) * unit;
+                  return (
+                    <button
+                      type="button"
+                      key={j}
+                      aria-label={t('pods.' + key) + ' ' + (j + 1)}
+                      aria-pressed={value === n}
+                      onClick={() => change(n)}
+                    >
+                      {i === 1 ? (
+                        <span className="pod-color" style={{ background: colors[j] }} />
+                      ) : (
+                        <PodAvatar value={n} size={i === 0 ? 44 : 34} />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

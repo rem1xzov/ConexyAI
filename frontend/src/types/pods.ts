@@ -31,6 +31,7 @@ export interface PodMessage {
   fileName?: string;
   mime?: string;
   transcript?: string;
+  grantId?: string | null;
   delivery?: string;
 }
 export interface PodSchedule {

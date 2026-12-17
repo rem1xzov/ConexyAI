@@ -3,6 +3,20 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PodConversation, PodSchedule } from '../types/pods';
 import http from '../api/client';
+import {
+  CalendarIcon,
+  CheckIcon,
+  ClockIcon,
+  DownloadIcon,
+  EditIcon,
+  FileIcon,
+  GlobeIcon,
+  LightbulbIcon,
+  PauseIcon,
+  PlayIcon,
+  PlugIcon,
+  TrashIcon,
+} from './Icons';
 
 interface Props {
   suggestion?: { prompt: string; minutes: number };
@@ -50,10 +64,16 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
       setBusy(false);
     }
   }
-  const done = saved && <small role="status">{l('saved')}</small>;
+  const done = saved ? (
+    <span className="pod-saved" role="status">
+      <CheckIcon size={15} />
+      {l('saved')}
+    </span>
+  ) : null;
   if (view === 'memory')
     return (
       <form
+        className="pod-form"
         onChange={() => setSaved(false)}
         onSubmit={(e) => {
           e.preventDefault();
@@ -67,83 +87,156 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
           );
         }}
       >
-        <label>
-          {l('instructions')}
-          <textarea name="instructions" rows={4} maxLength={4000} defaultValue={data.pod.instructions} />
-        </label>
-        <label>
-          <input type="checkbox" name="enabled" defaultChecked={!data.pod.memoryOff} /> {l('remember')}
-        </label>
-        <label>
-          {l('memoryHint')}
-          <textarea rows={7} maxLength={8000} value={memory} onChange={(e) => setMemory(e.target.value)} />
-        </label>
-        <div className="pod-tools">
-          <button
-            type="button"
-            onClick={() =>
-              void saveBlobFile(new Blob([memory], { type: 'text/plain' }), 'pod-memory.txt').then((r) => {
-                if (!r.ok) failed();
-              })
-            }
-          >
-            {l('export')}
+        <section className="pod-panel">
+          <label className="pod-field">
+            <span className="pod-field__label">{l('instructions')}</span>
+            <textarea
+              name="instructions"
+              rows={4}
+              maxLength={4000}
+              placeholder={l('instructionsPlaceholder')}
+              defaultValue={data.pod.instructions}
+            />
+          </label>
+          <p className="pod-hint">
+            <LightbulbIcon size={15} />
+            <span>{l('instructionsHint')}</span>
+          </p>
+        </section>
+        <section className="pod-panel">
+          <div className="pod-panel__head">
+            <span className="pod-panel__icon">
+              <LightbulbIcon size={18} />
+            </span>
+            <div className="pod-panel__title">
+              <strong>{l('memory')}</strong>
+              <small>{l('memoryHint')}</small>
+            </div>
+          </div>
+          <label className="pod-check-row">
+            <input type="checkbox" name="enabled" defaultChecked={!data.pod.memoryOff} />
+            <span>{l('remember')}</span>
+          </label>
+          <label className="pod-field">
+            <span className="pod-field__label">{l('memory')}</span>
+            <textarea
+              rows={7}
+              maxLength={8000}
+              value={memory}
+              placeholder={l('memoryPlaceholder')}
+              onChange={(e) => setMemory(e.target.value)}
+            />
+          </label>
+          <div className="pod-actions-row">
+            <button
+              type="button"
+              className="pod-chip"
+              onClick={() =>
+                void saveBlobFile(new Blob([memory], { type: 'text/plain' }), 'pod-memory.txt').then(
+                  (r) => {
+                    if (!r.ok) failed();
+                  },
+                )
+              }
+            >
+              <DownloadIcon size={15} />
+              {l('export')}
+            </button>
+            <button
+              type="button"
+              className="pod-chip"
+              onClick={() => {
+                setMemory('');
+                setSaved(false);
+              }}
+            >
+              <TrashIcon size={15} />
+              {l('clear')}
+            </button>
+          </div>
+        </section>
+        <div className="pod-form__footer">
+          <button className="pod-btn pod-btn--primary pod-btn--block" disabled={busy}>
+            {l('save')}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMemory('');
-              setSaved(false);
-            }}
-          >
-            {l('clear')}
-          </button>
+          {done}
         </div>
-        <button className="dialog-btn dialog-btn--primary" disabled={busy}>
-          {l('save')}
-        </button>
-        {done}
       </form>
     );
   if (view === 'plugins')
     return (
-      <>
-        <p>{l(google ? 'readOnly' : 'noGoogle')}</p>
+      <div className="pod-controls__stack">
+        <div className={'pod-notice' + (google ? '' : ' pod-notice--warn')}>
+          <PlugIcon size={17} />
+          <span>{l(google ? 'readOnly' : 'noGoogle')}</span>
+        </div>
         {['gmail', 'calendar', 'docs'].map((source) => {
           const g = data.grants.find((item) => item.source === source);
+          const icon =
+            source === 'gmail' ? (
+              <GlobeIcon size={18} />
+            ) : source === 'calendar' ? (
+              <CalendarIcon size={18} />
+            ) : (
+              <FileIcon size={18} />
+            );
           return (
-            <div className="pod-turn" key={source}>
-              <strong>{l(source)}</strong>
-              <small>{l(source + 'Hint')}</small>
+            <section className="pod-panel" key={source}>
+              <div className="pod-panel__head">
+                <span className="pod-panel__icon">{icon}</span>
+                <div className="pod-panel__title">
+                  <strong>{l(source)}</strong>
+                  <small>{l(source + 'Hint')}</small>
+                </div>
+                {g && (
+                  <span className={'pod-badge' + (g.account.startsWith('?') ? '' : ' pod-badge--ok')}>
+                    {g.account.startsWith('?') ? l('waiting') : l('connected')}
+                  </span>
+                )}
+              </div>
               {g ? (
                 <>
-                  <div>
-                    {g.account.replace(/^\?/, '') || l('waiting')} · {g.resource}
+                  <div className="pod-source__account">
+                    <span>{g.account.replace(/^\?/, '') || l('waiting')}</span>
+                    <small>{g.resource}</small>
                   </div>
-                  {g.account.startsWith('?') && (
-                    <button disabled={busy} onClick={() => void act(() => http.put(url + '/grants/' + g.id))}>
-                      {l('enable')}
+                  <div className="pod-actions-row">
+                    {g.account.startsWith('?') && (
+                      <button
+                        type="button"
+                        className="pod-btn pod-btn--primary pod-btn--sm"
+                        disabled={busy}
+                        onClick={() => void act(() => http.put(url + '/grants/' + g.id))}
+                      >
+                        {l('enable')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="pod-btn pod-btn--ghost pod-btn--sm"
+                      disabled={busy}
+                      onClick={() => void act(() => http.delete(url + '/grants/' + g.id))}
+                    >
+                      {l('revoke')}
                     </button>
-                  )}
-                  <button
-                    disabled={busy}
-                    onClick={() => void act(() => http.delete(url + '/grants/' + g.id))}
-                  >
-                    {l('revoke')}
-                  </button>
+                  </div>
                 </>
-              ) : (
-                google && (
-                  <>
-                    {source === 'docs' && (
+              ) : google ? (
+                <>
+                  {source === 'docs' && (
+                    <label className="pod-field">
+                      <span className="pod-field__label">{l('docId')}</span>
                       <input
-                        className="dialog-input"
                         placeholder={l('docId')}
                         value={resource}
                         onChange={(e) => setResource(e.target.value)}
                       />
-                    )}
+                    </label>
+                  )}
+                  <div className="pod-actions-row">
                     <button
+                      type="button"
+                      className="pod-btn pod-btn--primary pod-btn--sm"
                       disabled={busy}
                       onClick={() => {
                         const win = window.open('about:blank', '_blank');
@@ -157,58 +250,109 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
                         });
                       }}
                     >
+                      <PlugIcon size={15} />
                       {l('connect')}
                     </button>
-                  </>
-                )
-              )}
-            </div>
+                  </div>
+                </>
+              ) : null}
+            </section>
           );
         })}
-      </>
+        {done}
+      </div>
     );
   return (
-    <>
-      <button
-        disabled={busy}
-        onClick={() =>
-          void act(() =>
-            http.put(url + '/background', null, { params: { paused: !data.pod.backgroundPaused } }),
-          )
-        }
-      >
-        {l(data.pod.backgroundPaused ? 'resumeAll' : 'pauseAll')}
-      </button>
-      {data.schedules.map((s) => (
-        <div key={s.id} className="pod-turn">
-          <strong>{s.prompt}</strong>
-          <small>
-            {new Date(s.next).toLocaleString(i18n.language, { timeZone: s.zone })} · {s.zone} ·{' '}
-            {s.minutes ? s.minutes + ' ' + l('minutes') : l('once')} {s.paused && l('paused')}
-          </small>
-          <div className="pod-tools">
-            <button
-              onClick={() => {
-                edit(s);
-                setRepeat(!!s.minutes);
-              }}
-            >
-              {l('edit')}
-            </button>
-            {[s.paused ? 'resume' : 'pause', 'now', 'delete'].map((a) => (
-              <button
-                key={a}
-                disabled={busy || (a === 'now' && (s.paused || data.pod.backgroundPaused))}
-                onClick={() => void act(() => http.post(url + '/schedules/' + s.id + '/' + a))}
-              >
-                {l(a)}
-              </button>
-            ))}
-          </div>
+    <div className="pod-controls__stack">
+      <div className="pod-schedule-head">
+        <div className="pod-panel__title">
+          <strong>{l('scheduleTitle')}</strong>
+          <small>{l('backgroundHint')}</small>
         </div>
-      ))}
+        <button
+          type="button"
+          className="pod-btn pod-btn--ghost pod-btn--sm"
+          disabled={busy}
+          onClick={() =>
+            void act(() =>
+              http.put(url + '/background', null, { params: { paused: !data.pod.backgroundPaused } }),
+            )
+          }
+        >
+          {data.pod.backgroundPaused ? <PlayIcon size={15} /> : <PauseIcon size={15} />}
+          {l(data.pod.backgroundPaused ? 'resumeAll' : 'pauseAll')}
+        </button>
+      </div>
+      {data.schedules.length > 0 ? (
+        <div className="pod-schedule-list">
+          {data.schedules.map((s) => (
+            <article className="pod-schedule-card" key={s.id}>
+              <div className="pod-schedule-card__head">
+                <span className="pod-panel__icon">
+                  <CalendarIcon size={18} />
+                </span>
+                <div className="pod-panel__title">
+                  <strong>{s.prompt}</strong>
+                  <small>
+                    {new Date(s.next).toLocaleString(i18n.language, {
+                      dateStyle: 'short',
+                      timeStyle: 'short',
+                      timeZone: s.zone,
+                    })}{' '}
+                    · {s.zone} · {s.minutes ? s.minutes + ' ' + l('minutes') : l('once')}
+                  </small>
+                </div>
+                {s.paused && <span className="pod-badge">{l('paused')}</span>}
+              </div>
+              <div className="pod-actions-row">
+                <button
+                  type="button"
+                  className="pod-chip"
+                  onClick={() => {
+                    edit(s);
+                    setRepeat(!!s.minutes);
+                  }}
+                >
+                  <EditIcon size={15} />
+                  {l('edit')}
+                </button>
+                {[s.paused ? 'resume' : 'pause', 'now', 'delete'].map((a) => (
+                  <button
+                    type="button"
+                    key={a}
+                    className="pod-chip"
+                    disabled={busy || (a === 'now' && (s.paused || data.pod.backgroundPaused))}
+                    onClick={() => void act(() => http.post(url + '/schedules/' + s.id + '/' + a))}
+                  >
+                    {a === 'delete' ? (
+                      <TrashIcon size={15} />
+                    ) : a === 'pause' ? (
+                      <PauseIcon size={14} />
+                    ) : (
+                      <PlayIcon size={14} />
+                    )}
+                    {l(a)}
+                  </button>
+                ))}
+              </div>
+            </article>
+          ))}
+        </div>
+      ) : (
+        <div className="pod-schedule-empty">
+          <span className="pod-panel__icon">
+            <CalendarIcon size={18} />
+          </span>
+          <span>
+            <strong>{l('noSchedules')}</strong>
+            <small>{l('noSchedulesHint')}</small>
+          </span>
+        </div>
+      )}
       <form
         key={editing?.id ?? key}
+        className="pod-form pod-panel pod-schedule-form"
+        onChange={() => setSaved(false)}
         onSubmit={(e) => {
           e.preventDefault();
           const f = new FormData(e.currentTarget);
@@ -227,11 +371,20 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
           });
         }}
       >
-        <div className="pod-tabs">
+        <div className="pod-panel__head">
+          <span className="pod-panel__icon">
+            {editing ? <EditIcon size={18} /> : <ClockIcon size={18} />}
+          </span>
+          <div className="pod-panel__title">
+            <strong>{l(editing ? 'editReminder' : 'newReminder')}</strong>
+          </div>
+        </div>
+        <div className="pod-segment" role="group" aria-label={l('schedule')}>
           {['once', 'repeat'].map((k, i) => (
             <button
               type="button"
               key={k}
+              className="pod-segment__btn"
               aria-pressed={repeat === (i === 1)}
               onClick={() => setRepeat(i === 1)}
             >
@@ -239,20 +392,23 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
             </button>
           ))}
         </div>
-        <label>
-          {l(repeat ? 'summary' : 'reminder')}
+        <label className="pod-field">
+          <span className="pod-field__label">{l(repeat ? 'summary' : 'reminder')}</span>
           <textarea
             name="prompt"
             required
             maxLength={4000}
             rows={3}
+            placeholder={l('reminderPlaceholder')}
             defaultValue={editing?.prompt ?? suggestion?.prompt}
           />
         </label>
-        <label>
-          {zone}
+        <label className="pod-field">
+          <span className="pod-field__label">
+            {l('when')}
+            <small className="pod-field__hint">{zone}</small>
+          </span>
           <input
-            className="dialog-input"
             name="next"
             type="datetime-local"
             required
@@ -266,10 +422,9 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
         </label>
         {repeat && (
           <>
-            <label>
-              {l('minutes')}
+            <label className="pod-field">
+              <span className="pod-field__label">{l('interval')}</span>
               <input
-                className="dialog-input"
                 type="number"
                 name="minutes"
                 min={15}
@@ -278,24 +433,32 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
                 required
               />
             </label>
-            <select name="source" defaultValue={editing?.grantId ?? ''}>
-              <option value="">{l('history')}</option>
-              {data.grants
-                .filter((g) => g.account && !g.account.startsWith('?'))
-                .map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.source} · {g.resource}
-                  </option>
-                ))}
-            </select>
+            <label className="pod-field">
+              <span className="pod-field__label">{l('source')}</span>
+              <select name="source" defaultValue={editing?.grantId ?? ''}>
+                <option value="">{l('history')}</option>
+                {data.grants
+                  .filter((g) => g.account && !g.account.startsWith('?'))
+                  .map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.source} · {g.resource}
+                    </option>
+                  ))}
+              </select>
+            </label>
           </>
         )}
-        <small>{l('recipient')}</small>
-        <button disabled={busy} className="dialog-btn dialog-btn--primary">
-          {l('save')}
-        </button>
-        {done}
+        <p className="pod-hint">
+          <LightbulbIcon size={15} />
+          <span>{l('recipient')}</span>
+        </p>
+        <div className="pod-form__footer">
+          <button disabled={busy} className="pod-btn pod-btn--primary pod-btn--block">
+            {l(editing ? 'save' : 'createReminder')}
+          </button>
+          {done}
+        </div>
       </form>
-    </>
+    </div>
   );
 }
