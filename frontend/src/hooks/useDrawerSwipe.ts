@@ -52,6 +52,10 @@ const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
  * приходилось закрывать вручную. Через эту паузу без движения жест доводится до конца сам.
  */
 const DRAG_WATCHDOG_MS = 900;
+// Leave the Android/iOS edge-back gesture available when a nested drawer is active.
+const SYSTEM_EDGE_PX = 20;
+const LOCAL_DRAWER_BOUNDARY = '[data-drawer-swipe-scope], dialog[open], .pod-window';
+const INTERACTIVE_TARGET = 'button, a[href], label, [role="button"], [role="link"]';
 
 /** Drawer travel as a fraction (0 closed .. 1 open) for a horizontal drag of `dx` pixels. */
 export function drawerProgress(startProgress: number, dx: number, width: number): number {
@@ -133,6 +137,7 @@ export function belongsToHorizontalScroller(target: EventTarget | null): boolean
 }
 
 interface DragState {
+  touchId: number;
   startX: number;
   startY: number;
   startedAt: number;
@@ -156,6 +161,8 @@ interface DrawerSwipeOptions {
   backdropRef: RefObject<HTMLElement | null>;
   /** PUSH_DRAWER: nodes that travel right together with the panel. */
   pushRefs?: RefObject<HTMLElement | null>[];
+  /** A nested drawer owns touches starting in this element, not in the surrounding app. */
+  scopeRef?: RefObject<HTMLElement | null>;
 }
 
 export function useDrawerSwipe(options: DrawerSwipeOptions): void {
@@ -170,6 +177,7 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
   const watchdogTimer = useRef<number | null>(null);
 
   useEffect(() => {
+    const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const drawerWidth = () => latest.current.panelRef.current?.offsetWidth || window.innerWidth;
     const pushNodes = () =>
       (latest.current.pushRefs ?? []).map((ref) => ref.current).filter((n): n is HTMLElement => !!n);
@@ -222,6 +230,10 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
     const settle = (open: boolean, fromPx: number, velocityPxPerMs: number) => {
       // DRAWER_SPRING: доводка на пружине с учётом скорости жеста, а не по фиксированной CSS-кривой.
       // stiffness/damping/mass — из motionConfig.spring.drawer.
+      if (reduceMotion()) {
+        handBackToCss();
+        return;
+      }
       const target = open ? drawerWidth() : 0;
       const stiffness = 350;
       const damping = 32;
@@ -259,11 +271,15 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
      * DRAWER_STUCK: доводит активный жест до конца. Вызывается обычным touchend/touchcancel, а
      * также сторожем и потерей фокуса — чтобы панель не оставалась в промежуточном положении.
      */
-    const finishDrag = () => {
+    const finishDrag = (cancel = false) => {
       const drag = dragRef.current;
       dragRef.current = null;
       clearWatchdog();
       if (!drag || drag.axis !== 'horizontal') return;
+      if (cancel || !latest.current.enabled) {
+        handBackToCss();
+        return;
+      }
 
       // Velocity over the whole gesture (px/ms) — steadier than the last frame alone, which would
       // read as a huge flick whenever the finger pauses just before lifting.
@@ -292,7 +308,28 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (!latest.current.enabled || e.touches.length !== 1) return;
+      const current = latest.current;
+      if (!current.enabled) return;
+      if (e.touches.length !== 1) {
+        if (current.scopeRef) finishDrag(true);
+        return;
+      }
+      const target = e.target instanceof Element ? e.target : null;
+      const scope = current.scopeRef?.current;
+      const touch = e.touches[0];
+      if (current.scopeRef) {
+        if (!scope?.contains(target)) return;
+        const nearestScope = target?.closest('[data-drawer-swipe-scope]');
+        if (nearestScope && nearestScope !== scope) return;
+        if (touch.clientX < SYSTEM_EDGE_PX || touch.clientX > window.innerWidth - SYSTEM_EDGE_PX) return;
+        const control = target?.closest(INTERACTIVE_TARGET);
+        if (control && control !== current.backdropRef.current) return;
+        const selected = document.getSelection();
+        if (selected && !selected.isCollapsed &&
+            (scope.contains(selected.anchorNode) || scope.contains(selected.focusNode))) return;
+      } else if (target?.closest(LOCAL_DRAWER_BOUNDARY)) {
+        return;
+      }
 
       // DRAWER_STUCK: если предыдущий жест не получил своего touchend/touchcancel (системный жест,
       // палец ушёл за край), доводим его до конца ДО начала нового — иначе панель останется в
@@ -313,7 +350,6 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
         handBackToCss();
       }
 
-      const touch = e.touches[0];
       const opening = !latest.current.open;
       if (opening && !isInOpenSwipeZone(touch.clientX, window.innerWidth)) return;
       // DRAWER_TABLE: свайп по таблице, коду или полю ввода принадлежит им, а не ящику.
@@ -322,6 +358,7 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
       const now = performance.now();
       const width = drawerWidth();
       dragRef.current = {
+        touchId: touch.identifier,
         startX: touch.clientX,
         startY: touch.clientY,
         startedAt: now,
@@ -338,14 +375,30 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
       const drag = dragRef.current;
       // DRAWER_ACCIDENT: a touch locked as a scroll stays a scroll until the finger lifts.
       if (!drag || drag.axis === 'ignored') return;
-      const touch = e.touches[0];
+      if (!latest.current.enabled || (latest.current.scopeRef && e.touches.length !== 1)) {
+        finishDrag(true);
+        return;
+      }
+      const touch = Array.from(e.touches).find((candidate) => candidate.identifier === drag.touchId);
       if (!touch) return;
 
       const dx = touch.clientX - drag.startX;
       const dy = touch.clientY - drag.startY;
 
       if (drag.axis === 'undecided') {
+        const scope = latest.current.scopeRef?.current;
+        const selected = scope ? document.getSelection() : null;
+        if (scope && selected && !selected.isCollapsed &&
+            (scope.contains(selected.anchorNode) || scope.contains(selected.focusNode))) {
+          drag.axis = 'ignored'; // Let users adjust native text-selection handles.
+          return;
+        }
         const axis = claimAxis(dx, dy);
+        if (scope && axis === 'horizontal' && ((drag.startProgress === 0 && dx < 0) ||
+            (drag.startProgress === 1 && dx > 0))) {
+          drag.axis = 'ignored';
+          return;
+        }
         if (axis === 'vertical') {
           drag.axis = 'ignored'; // a chat scroll: leave it to the browser until touchend
           return;
@@ -353,7 +406,8 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
         if (axis !== 'horizontal') {
           // Inside the dead zone the screen stays put, but a horizontal-leaning move is still
           // cancelled: once the browser commits to its own gesture, the drag can't be taken back.
-          if (leansHorizontal(dx, dy) && e.cancelable) e.preventDefault();
+          if ((!scope || (drag.startProgress === 0 ? dx > 0 : dx < 0)) &&
+              leansHorizontal(dx, dy) && e.cancelable) e.preventDefault();
           return;
         }
         // DRAWER_ACCIDENT: travel is measured from the capture point, so the panel starts at 0px
@@ -369,16 +423,19 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
       drag.offsetPx = progress * drag.width;
       drag.lastX = touch.clientX;
       drag.lastTime = performance.now();
-      paint(drag.offsetPx, false);
+      if (!reduceMotion()) paint(drag.offsetPx, false);
       armWatchdog();
     };
 
-    const onTouchEnd = () => finishDrag();
-    const onTouchCancel = () => finishDrag();
+    const onTouchEnd = (e: TouchEvent) => {
+      if (dragRef.current && Array.from(e.changedTouches).some((touch) => touch.identifier === dragRef.current?.touchId))
+        finishDrag();
+    };
+    const onTouchCancel = () => finishDrag(Boolean(latest.current.scopeRef));
 
     // DRAWER_STUCK: если вкладка потеряла фокус или ушла в фон посреди жеста, touchend может не
     // прийти вовсе — доводим жест сами, чтобы панель не осталась висеть полуоткрытой.
-    const onInterrupted = () => finishDrag();
+    const onInterrupted = () => finishDrag(Boolean(latest.current.scopeRef));
 
     window.addEventListener('touchstart', onTouchStart, { passive: false });
     // Non-passive: the horizontal drag has to cancel the page's own scrolling.
