@@ -169,7 +169,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
         className="new-chat pod-launch"
         onClick={() => enabled ? visit('list', '') : onPlanRequired()}
       >
-        <PodAvatar value={pods[0]?.avatar ?? DEFAULT_POD_AVATAR} size={28} animated />
+        <PodAvatar value={DEFAULT_POD_AVATAR} size={28} animated />
         <span>Pods</span>
         {!enabled && <span className="pod-launch__plan">Max / Ultra</span>}
       </button>

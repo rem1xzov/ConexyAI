@@ -35,4 +35,5 @@ export function unpackPodAvatar(value: number): PodAvatarLook | null {
   return look;
 }
 
-export const DEFAULT_POD_AVATAR = packPodAvatar({ body: 0, finish: 0, eyewear: 1, headwear: 0 });
+// The product mark is the undecorated white desktop-island companion. White retains the old Ice slot.
+export const DEFAULT_POD_AVATAR = packPodAvatar({ body: 0, finish: 5, eyewear: 0, headwear: 0 });
