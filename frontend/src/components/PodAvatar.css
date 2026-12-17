@@ -1,25 +1,33 @@
-.pod-mascot { display: inline-block; flex: none; overflow: visible; vertical-align: middle; }
-.pod-mascot__body { transform-box: view-box; transform-origin: 50% 77%; }
-.pod-mascot__shadow { transform-box: fill-box; transform-origin: center; }
-.pod-mascot--animated .pod-mascot__body { animation: pod-mascot-float 4.6s ease-in-out; }
-.pod-mascot--animated .pod-mascot__shadow { animation: pod-mascot-shadow 4.6s ease-in-out; }
+.pod-mascot { display: inline-block; flex: none; vertical-align: middle; }
+.pod-mascot__body { transform-box: view-box; transform-origin: 50% 50%; }
+.pod-mascot__outline { display: none; }
+html[data-theme="light"] .pod-mascot__outline { display: inline; }
+.pod-mascot--animated .pod-mascot__body { animation: pod-cloud-sway 2.8s ease-in-out; }
+.pod-mascot--animated[data-idle="1"] .pod-mascot__body { animation-name: pod-cloud-hop; }
+.pod-mascot--animated[data-idle="2"] .pod-mascot__body { animation-name: pod-cloud-nod; }
 .pod-mascot--animated .pod-mascot__eyes {
   transform-box: fill-box;
   transform-origin: center;
-  animation: pod-mascot-blink 4.6s ease-in-out;
+  animation: pod-cloud-blink 2.8s linear;
 }
-@keyframes pod-mascot-float {
-  0%, 100% { transform: translateY(0) scale(1.015, .995); }
-  50% { transform: translateY(-6px) scale(.99, 1.015); }
+/* Each motion repositions the same drawing. No stretching, re-rendering or generated frames. */
+@keyframes pod-cloud-sway {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -2.2px, 0); }
 }
-@keyframes pod-mascot-shadow {
-  0%, 100% { transform: scaleX(1); opacity: .9; }
-  50% { transform: scaleX(.85); opacity: .63; }
+@keyframes pod-cloud-hop {
+  0%, 10%, 60%, 100% { transform: translate3d(0, 0, 0); }
+  33% { transform: translate3d(0, -2.4px, 0); }
 }
-@keyframes pod-mascot-blink {
-  0%, 87%, 92%, 100% { transform: scaleY(1); }
-  89%, 90% { transform: scaleY(.1); }
+@keyframes pod-cloud-nod {
+  0%, 100% { transform: rotate(0deg); }
+  43% { transform: rotate(-3deg); }
+  70% { transform: rotate(1deg); }
+}
+@keyframes pod-cloud-blink {
+  0%, 53%, 63%, 100% { transform: scaleY(1); }
+  56%, 58% { transform: scaleY(.18); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pod-mascot--animated :is(.pod-mascot__body, .pod-mascot__shadow, .pod-mascot__eyes) { animation: none; }
+  .pod-mascot--animated :is(.pod-mascot__body, .pod-mascot__eyes) { animation: none; }
 }

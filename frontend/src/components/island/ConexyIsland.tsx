@@ -18,6 +18,7 @@ import { AssistantContent } from '../artifacts/AssistantContent';
 import { ThinkingStep } from '../ThinkingStep';
 import { StatusLane } from '../motion/StatusLane';
 import { Icon, IC, iconOf } from './icons';
+import { ISLAND_CLOUD_VIEWBOX, IslandCloudBody, IslandCloudEyes } from './IslandCloudGlyph';
 import { TextToolsTab } from './tabs/TextToolsTab';
 import { NoteTab } from './tabs/NoteTab';
 import { WeatherTab } from './tabs/WeatherTab';
@@ -453,18 +454,14 @@ function extractWidgetSpec(text: string): WidgetSpec | null {
 
 function Companion({ svgRef, eyesRef, size = 24 }: { svgRef?: React.Ref<SVGGElement>; eyesRef?: React.Ref<SVGGElement>; size?: number }) {
   return (
-    <svg className="island-companion" width={size} height={size} viewBox="0 0 64 64" aria-hidden="true">
+    <svg className="island-companion" width={size} height={size} viewBox={ISLAND_CLOUD_VIEWBOX} aria-hidden="true">
       {/* ISLAND_CLOUD_ANIM: покачивание облачка — чисто CSS (@keyframes translate3d), без rAF/React. */}
       <g ref={svgRef} className="island-companion__cloud">
         <g fill="currentColor">
-          <ellipse cx="22" cy="30" rx="9" ry="9" />
-          <ellipse cx="32" cy="24" rx="12" ry="12" />
-          <ellipse cx="42" cy="30" rx="9" ry="9" />
-          <ellipse cx="32" cy="36" rx="20" ry="8" />
+          <IslandCloudBody />
         </g>
         <g ref={eyesRef} fill="var(--island-bg)">
-          <rect x="24" y="27" width="6" height="11" rx="3" />
-          <rect x="34" y="27" width="6" height="11" rx="3" />
+          <IslandCloudEyes />
         </g>
       </g>
     </svg>
