@@ -27,6 +27,7 @@ public partial class PodsController
                 m.Kind,
                 m.Created,
                 m.Finished,
+                m.CallId,
                 m.Prompt,
                 m.Answer,
                 m.State,
@@ -58,7 +59,7 @@ public partial class PodsController
     }
 
     public record Message(Guid Request, string Prompt, string Kind = "chat", Guid? Thread = null,
-        TaskAttachment? File = null, string? Transcript = null, Guid? GrantId = null);
+        TaskAttachment? File = null, string? Transcript = null, Guid? GrantId = null, Guid? CallId = null);
 
     [HttpPost("{id:guid}/messages"), RequestSizeLimit(8_000_000)]
     public async Task<IActionResult> Send(Guid id, Message input, CancellationToken ct)
@@ -67,12 +68,20 @@ public partial class PodsController
             input.Prompt.Contains((char)0) || input.Prompt.Length > 12000 || input.Transcript?.Length > 6000 ||
             input.Thread != null && (input.Kind != "chat" || input.GrantId != null)) return BadRequest();
         if (!await Mine.AnyAsync(p => p.Id == id, ct)) return NotFound();
+        if (input.CallId is Guid session)
+        {
+            if (input.Thread != null || input.File != null || input.GrantId != null || input.Request == session) return BadRequest();
+            if (await db.PodWork.AnyAsync(m => m.PodId == id && m.Request == input.Request && m.CallId == session, ct)) return Accepted();
+            if (!await db.PodWork.AnyAsync(m => m.PodId == id && m.Request == session && m.Kind == "call" &&
+                m.State == "live" && m.Lease > DateTime.UtcNow, ct)) return Conflict();
+        }
         if (input.GrantId != null && !await db.PodGrants.AnyAsync(g => g.Id == input.GrantId && g.PodId == id && g.Account != "" && !g.Account.StartsWith("?"), ct))
             return NotFound();
         var row = new PodWork
         {
             PodId = id,
             Request = input.Request,
+            CallId = input.CallId,
             Prompt = input.Prompt.Trim(),
             Kind = input.Kind,
             Thread = input.Thread,

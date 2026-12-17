@@ -755,7 +755,16 @@ export default function App() {
   }, [token]);
 
   useEffect(() => {
-    if (!token || !user || !location.hash.startsWith('#pod-google=')) return;
+    if (!token || !user) return;
+    const link = new URL(location.href);
+    const podId = link.searchParams.get('pod');
+    if (podId && /^[a-f0-9-]{36}$/i.test(podId)) {
+      link.searchParams.delete('pod');
+      window.history.replaceState(null, '', link);
+      setPodTarget('pod:' + podId);
+      setSidebarOpen(true);
+    }
+    if (!location.hash.startsWith('#pod-google=')) return;
     const params = new URLSearchParams(location.hash.slice(1));
     window.history.replaceState(null, '', location.pathname + location.search);
     void podHttp.post('/pods/google/finish', { state: params.get('pod-google'), code: params.get('code') })

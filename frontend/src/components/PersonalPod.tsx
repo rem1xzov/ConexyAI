@@ -1,3 +1,4 @@
+import { usePodCall, callTime } from '../hooks/usePodCall';
 import { saveBlobFile } from '../utils/download';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -9,6 +10,23 @@ import { PodAvatar } from './PodAvatar';
 import { Markdown } from './Markdown';
 import { CloseIcon, MenuLinesIcon, MicIcon, PlusIcon, SendIcon, StopIcon } from './Icons';
 import { PodControls } from './PodControls';
+
+function Handset() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="22"
+      height="22"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.85"
+      strokeLinejoin="round"
+      viewBox="0 0 24 24"
+    >
+      <path d="M5 3.2c.9-.7 2-.5 2.6.4l2.2 3.6c.4.7.3 1.4-.2 2L8 10.8c1.1 2.2 3 4.1 5.2 5.2l1.6-1.6c.6-.5 1.3-.6 2-.2l3.6 2.2c.9.6 1.1 1.7.4 2.6l-1.3 1.5c-1.1 1.2-3.1 1.1-5.3.2A21 21 0 0 1 3.3 9.8C2.4 7.6 2.3 5.6 3.5 4.5Z" />
+    </svg>
+  );
+}
 
 interface Props {
   plugins?: boolean;
@@ -75,6 +93,9 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   const [thread, setThread] = useState('');
   const [suggestion, setSuggestion] = useState<{ prompt: string; minutes: number }>();
   const [draft, setDraft] = useState('');
+  const [more, setMore] = useState(false);
+  const [consent, setConsent] = useState(false);
+  const [expanded, setExpanded] = useState('');
   const [task, setTask] = useState(false);
   const [grant, setGrant] = useState('');
   const [error, setError] = useState('');
@@ -94,20 +115,28 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     try {
       const result = await http.get<PodConversation>(url + '/conversation', {
         params: thread ? { thread } : {},
+        timeout: 15000,
       });
       if (n === serial.current) setData(result.data);
     } catch {
       if (n === serial.current) setError('retry');
     }
   }
+  const call = usePodCall(url, i18n.language, data?.messages, load);
   useEffect(() => {
-    void load();
-    const timer = setInterval(load, 3000);
+    let stopped = false;
+    let timer: number | undefined;
+    async function poll() {
+      await load();
+      if (!stopped) timer = window.setTimeout(poll, call.active ? 750 : 3000);
+    }
+    void poll();
     return () => {
+      stopped = true;
       ++serial.current;
-      clearInterval(timer);
+      window.clearTimeout(timer);
     };
-  }, [thread]);
+  }, [thread, call.active]);
   useEffect(() => {
     if (!thread) return;
     return () => {
@@ -118,7 +147,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   useEffect(() => {
     if (view === 'chat' && list.current && nearEnd.current)
       list.current.scrollTop = list.current.scrollHeight;
-  }, [last?.id, last?.state, view, data?.messages.filter((m) => m.state === 'running').length]);
+  }, [last?.id, last?.answer, last?.state, view, data?.messages.filter((m) => m.state === 'running').length]);
   useEffect(() => {
     if (!file?.type.startsWith('audio/')) {
       setPreview('');
@@ -205,6 +234,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
         },
       );
       setDraft('');
+      setMore(false);
       setFile(undefined);
       setTranscript('');
       setGrant('');
@@ -237,36 +267,79 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     changeView('chat');
   }
   const chat = view === 'chat';
+  const completed = new Set(
+    data?.messages.filter((m) => m.kind === 'call' && m.finished).map((m) => m.request),
+  );
   const actions = ['task', 'schedule', 'memory', 'plugins', 'temporary', 'settings'];
   return (
     <>
-      <header>
+      <header className={chat ? 'pod-floating' : ''}>
         <button
           className="pod-round"
-          aria-label={l('back')}
-          onClick={() => (chat ? back() : changeView('chat'))}
+          aria-label={l(chat ? 'menu' : 'back')}
+          disabled={call.active}
+          onClick={() => {
+            setConsent(false);
+            changeView(chat ? 'menu' : 'chat');
+          }}
         >
           {chat ? <MenuLinesIcon size={20} /> : <CloseIcon size={19} />}
         </button>
         <h2 id="pod-title">
           {chat ? (
-            <button onClick={profile} aria-label={l('profile')}>
+            <button disabled={call.active} onClick={profile} aria-label={l('profile')}>
               <PodAvatar value={pod.avatar} size={64} />
-              {pod.name}
+              <span className="pod-name">{pod.name}</span>
             </button>
           ) : (
             l(view)
           )}
         </h2>
-        <button
-          className="pod-round"
-          disabled={busy || voice.isRecording}
-          aria-label={l('menu')}
-          onClick={() => changeView(view === 'menu' ? 'chat' : 'menu')}
-        >
-          •••
-        </button>
+        {chat && !thread && (
+          <button
+            className={'pod-round' + (call.active ? ' hangup' : '')}
+            disabled={!call.active && (busy || voice.isRecording || !!file)}
+            aria-label={l(call.active ? 'hangup' : 'call')}
+            onClick={() => (call.active ? call.end() : setConsent(!consent))}
+          >
+            <Handset />
+          </button>
+        )}
       </header>
+      {chat && consent && (
+        <div className="pod-consent">
+          <p>{l('callPrivacy')}</p>
+          <button onClick={() => setConsent(false)}>{l('close')}</button>
+          <button
+            className="dialog-btn dialog-btn--primary"
+            onClick={() => {
+              setConsent(false);
+              setMore(false);
+              setTask(false);
+              setGrant('');
+              void call.start();
+            }}
+          >
+            {l('startCall')}
+          </button>
+        </div>
+      )}
+      {call.active && (
+        <div className="pod-live">
+          <div role="status">
+            {l(call.status)} <time>{callTime(call.duration)}</time>
+          </div>
+          <div>
+            <button aria-pressed={call.muted} disabled={call.status === 'connecting'} onClick={call.mute}>
+              <MicIcon size={16} /> {l(call.muted ? 'unmute' : 'mute')}
+            </button>
+            {call.status === 'speaking' && <button onClick={call.interrupt}>{l('interrupt')}</button>}
+            <button aria-pressed={call.task} onClick={call.toggleTask}>
+              {l(call.task ? 'taskArmed' : 'voiceTask')}
+            </button>
+          </div>
+        </div>
+      )}
       {error && (
         <button
           role="alert"
@@ -294,6 +367,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
       >
         {view === 'menu' && (
           <nav>
+            <button onClick={back}>{l('allPods')}</button>
             {!thread &&
               actions.map((a) => (
                 <button
@@ -312,80 +386,137 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
         {chat && data && !last && <div className="pod-empty">{l(thread ? 'temporaryHint' : 'welcome')}</div>}
         {(chat || view === 'task') &&
           data?.messages
-            .filter((m) => chat || m.kind !== 'chat')
-            .map((m) => (
-              <div className="pod-turn" key={m.id}>
-                <small>
-                  {new Date(m.created).toLocaleString(i18n.language, {
-                    dateStyle: 'short',
-                    timeStyle: 'short',
-                  })}{' '}
-                  · {l(m.kind)}
-                </small>
-                <div className={m.kind === 'reminder' ? 'pod-answer' : 'pod-question'}>
-                  {m.fileName && <PodFile url={url} m={m} />}
-                  {m.prompt}
+            .filter(
+              (m) =>
+                !(call.active && m.kind === 'call' && !m.finished) &&
+                (chat || (m.kind !== 'chat' && m.kind !== 'call')) &&
+                !(m.kind === 'chat' && m.callId && completed.has(m.callId) && expanded !== m.callId),
+            )
+            .map((m, index, items) =>
+              m.kind === 'call' ? (
+                <div key={m.id} className="pod-call-history">
+                  <small>
+                    {new Date(m.created).toLocaleString(i18n.language, {
+                      dateStyle: 'short',
+                      timeStyle: 'short',
+                    })}
+                  </small>
+                  <div className="pod-call-card">
+                    <button
+                      onClick={() => setExpanded(expanded === m.request ? '' : m.request)}
+                      aria-expanded={expanded === m.request}
+                    >
+                      <Handset /> {l(m.finished ? 'callEnded' : 'liveCall')}{' '}
+                      {m.finished &&
+                        callTime(
+                          Math.max(0, Math.round((Date.parse(m.finished) - Date.parse(m.created)) / 1000)),
+                        )}
+                      <small>
+                        {data.messages
+                          .filter((x) => x.callId === m.request)
+                          .map((x) => x.prompt)
+                          .join(' ')
+                          .slice(0, 140)}
+                      </small>
+                    </button>
+                    {expanded === m.request && m.finished && (
+                      <button
+                        onClick={async () => {
+                          if (!window.confirm(l('removeCall'))) return;
+                          try {
+                            await http.delete(url + '/calls/' + m.request);
+                            setExpanded('');
+                            await load();
+                          } catch {
+                            setError('retry');
+                          }
+                        }}
+                      >
+                        {l('delete')}
+                      </button>
+                    )}
+                  </div>
                 </div>
-                {m.answer && (
-                  <div className="pod-answer">
-                    <Markdown text={m.answer} />
-                    <details className="pod-export">
-                      <summary>{l('download')}</summary>
-                      {['md', 'docx', 'xlsx', 'pptx'].map((ext) => (
-                        <button
-                          key={ext}
-                          onClick={async () => {
-                            try {
-                              const blob = (
-                                await http.get<Blob>(url + '/answers/' + m.id + '/' + ext, {
-                                  responseType: 'blob',
-                                })
-                              ).data;
-                              if (!(await saveBlobFile(blob, 'Pod-' + m.id + '.' + ext)).ok)
+              ) : (
+                <div className="pod-turn" key={m.id}>
+                  {(!index ||
+                    m.kind !== 'chat' ||
+                    Date.parse(m.created) - Date.parse(items[index - 1].created) > 600000) && (
+                    <small>
+                      {new Date(m.created).toLocaleString(i18n.language, {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      })}{' '}
+                      {m.kind !== 'chat' && l(m.kind)}
+                    </small>
+                  )}
+                  <div className={m.kind === 'reminder' ? 'pod-answer' : 'pod-question'}>
+                    {m.fileName && <PodFile url={url} m={m} />}
+                    {m.prompt}
+                  </div>
+                  {m.answer && (
+                    <div className="pod-answer">
+                      <Markdown text={m.answer} />
+                      <details className="pod-export">
+                        <summary aria-label={l('download')} title={l('download')}>
+                          •••
+                        </summary>
+                        {['md', 'docx', 'xlsx', 'pptx'].map((ext) => (
+                          <button
+                            key={ext}
+                            onClick={async () => {
+                              try {
+                                const blob = (
+                                  await http.get<Blob>(url + '/answers/' + m.id + '/' + ext, {
+                                    responseType: 'blob',
+                                  })
+                                ).data;
+                                if (!(await saveBlobFile(blob, 'Pod-' + m.id + '.' + ext)).ok)
+                                  setError('retry');
+                              } catch {
                                 setError('retry');
-                            } catch {
-                              setError('retry');
-                            }
-                          }}
+                              }
+                            }}
+                          >
+                            {ext.toUpperCase()}
+                          </button>
+                        ))}
+                      </details>
+                    </div>
+                  )}
+                  {m.state !== 'done' && (
+                    <div className="pod-state" role="status">
+                      {l(m.state === 'access' ? 'sourceError' : m.state === 'error' ? 'workError' : m.state)}
+                      {m.kind === 'task' && m.state === 'queued' && (
+                        <button
+                          onClick={() =>
+                            void http
+                              .post(url + '/messages/' + m.id + '/first')
+                              .then(load)
+                              .catch(() => setError('retry'))
+                          }
                         >
-                          {ext.toUpperCase()}
+                          {l('priority')}
                         </button>
-                      ))}
-                    </details>
-                  </div>
-                )}
-                {m.state !== 'done' && (
-                  <div className="pod-state" role="status">
-                    {l(m.state === 'access' ? 'sourceError' : m.state === 'error' ? 'workError' : m.state)}
-                    {m.kind === 'task' && m.state === 'queued' && (
-                      <button
-                        onClick={() =>
-                          void http
-                            .post(url + '/messages/' + m.id + '/first')
-                            .then(load)
-                            .catch(() => setError('retry'))
-                        }
-                      >
-                        {l('priority')}
-                      </button>
-                    )}
-                    {['running', 'queued'].includes(m.state) && (
-                      <button
-                        onClick={() =>
-                          void http
-                            .delete(url + '/messages/' + m.id)
-                            .then(load)
-                            .catch(() => setError('retry'))
-                        }
-                      >
-                        {l('stop')}
-                      </button>
-                    )}
-                  </div>
-                )}
-                {m.delivery && m.delivery !== 'off' && <small>{l(m.delivery)}</small>}
-              </div>
-            ))}
+                      )}
+                      {['running', 'queued'].includes(m.state) && (
+                        <button
+                          onClick={() =>
+                            void http
+                              .delete(url + '/messages/' + m.id)
+                              .then(load)
+                              .catch(() => setError('retry'))
+                          }
+                        >
+                          {l('stop')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {m.delivery && m.delivery !== 'off' && <small>{l(m.delivery)}</small>}
+                </div>
+              ),
+            )}
         {data && !thread && ['memory', 'schedule', 'plugins'].includes(view) && (
           <PodControls
             suggestion={suggestion}
@@ -415,8 +546,11 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
           )}
           {chat && (
             <>
-              {!thread && (
+              {!thread && !call.active && (more || task || grant) && (
                 <div className="pod-tools">
+                  <button disabled={busy || voice.isRecording} onClick={() => upload.current?.click()}>
+                    {l('attach')}
+                  </button>
                   <button aria-pressed={task} onClick={() => setTask(!task)}>
                     {l('asTask')}
                   </button>
@@ -483,10 +617,11 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                   }}
                 />
                 <button
-                  disabled={busy || voice.isRecording}
-                  aria-label={l('formats')}
+                  disabled={busy || voice.isRecording || call.active}
+                  aria-label={l(thread ? 'formats' : 'more')}
+                  aria-expanded={more}
                   title={l('formats')}
-                  onClick={() => upload.current?.click()}
+                  onClick={() => (thread ? upload.current?.click() : setMore(!more))}
                 >
                   <PlusIcon size={21} />
                 </button>
@@ -511,7 +646,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                     }
                   }}
                 />
-                {isServerSttRecordingSupported() && (
+                {!call.active && isServerSttRecordingSupported() && (
                   <button
                     disabled={busy}
                     aria-label={l(voice.isRecording ? 'stop' : 'voice')}

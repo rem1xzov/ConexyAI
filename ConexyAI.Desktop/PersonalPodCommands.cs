@@ -6,7 +6,7 @@ namespace ConexyAI.Desktop;
 public sealed partial class ServerClient
 {
     private const string PersonalHelp = """
-        /pods new Имя · /pods say ID текст · /pods task ID текст · /pods history ID
+        /pods new [Имя] · /pods call ID · /pods say ID текст · /pods task ID текст · /pods history ID
         /pods first ID номер-задания · /pods temp ID текст · /pods end ID · /pods stop ID номер-задания
         /pods mic ID секунды (Windows, 1–40 с) · запись и отправка
         /attach путь, затем /pods file ID запрос или /pods voice ID (WAV PCM16 моно 16 кГц)

@@ -19,6 +19,8 @@ export interface ReleasePod {
   }[];
 }
 export interface PodMessage {
+  callId?: string;
+  finished?: string;
   id: string;
   request: string;
   kind: string;

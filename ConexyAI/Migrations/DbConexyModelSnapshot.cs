@@ -871,6 +871,9 @@ namespace ConexyAI.Migrations
                     b.Property<int>("Attempts")
                         .HasColumnType("integer");
 
+                    b.Property<Guid?>("CallId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("Claim")
                         .HasColumnType("uuid");
 

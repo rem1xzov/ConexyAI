@@ -38,9 +38,9 @@ public sealed partial class ServerClient
             var args = input.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             var cmd = args.FirstOrDefault()?.ToLowerInvariant();
             if (cmd == "help") { Ui.Info(help); return; }
-            if (cmd == "new" && args.Length > 1)
+            if (cmd == "new")
             {
-                using var personal = await PodRequest(HttpMethod.Post, "/personal", new { name=string.Join(" ",args.Skip(1)),avatar=0 },ct);
+                using var personal = await PodRequest(HttpMethod.Post, "/personal", new { name=args.Length==1?"Pod":string.Join(" ",args.Skip(1)),avatar=0 },ct);
                 personal.EnsureSuccessStatusCode();
                 Ui.Info($"Pod создан · {await personal.Content.ReadFromJsonAsync<Guid>(ct)}");
                 return;
@@ -77,6 +77,11 @@ public sealed partial class ServerClient
             var matches = pods.Where(p => p.Id.ToString().StartsWith(args[1], StringComparison.OrdinalIgnoreCase)).ToArray();
             if (matches.Length != 1) { Ui.Error("Проверьте ID в /pods."); return; }
             var pod = matches[0];
+            if (cmd == "call") {
+                Ui.Info(await VisualDesktop.OpenAsync(this, "pod="+pod.Id));
+                Ui.Info("Нажмите трубку в чате Pod. Если окно уже открыто, выберите помощника в Pods.");
+                return;
+            }
             var url = "/" + pod.Id;
             if (cmd is not ("log" or "run" or "pause" or "resume" or "interval" or "profile" or "delete"))
             { await PersonalCommand(pod,args,ct); return; }

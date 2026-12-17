@@ -250,7 +250,7 @@ export function Pods({ target, clearTarget }: { target?: string; clearTarget?: (
                             name="name"
                             required
                             maxLength={80}
-                            defaultValue={page === 'create' ? 'Conexy' : pod?.name}
+                            defaultValue={page === 'create' ? 'Pod' : pod?.name}
                           />
                         </label>
                         {page === 'create' && (

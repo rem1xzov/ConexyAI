@@ -234,6 +234,30 @@ internal static class PodTests
                 catch (PodAccessException) { }
                 Check(google.Calls == calls, "revoke prevents further requests");
             }
+            db.ChangeTracker.Clear();
+            var call = Guid.NewGuid();
+            Check(await other.JoinCall(person, call, default) is NotFoundResult, "foreign call");
+            Check(await api.JoinCall(person, call, default) is NoContentResult, "join");
+            var phrase = new PodsController.Message(Guid.NewGuid(), "draft", "task", CallId: call);
+            Check(await api.Send(person, phrase, default) is AcceptedResult, "call task");
+            Check(await api.JoinCall(person, call, default) is NoContentResult, "rejoin");
+            await api.Send(person, phrase, default);
+            Check(await db.PodWork.CountAsync(w => w.CallId == call) == 1, "one task across reconnect");
+            Check(await other.EndCall(person, call, default) is NotFoundResult, "foreign hangup");
+            var spoken = new PodsController.Message(Guid.NewGuid(), "hello", CallId: call);
+            await api.Send(person, spoken, default);
+            Check(await api.EndCall(person, call, default) is NoContentResult, "hang up");
+            Check(await api.Send(person, spoken with { Request = Guid.NewGuid() }, default) is ConflictResult, "closed call");
+            Check(await api.JoinCall(person, call, default) is ConflictResult, "cannot reopen ended call");
+            Check(await other.DeleteCall(person, call, default) is NotFoundResult, "foreign transcript");
+            Check(await api.DeleteCall(person, call, default) is NoContentResult, "delete transcript");
+            Check(await assistant.Process(default) && await db.PodWork.AnyAsync(w => w.Request == phrase.Request && w.State == "done"),
+                "task survives end and transcript deletion");
+            var lost = Guid.NewGuid();
+            await api.JoinCall(person, lost, default);
+            await db.PodWork.Where(m => m.Request == lost).ExecuteUpdateAsync(s => s.SetProperty(m => m.Lease, DateTime.UtcNow.AddSeconds(-1)));
+            await assistant.Schedule(default);
+            Check(await db.PodWork.AnyAsync(m => m.Request == lost && m.State == "done" && m.Finished != null), "lost heartbeat");
         }
         finally { await db.Database.EnsureDeletedAsync(); }
     }

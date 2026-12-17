@@ -10,6 +10,7 @@ public sealed class PodWork
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid PodId { get; set; }
     public ReleasePod Pod { get; set; } = null!;
+    public Guid? CallId { get; set; }
     public Guid Request { get; set; }
     public string Kind { get; set; } = "chat";
     public string Prompt { get; set; } = "";
