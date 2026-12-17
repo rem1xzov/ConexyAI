@@ -786,6 +786,9 @@ namespace ConexyAI.Migrations
                     b.Property<Guid>("Id")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ChatPrompt")
+                        .HasColumnType("text");
+
                     b.Property<DateTime?>("CheckedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1001,6 +1004,12 @@ namespace ConexyAI.Migrations
 
                     b.Property<bool>("BackgroundPaused")
                         .HasColumnType("boolean");
+
+                    b.Property<string>("GitHubCheckRepo")
+                        .HasColumnType("text");
+
+                    b.Property<string>("GitHubCheckWorkflow")
+                        .HasColumnType("text");
 
                     b.Property<string>("Instructions")
                         .IsRequired()

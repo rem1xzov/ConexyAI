@@ -7,9 +7,12 @@ namespace ConexyAI.Service;
 
 public sealed class PodAccessException : Exception;
 
-public sealed class PodGitHub(HttpClient http, IUserIntegrationsService credentials)
+public sealed partial class PodGitHub(HttpClient http, IUserIntegrationsService credentials)
 {
     public sealed record CheckResult(string Status, string? RunUrl = null, string? Conclusion = null, string? FailureDetail = null);
+
+    internal static (string Repo, string Workflow) CheckBinding(ReleasePod pod) =>
+        (pod.GitHubCheckRepo ?? pod.Repo, pod.GitHubCheckWorkflow ?? pod.Workflow);
 
     internal static bool IsWorkflowBinding(string? repo, string? workflow) =>
         repo != null && workflow != null &&

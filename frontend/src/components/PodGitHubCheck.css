@@ -36,3 +36,9 @@
 @media (max-width: 400px) {
   .pod-github-check__schedule { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
 }
+.pod-github-result { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.pod-github-result small { color: var(--muted); }
+.pod-github-result__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pod-github-result__actions button { min-height: 36px; }
+.pod-github-result pre { margin: 0; white-space: pre-wrap; max-height: 12rem; overflow: auto; font-size: .82em; }
+.pod-github-check__binding { display: grid; gap: 6px; padding-block: 4px; }

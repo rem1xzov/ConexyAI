@@ -16,6 +16,9 @@ public class ReleasePod
     public required string Name { get; set; }
     public required string Repo { get; set; }
     public required string Workflow { get; set; }
+    // Null inherits the release Pod's original binding; explicit empty revokes it.
+    public string? GitHubCheckRepo { get; set; }
+    public string? GitHubCheckWorkflow { get; set; }
     public int Minutes { get; set; }
     public DateTime? Next { get; set; }
     public string[]? Seen { get; set; }

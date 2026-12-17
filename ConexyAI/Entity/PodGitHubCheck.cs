@@ -20,5 +20,6 @@ public sealed class PodGitHubCheck
     public string? RunUrl { get; set; }
     public string? Conclusion { get; set; }
     public string? FailureDetail { get; set; }
+    public string? ChatPrompt { get; set; }
     public string? Delivery { get; set; }
 }

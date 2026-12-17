@@ -197,6 +197,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                   key={pod.id}
                   pod={pod}
                   plugins={target?.endsWith(':plugins')}
+                  focusCheckId={target?.endsWith(':github-chat') ? target.split(':')[2] : undefined}
                   back={back}
                   profile={() => {
                     setAvatar(pod.avatar);
@@ -236,7 +237,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                         label(page === 'create' ? 'newPod' : page)
                       )}
                     </h2>
-                    {page === 'activity' && (
+                    {page === 'activity' && pod?.repo && (
                       <button
                         className="pod-round"
                         aria-label={label('settings')}
@@ -451,17 +452,17 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                     )}
                     {pod && page === 'activity' && (
                       <div className="pod-activity">
-                        <div className="pod-activity__head">
+                        {pod.repo && <div className="pod-activity__head">
                           <span className="pod-badge pod-badge--soft">
                             <GitHubIcon size={13} />
                             {pod.repo}
                           </span>
                           <strong>{pod.workflow}</strong>
                           <span className="pod-meta">{next(pod)}</span>
-                        </div>
-                        {pod.repo && pod.workflow && <PodGitHubCheck key={pod.id} pod={pod}
-                          focusCheckId={target?.endsWith(':github-checks') ? target.split(':')[2] : undefined} />}
-                        {!pod.runs.length && (
+                        </div>}
+                        <PodGitHubCheck key={pod.id} pod={pod}
+                          focusCheckId={target?.endsWith(':github-checks') ? target.split(':')[2] : undefined} />
+                        {pod.repo && !pod.runs.length && (
                           <div className="pod-empty">
                             <span className="pod-empty__icon">
                               <PlayIcon size={22} />
@@ -588,7 +589,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
                       </form>
                     )}
                   </main>
-                  {page !== 'settings' && (
+                  {page !== 'settings' && (page !== 'activity' || pod?.repo) && (
                     <footer className="pod-footer">
                       {editing && (
                         <button

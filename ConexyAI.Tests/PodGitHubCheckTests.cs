@@ -86,6 +86,7 @@ internal static class PodGitHubCheckTests
         var crypto = new AesSecretProtector(config, NullLogger<AesSecretProtector>.Instance);
         IUserIntegrationsService Integrations(DbConexy context) => new UserIntegrationsService(context, crypto);
         var creds = Integrations(db);
+        var admission = new PodGitHubCheckAdmission(db, creds);
         var source = new GitHub();
         using var http = new HttpClient(source);
         var notify = new Notify();
@@ -116,23 +117,23 @@ internal static class PodGitHubCheckTests
             var person = (Guid)((OkObjectResult)await api.Personal(new("Personal", 0), default)).Value!;
             db.ChangeTracker.Clear();
             var job = Jobs(db);
-            Check(await api.ScheduleGitHubCheck(person, Guid.NewGuid(), request, creds, default) is NotFoundResult,
+            Check(await api.ScheduleGitHubCheck(person, Guid.NewGuid(), request, admission, default) is UnprocessableEntityObjectResult,
                 "personal Pod cannot expand scope");
             Check(await stranger.GitHubChecks(id, creds, default) is NotFoundResult &&
-                await stranger.ScheduleGitHubCheck(id, Guid.NewGuid(), request, creds, default) is NotFoundResult, "owner only");
-            Check(await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request, creds, default) is UnprocessableEntityObjectResult,
+                await stranger.ScheduleGitHubCheck(id, Guid.NewGuid(), request, admission, default) is NotFoundResult, "owner only");
+            Check(await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request, admission, default) is UnprocessableEntityObjectResult,
                 "owner needs server-side GitHub connection");
             await creds.SaveGitHubTokenAsync(owner, Token);
-            Check(await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request with { Repo = "other/repo" }, creds, default) is BadRequestResult &&
-                await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request with { Workflow = "../other.yml" }, creds, default) is BadRequestResult &&
-                await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request with { Workflow = "unbound.yml" }, creds, default) is BadRequestResult &&
-                await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request with { DelayMinutes = 0 }, creds, default) is BadRequestResult,
+            Check(await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request with { Repo = "other/repo" }, admission, default) is BadRequestResult &&
+                await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request with { Workflow = "../other.yml" }, admission, default) is BadRequestResult &&
+                await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request with { Workflow = "unbound.yml" }, admission, default) is BadRequestResult &&
+                await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request with { DelayMinutes = 0 }, admission, default) is BadRequestResult,
                 "no scope expansion, path traversal or invalid delay");
 
             async Task<Guid> Enqueue()
             {
                 var key = Guid.NewGuid();
-                Check(await api.ScheduleGitHubCheck(id, key, request, creds, default) is AcceptedResult, "schedule");
+                Check(await api.ScheduleGitHubCheck(id, key, request, admission, default) is AcceptedResult, "schedule");
                 return key;
             }
             Task Arm(Guid key) => db.PodGitHubChecks.Where(c => c.PodId == id && c.Id == key)
@@ -150,9 +151,9 @@ internal static class PodGitHubCheckTests
             }
 
             var failed = await Enqueue();
-            Check(await api.ScheduleGitHubCheck(id, failed, request, creds, default) is AcceptedResult &&
+            Check(await api.ScheduleGitHubCheck(id, failed, request, admission, default) is AcceptedResult &&
                 await db.PodGitHubChecks.CountAsync() == 1, "idempotent repeat");
-            Check(await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request, creds, default) is ConflictObjectResult,
+            Check(await api.ScheduleGitHubCheck(id, Guid.NewGuid(), request, admission, default) is ConflictObjectResult,
                 "one pending check per Pod");
             Check(!await job.Process(default) && source.Calls == 0, "no GitHub read before due");
             await Arm(failed);

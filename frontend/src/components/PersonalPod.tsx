@@ -1,3 +1,4 @@
+import { PodGitHubResult } from './PodGitHubCheck';
 import { saveBlobFile } from '../utils/download';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -38,6 +39,7 @@ import { PodControls } from './PodControls';
 
 interface Props {
   plugins?: boolean;
+  focusCheckId?: string;
   pod: ReleasePod;
   back: () => void;
   profile: () => void;
@@ -95,7 +97,7 @@ function PodFile({ url, m }: { url: string; m: PodMessage }) {
   );
 }
 
-export function PersonalPod({ plugins, pod, back, profile, settings, releases }: Props) {
+export function PersonalPod({ plugins, focusCheckId, pod, back, profile, settings, releases }: Props) {
   const { t, i18n } = useTranslation();
   const l = (k: string) => t('pods.' + k);
   const kindLabel = (kind: string) =>
@@ -227,6 +229,26 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   }, [view]);
   const messages = (data?.messages ?? []).filter((m) => m.kind !== 'call' && !m.callId);
   const last = messages[messages.length - 1];
+  const githubChecks = !thread ? data?.githubChecks ?? [] : [];
+  const turns = [
+    ...messages.filter((m) => chat || m.kind !== 'chat').map((m) => ({ m, created: m.created, check: undefined })),
+    ...(chat ? githubChecks.map((check) => ({ check, created: check.created, m: undefined })) : []),
+  ].sort((a, b) => Date.parse(a.created) - Date.parse(b.created));
+  const focusCheck = useRef<HTMLDivElement>(null);
+  const lastFocused = useRef('');
+  useEffect(() => {
+    if (!focusCheckId || !focusCheck.current || lastFocused.current === focusCheckId) return;
+    lastFocused.current = focusCheckId;
+    focusCheck.current.focus({ preventScroll: true });
+    focusCheck.current.scrollIntoView({ block: 'center' });
+  }, [focusCheckId, data]);
+  const [cancellingCheck, setCancellingCheck] = useState('');
+  async function cancelCheck(id: string) {
+    setCancellingCheck(id);
+    try { await http.delete(url + '/github-checks/' + encodeURIComponent(id), { timeout: 10000 }); }
+    catch (e) { if (!isAxiosError(e) || e.response?.status !== 409) setError('retry'); }
+    finally { await load(); setCancellingCheck(''); }
+  }
   useEffect(() => {
     if (view !== 'chat' || !list.current || !nearEnd.current || !messages.length) return;
     const el = list.current;
@@ -246,6 +268,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     last?.finished,
     view,
     messages.length,
+    githubChecks.length,
   ]);
   async function attach(f?: File) {
     setError('');
@@ -311,7 +334,13 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
       await load();
     } catch (e) {
       if (!controller.signal.aborted) {
-        if (file && isAxiosError(e) && e.response?.status === 400) setError('formats');
+        const code = isAxiosError(e) ? e.response?.data?.code : undefined;
+        if (code === 'pods_github_scope') setError('githubCheck.notBound');
+        else if (code === 'pods_github_connection') setError('githubCheck.connect');
+        else if (code === 'pods_github_check_active') setError('githubCheck.activeExists');
+        else if (code === 'pods_github_check_phrase') setError('githubCheck.invalidPhrase');
+        else if (code === 'pods_github_check_mode') setError('githubCheck.invalidMode');
+        else if (file && isAxiosError(e) && e.response?.status === 400) setError('formats');
         else setSendFailed(true);
       }
     } finally {
@@ -388,13 +417,13 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   const suggestions = releasePod
     ? [
         { prompt: l('suggestReleases'), icon: <LightbulbIcon size={17} />, task: false },
-        { prompt: l('suggestBuilds'), icon: <CheckSquareIcon size={17} />, task: false },
+        { prompt: l('githubCheck.chatExample'), icon: <CheckSquareIcon size={17} />, task: false },
         { prompt: l('suggestReleaseReminder'), icon: <CalendarIcon size={17} />, task: false },
       ]
     : [
         { prompt: l('suggestPlan'), icon: <CheckSquareIcon size={17} />, task: false },
         { prompt: l('suggestTask'), icon: <ClockIcon size={17} />, task: true },
-        { prompt: l('suggestReminder'), icon: <CalendarIcon size={17} />, task: false },
+        { prompt: l('githubCheck.chatExample'), icon: <GitHubIcon size={17} />, task: false },
       ];
   const menu = [
     {
@@ -503,8 +532,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                       </span>
                     </button>
                   ))}
-                  {pod.repo && (
-                    <button type="button" className="pod-menu__item" onClick={releases}>
+                  <button type="button" className="pod-menu__item" onClick={releases}>
                       <span className="pod-menu__icon">
                         <GitHubIcon size={19} />
                       </span>
@@ -516,7 +544,6 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                         <ChevronRightIcon size={17} />
                       </span>
                     </button>
-                  )}
                 </div>
               )}
               <div className="pod-menu__group">
@@ -598,10 +625,11 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
               className="pod-link"
               onClick={() => {
                 setError('');
-                void load();
+                if (error === 'githubCheck.notBound' || error === 'githubCheck.connect') releases();
+                else void load();
               }}
             >
-              {l('retryShort')}
+              {l(error === 'githubCheck.notBound' || error === 'githubCheck.connect' ? 'githubCheck.openSettings' : 'retryShort')}
             </button>
           </div>
         )}
@@ -626,7 +654,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
             if (view === 'chat') setShowScroll((prev) => (prev === !atEnd ? prev : !atEnd));
           }}
         >
-          {chat && data && !last && (
+          {chat && data && !last && !githubChecks.length && (
             <div className="pod-welcome">
               <div className="pod-welcome__avatar">
                 <PodAvatar value={pod.avatar} size={54} />
@@ -683,9 +711,18 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
             </div>
           )}
           {(chat || view === 'task') &&
-            messages
-              .filter((m) => chat || m.kind !== 'chat')
-              .map((m, index, items) => (
+            turns.map(({ m, check }, index, items) => check ? (
+              <div className="pod-turn" key={'github-check:' + check.id}
+                ref={check.id === focusCheckId ? focusCheck : undefined} tabIndex={check.id === focusCheckId ? -1 : undefined}>
+                <div className="pod-question">{check.prompt}</div>
+                <div className="pod-reply">
+                  <span className="pod-reply__avatar"><PodAvatar value={pod.avatar} size={24} /></span>
+                  <div className="pod-answer">
+                    <PodGitHubResult check={check} url={url + '/github-checks'} busy={!!cancellingCheck} cancel={() => void cancelCheck(check.id)} />
+                  </div>
+                </div>
+              </div>
+            ) : m && (
                 <div
                   className={'pod-turn' + (chat && arrivals.current.turns.has(m.id) ? ' msg-enter' : '')}
                   key={m.id}

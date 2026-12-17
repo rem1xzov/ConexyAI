@@ -41,6 +41,7 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
   const [google, setGoogle] = useState(false);
   const [desktopSources, setDesktopSources] = useState<string[]>([]);
   const [memory, setMemory] = useState(data.pod.memory);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [repeat, setRepeat] = useState(false);
   const [resource, setResource] = useState('');
   const [key, setKey] = useState(crypto.randomUUID());
@@ -146,17 +147,24 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
               <DownloadIcon size={15} />
               {l('export')}
             </button>
-            <button
-              type="button"
-              className="pod-chip"
-              onClick={() => {
-                setMemory('');
-                setSaved(false);
-              }}
-            >
-              <TrashIcon size={15} />
-              {l('clear')}
-            </button>
+            {confirmClear ? (
+              <>
+                <span className="pod-meta">{l('memoryClearConfirm')}</span>
+                <button type="button" className="pod-chip" disabled={busy} onClick={() =>
+                  void act(async () => {
+                    await http.delete(url + '/memory');
+                    setMemory('');
+                    setConfirmClear(false);
+                  })
+                }>{l('memoryClearNow')}</button>
+                <button type="button" className="pod-chip" disabled={busy} onClick={() => setConfirmClear(false)}>{l('githubCheck.dismiss')}</button>
+              </>
+            ) : (
+              <button type="button" className="pod-chip" disabled={busy || (!data.pod.memory && !memory)}
+                onClick={() => setConfirmClear(true)}>
+                <TrashIcon size={15} />{l('clear')}
+              </button>
+            )}
           </div>
         </section>
         <div className="pod-form__footer">

@@ -63,6 +63,7 @@ if (args.Length > 0 && args[0] == "pods")
         }
     }
     await RunPodAsync("Pods UTC intervals across DST and time zone changes", PodTests.Dst);
+    await RunPodAsync("Pod GitHub deterministic chat commands", PodGitHubChatTests.Parse);
     if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")))
     {
         Console.WriteLine("SKIP  Pods suites requiring PostgreSQL (set PODS_TEST_PG)");
@@ -71,6 +72,8 @@ if (args.Length > 0 && args[0] == "pods")
     {
         await RunPodAsync("Pods PostgreSQL", PodTests.Run);
         await RunPodAsync("Pod GitHub one-time check and push", PodGitHubCheckTests.Run);
+        await RunPodAsync("Pod GitHub chat scheduling and cards", PodGitHubChatTests.Run);
+        await RunPodAsync("Pods GitHub binding, read-only log and memory isolation", PodGitHubScopeTests.Run);
         await RunPodAsync("Pods plan entitlement and unlimited worker", PodTests.Plan);
         await RunPodAsync("Pods desktop Google tools and catalog", PodTests.DesktopGoogle);
         await RunPodAsync("Pods run_agent tool", PodTests.Agents);
@@ -81,8 +84,11 @@ if (args.Length > 0 && args[0] == "pods")
 
 int failures = 0;
 await RunAsync("Pods UTC intervals across DST and time zone changes", PodTests.Dst);
+await RunAsync("Pod GitHub deterministic chat commands", PodGitHubChatTests.Parse);
 await RunOrSkipAsync("Pods PostgreSQL", PodTests.Run, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
 await RunOrSkipAsync("Pod GitHub one-time check and push", PodGitHubCheckTests.Run, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
+await RunOrSkipAsync("Pod GitHub chat scheduling and cards", PodGitHubChatTests.Run, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
+await RunOrSkipAsync("Pods GitHub binding, read-only log and memory isolation", PodGitHubScopeTests.Run, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
 await RunOrSkipAsync("Pods plan entitlement and unlimited worker", PodTests.Plan, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
 await RunOrSkipAsync("Pods desktop Google tools and catalog", PodTests.DesktopGoogle, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");
 await RunOrSkipAsync("Pods run_agent tool", PodTests.Agents, skip: string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PODS_TEST_PG")), skipReason: "set PODS_TEST_PG for isolated PostgreSQL tests");

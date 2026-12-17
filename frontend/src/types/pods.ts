@@ -46,6 +46,20 @@ export interface PodSchedule {
 export interface PodConversation {
   pod: { instructions: string; memory: string; memoryOff: boolean; backgroundPaused: boolean };
   messages: PodMessage[];
+  githubChecks?: (GitHubCheck & {prompt: string; created: string})[];
   schedules: PodSchedule[];
   grants: { id: string; account: string; resource: string; source: string }[];
 }
+
+export type GitHubCheck = {
+  id: string;
+  repo: string;
+  workflow: string;
+  due: string;
+  checkedAt?: string;
+  status: 'queued' | 'failed' | 'success' | 'in_progress' | 'no_run' | 'other'
+    | 'access' | 'unavailable' | 'cancelled' | 'plan';
+  runUrl?: string;
+  failureDetail?: string;
+  delivery?: 'pending' | 'sent' | 'off' | 'failed' | 'unknown';
+};

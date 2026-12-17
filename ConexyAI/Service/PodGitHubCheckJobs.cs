@@ -21,9 +21,10 @@ public sealed class PodGitHubCheckJobs(DbConexy db, PodGitHub github, IPushServi
         if (check == null) return false;
 
         var pod = await db.Pods.AsNoTracking().SingleAsync(p => p.Id == check.PodId, ct);
+        var binding = PodGitHub.CheckBinding(pod);
         PodGitHub.CheckResult result;
-        if (!string.Equals(check.Repo, pod.Repo, StringComparison.Ordinal) ||
-            !string.Equals(check.Workflow, pod.Workflow, StringComparison.Ordinal))
+        if (!string.Equals(check.Repo, binding.Repo, StringComparison.Ordinal) ||
+            !string.Equals(check.Workflow, binding.Workflow, StringComparison.Ordinal))
         {
             result = new("unavailable");
         }
@@ -62,8 +63,8 @@ public sealed class PodGitHubCheckJobs(DbConexy db, PodGitHub github, IPushServi
         var check = await db.PodGitHubChecks.AsNoTracking()
             .Where(c => c.Status == "failed" && c.Delivery == "pending" && c.RunUrl != null)
             .OrderBy(c => c.CheckedAt)
-            .Select(c => new { c.Id, c.PodId, c.Pod.Owner, c.Repo, c.Workflow, BoundRepo = c.Pod.Repo,
-                BoundWorkflow = c.Pod.Workflow, c.Pod.BackgroundPaused })
+            .Select(c => new { c.Id, c.PodId, c.Pod.Owner, c.Repo, c.Workflow, BoundRepo = c.Pod.GitHubCheckRepo ?? c.Pod.Repo,
+                BoundWorkflow = c.Pod.GitHubCheckWorkflow ?? c.Pod.Workflow, c.Pod.BackgroundPaused, c.ChatPrompt })
             .FirstOrDefaultAsync(ct);
         if (check == null) return;
 
@@ -84,7 +85,7 @@ public sealed class PodGitHubCheckJobs(DbConexy db, PodGitHub github, IPushServi
             ["type"] = "completed",
             ["title"] = "GitHub Actions",
             ["body"] = "Workflow check failed",
-            ["taskId"] = $"pod:{check.PodId}:{check.Id}:github-checks",
+            ["taskId"] = $"pod:{check.PodId}:{check.Id}:{(check.ChatPrompt != null ? "github-chat" : "github-checks")}",
             ["podId"] = check.PodId.ToString(),
         }, ct);
         await row.ExecuteUpdateAsync(s => s.SetProperty(c => c.Delivery, sent > 0 ? "sent" : "failed"), ct);

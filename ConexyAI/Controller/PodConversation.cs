@@ -2,6 +2,7 @@ using ConexyAI.Extensions;
 using ConexyAI.Service.Office;
 using ConexyAI.Entity;
 using ConexyAI.Contract;
+using ConexyAI.Service;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
@@ -46,7 +47,16 @@ public partial class PodsController
             .OrderBy(s => s.Next).Select(s => new { s.Id, s.Prompt, s.Next, s.Minutes, s.Zone, s.GrantId, s.Paused }).ToListAsync(ct);
         var grants = await db.PodGrants.Where(g => g.PodId == id && thread == null)
             .Select(g => new { g.Id, g.Source, g.Resource, g.Account }).ToListAsync(ct);
-        return Ok(new { pod, messages, schedules, grants });
+        // A scheduled GitHub card is a view of the durable check, not an LLM message.
+        // Temporary chats never expose these persistent request/result pairs.
+        var githubChecks = await db.PodGitHubChecks.AsNoTracking().Where(c => c.PodId == id &&
+                thread == null && c.ChatPrompt != null)
+            .OrderByDescending(c => c.Created).ThenBy(c => c.Id).Take(100)
+            .Select(c => new { c.Id, c.Repo, c.Workflow, c.Created, c.Due, c.CheckedAt, c.Status, c.RunUrl,
+                c.Conclusion, c.FailureDetail, c.Delivery, prompt = c.ChatPrompt })
+            .ToListAsync(ct);
+        githubChecks.Reverse();
+        return Ok(new { pod, messages, schedules, grants, githubChecks });
     }
 
     public record Notes(string Instructions, string Memory, bool MemoryOff);
@@ -66,13 +76,28 @@ public partial class PodsController
         TaskAttachment? File = null, string? Transcript = null, Guid? GrantId = null, Guid? CallId = null);
 
     [HttpPost("{id:guid}/messages"), RequestSizeLimit(8_000_000)]
-    public async Task<IActionResult> Send(Guid id, Message input, CancellationToken ct)
+    public async Task<IActionResult> Send(Guid id, Message input, CancellationToken ct,
+        [FromServices] PodGitHubCheckAdmission? githubAdmission = null)
     {
         if (await Gate(ct) is { } denied) return denied;
         if (input.Kind is not ("chat" or "task") || input.Request == Guid.Empty ||
             input.Prompt.Contains((char)0) || input.Prompt.Length > 12000 || input.Transcript?.Length > 6000 ||
             input.Thread != null && (input.Kind != "chat" || input.GrantId != null)) return BadRequest();
         if (!await Mine.AnyAsync(p => p.Id == id, ct)) return NotFound();
+
+        var githubCommand = PodGitHubChatCommand.Parse(input.Prompt, out var githubDelay, out var mentionedRepo);
+        if (githubCommand != PodGitHubChatCommand.Match.None)
+        {
+            if (input.Kind != "chat" || input.Thread != null || input.File != null ||
+                input.Transcript != null || input.GrantId != null || input.CallId != null)
+                return UnprocessableEntity(new { code = "pods_github_check_mode" });
+            if (githubCommand == PodGitHubChatCommand.Match.Invalid)
+                return UnprocessableEntity(new { code = "pods_github_check_phrase" });
+            ArgumentNullException.ThrowIfNull(githubAdmission);
+            return GitHubAdmissionResponse(await githubAdmission.ScheduleAsync(User.GetUserId(), id,
+                input.Request, githubDelay, null, null, input.Prompt.Trim(), ct, mentionedRepo));
+        }
+
         if (input.CallId is Guid session)
         {
             if (input.Thread != null || input.File != null || input.GrantId != null || input.Request == session) return BadRequest();
