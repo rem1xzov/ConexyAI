@@ -8849,12 +8849,16 @@ html[data-plain-code='true'] .markdown strong.chat-term {
 @media (max-width: 820px) {
   /* PUSH_DRAWER: ящик занимает 85% экрана и выталкивает чат вправо на свою ширину (как в DeepSeek).
      Во время свайпа useDrawerSwipe пишет тот же сдвиг инлайном; здесь — покой открыт/закрыт. */
+  :root {
+    --mobile-drawer-w: min(85vw, 360px);
+    --mobile-drawer-transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
   .app {
-    --drawer-w: min(85vw, 360px);
+    --drawer-w: var(--mobile-drawer-w);
   }
   .main,
   .mobile-menu-btn {
-    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: var(--mobile-drawer-transition);
   }
   .app--drawer-open .main,
   .app--drawer-open .mobile-menu-btn {
@@ -8885,7 +8889,7 @@ html[data-plain-code='true'] .markdown strong.chat-term {
     z-index: 200;
     background: var(--surface-solid);
     transform: translate3d(-100%, 0, 0);
-    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    transition: var(--mobile-drawer-transition);
     border-right: 1px solid rgba(255, 255, 255, 0.08);
     /* MOBILE_DRAWER: the vertical scroll inside the panel stays with the browser; horizontal
        movement belongs to the swipe. (A horizontal scroller under the finger opts out again — see
@@ -17477,7 +17481,10 @@ html[data-theme='light'] .pod-window:has(.pod-dial) .pod-caller h2 { color: #fff
 .pod-chat-frame--conversation { overflow: hidden; }
 .pod-chat-frame--conversation .pod-chat-content,
 .pod-chat-frame--conversation .pod-drawer {
-  transition: transform 280ms var(--pod-drawer-ease);
+  transition: var(--mobile-drawer-transition, transform 280ms var(--pod-drawer-ease));
+}
+@media (max-width: 820px) {
+  .pod-chat-frame { --pod-drawer-w: var(--mobile-drawer-w); }
 }
 .pod-drawer {
   position: absolute;
