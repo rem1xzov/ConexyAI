@@ -15655,8 +15655,7 @@ html[data-visual-desktop-window='true'] .desktop-default:hover {
   width: min(820px, 100%);
   margin: 0 auto;
   padding: 12px 22px 22px;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 12px);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 12px);
+  /* No composited mask over the selectable message text. */
 }
 .pod-footer {
   flex: none;

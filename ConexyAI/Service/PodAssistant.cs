@@ -38,7 +38,7 @@ public sealed class PersonalPodWorker(IServiceScopeFactory scopes, ILogger<Perso
     }
 }
 
-public sealed class PodAssistant(
+public sealed partial class PodAssistant(
     DbConexy db,
     IConexyLlmClient model,
     // SUBSCRIPTION: Pods are unlimited on Max/Ultra/Admin and never consume Flash/Pro request
@@ -150,6 +150,7 @@ public sealed class PodAssistant(
             """).ToListAsync(ct)).SingleOrDefault();
         if (job == null) return null;
         job.State = "running";
+        job.Answer = null; // A resumed attempt starts a new prefix.
         job.Lease = DateTime.UtcNow.AddMinutes(3);
         job.Claim = Guid.NewGuid();
         job.Attempts++;
@@ -194,30 +195,13 @@ public sealed class PodAssistant(
                     throw new PodAccessException();
                 submitted = true;
                 if (job.CallId != null && job.Kind == "chat")
-                {
-                    var partial = new System.Text.StringBuilder();
-                    var published = Environment.TickCount64;
-                    await foreach (var delta in model.StreamChatAsync(messages, flash, ct: limit.Token))
-                    {
-                        if (string.IsNullOrEmpty(delta.Content)) continue;
-                        partial.Append(delta.Content);
-                        if (partial.Length > 40000) break;
-                        if (Environment.TickCount64 - published < 300) continue;
-                        var chunk = TextSanitizer.Clean(partial.ToString());
-                        if (await active.ExecuteUpdateAsync(s => s.SetProperty(m => m.Answer, chunk), ct) == 0) return true;
-                        published = Environment.TickCount64;
-                    }
-                    answer = partial.ToString().Trim();
-                }
+                    answer = (await StreamAnswerAsync(messages, [], active, limit, ct)).Text?.Trim();
                 else if (IsToolJob(job) && (agents != null || PodDesktopGoogle.Available(deviceBridge, owner).Count > 0))
-                {
                     answer = await CompleteWithToolsAsync(job, owner, messages, active, limit, started, ct);
-                }
+                else if (IsToolJob(job))
+                    answer = (await StreamAnswerAsync(messages, [], active, limit, ct)).Text?.Trim();
                 else
-                {
-                    var response = await SendAsync(flash, messages, [], active, limit, ct);
-                    answer = response.Message.Text?.Trim();
-                }
+                    answer = (await SendAsync(flash, messages, [], active, limit, ct)).Message.Text?.Trim();
                 if (string.IsNullOrEmpty(answer)) throw new InvalidDataException();
                 answer = TextSanitizer.Truncate(TextSanitizer.Clean(answer), 40000);
             }
@@ -269,7 +253,6 @@ public sealed class PodAssistant(
         DateTime started,
         CancellationToken ct)
     {
-        const ConexyModelType flash = ConexyModelType.ConexyV1Flash;
         var googleTools = PodDesktopGoogle.Available(deviceBridge, owner);
         var googleNames = googleTools.Select(t => t.Name!).ToHashSet(StringComparer.Ordinal);
         var tools = new List<object>();
@@ -281,8 +264,7 @@ public sealed class PodAssistant(
         var agentCalls = 0;
         for (var round = 0; round < MaxToolRounds; round++)
         {
-            var response = await SendAsync(flash, transcript, tools, active, limit, ct);
-            var message = response.Message;
+            var message = await StreamAnswerAsync(transcript, tools, active, limit, ct);
             if (message.ToolCalls is not { Count: > 0 })
                 return message.Text?.Trim();
 
@@ -338,8 +320,7 @@ public sealed class PodAssistant(
         }
 
         // A model that kept requesting tools still gets one bounded turn to answer from what it has.
-        var final = await SendAsync(flash, transcript, [], active, limit, ct);
-        return final.Message.Text?.Trim();
+        return (await StreamAnswerAsync(transcript, [], active, limit, ct)).Text?.Trim();
     }
 
     private async Task<(string Output, bool IsError)> ExecuteDesktopToolAsync(

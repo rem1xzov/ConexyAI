@@ -1,12 +1,18 @@
+import { StatusLane } from './motion/StatusLane';
+import { useSmoothStream } from '../hooks/useSmoothStream';
+import { isPodReplyActive, mergePodReply, usePodReplyStream } from '../hooks/usePodReplyStream';
+import { closeStreamingInline } from '../utils/streamText';
 import { PodGitHubResult } from './PodGitHubCheck';
 import { saveBlobFile } from '../utils/download';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isAxiosError } from 'axios';
 import http from '../api/client';
 import type { PodConversation, PodMessage, ReleasePod } from '../types/pods';
 import { usePodDictation } from '../hooks/usePodDictation';
 import { useDrawerSwipe } from '../hooks/useDrawerSwipe';
+import { podRefreshDelay, samePodConversation } from '../hooks/podConversationRefresh';
+import { hasSelectionInside } from '../hooks/nativeTextSelection';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { prefersReducedMotion } from '../motion/motionConfig';
 import { PodAvatar } from './PodAvatar';
@@ -36,6 +42,8 @@ import {
   UserIcon,
 } from './Icons';
 import { PodControls } from './PodControls';
+
+const NO_CHECKS: NonNullable<PodConversation["githubChecks"]> = [];
 
 interface Props {
   plugins?: boolean;
@@ -96,6 +104,14 @@ function PodFile({ url, m }: { url: string; m: PodMessage }) {
     </>
   );
 }
+
+// Same smoother and Markdown stabilization as the regular chat, without its artifact side effects.
+const PodReply = memo(function PodReply({ answer, streaming, pausePaint }: {
+  answer: string; streaming: boolean; pausePaint?: () => boolean;
+}) {
+  const display = useSmoothStream(answer, streaming, pausePaint);
+  return <Markdown text={streaming || display !== answer ? closeStreamingInline(display) : display} />;
+});
 
 export function PersonalPod({ plugins, focusCheckId, pod, back, profile, settings, releases }: Props) {
   const { t, i18n } = useTranslation();
@@ -167,50 +183,192 @@ export function PersonalPod({ plugins, focusCheckId, pod, back, profile, setting
   const request = useRef(crypto.randomUUID());
   const nearEnd = useRef(true);
   const firstScroll = useRef(true);
-  // Only animate arrivals, not the initial history or subsequent refreshes of the same turn.
-  const snapshot = useRef<{ scope: string; messages: PodMessage[] }>();
+  const animatedFollowUntil = useRef(0);
+  // The text selection range and native copy menu belong to the browser. Refreshes can
+  // finish under a hold, but neither a replacement nor automatic scrolling may disturb it.
+  const scope = url + ':' + thread;
+  const liveScope = useRef(scope);
+  liveScope.current = scope;
+  const feedTouch = useRef(false);
+  const resumeStreamPaint = useRef<(() => void)>();
+  const resumePoll = useRef<((delay: number) => void)>();
+  const missedPoll = useRef(false);
+  const activeLoad = useRef<{ scope: string; abort: AbortController; work: Promise<void> }>();
+  const deferredLoad = useRef<{ scope: string; data?: PodConversation }>();
+  const snapshot = useRef<{ scope: string; data: PodConversation }>();
   const arrivals = useRef<{ turns: Set<string>; replies: Set<string> }>({ turns: new Set(), replies: new Set() });
-  async function load() {
-    const n = ++serial.current;
-    try {
-      const result = await http.get<PodConversation>(url + '/conversation', {
-        params: thread ? { thread } : {},
-        timeout: 15000,
-      });
-      if (n === serial.current) {
-        const scope = url + ':' + thread;
-        const previous = snapshot.current;
-        arrivals.current = { turns: new Set(), replies: new Set() };
-        if (previous?.scope === scope) {
-          const seen = new Map(previous.messages.map((m) => [m.id, m]));
-          for (const m of result.data.messages) {
-            const old = seen.get(m.id);
-            if (!old) arrivals.current.turns.add(m.id);
-            else if (!old.answer && m.answer) arrivals.current.replies.add(m.id);
-          }
+
+  const isFeedInteractionActive = useCallback(() => feedTouch.current || hasSelectionInside(list.current), []);
+  const pauseReplyPaint = useCallback(() => document.hidden || isFeedInteractionActive(), [isFeedInteractionActive]);
+
+  function applyConversation(next?: PodConversation) {
+    if (!next) {
+      setSyncFailed(true);
+      return;
+    }
+    const previous = snapshot.current;
+    if (previous?.scope !== scope || !samePodConversation(previous.data, next)) {
+      arrivals.current = { turns: new Set(), replies: new Set() };
+      if (previous?.scope === scope) {
+        const seen = new Map(previous.data.messages.map((m) => [m.id, m]));
+        for (const m of next.messages) {
+          const old = seen.get(m.id);
+          if (!old) arrivals.current.turns.add(m.id);
+          else if (!old.answer && m.answer) arrivals.current.replies.add(m.id);
         }
-        snapshot.current = { scope, messages: result.data.messages };
-        setData(result.data);
-        setSyncFailed(false);
       }
-    } catch {
-      if (n === serial.current) setSyncFailed(true);
+      snapshot.current = { scope, data: next };
+      setData(next);
+    }
+    setSyncFailed(false);
+  }
+
+  function flushFeedUpdates() {
+    if (scope !== liveScope.current || document.hidden || isFeedInteractionActive()) return;
+    const pending = deferredLoad.current;
+    deferredLoad.current = undefined;
+    if (pending?.scope === scope) applyConversation(pending.data);
+    resumeStreamPaint.current?.();
+    if (missedPoll.current) resumePoll.current?.(0);
+  }
+
+  function load() { return loadConversation(false); }
+
+  async function loadConversation(background: boolean) {
+    if (scope !== liveScope.current) return;
+    const pending = activeLoad.current;
+    if (background && pending?.scope === scope) return pending.work;
+    pending?.abort.abort();
+    const controller = new AbortController();
+    const n = ++serial.current;
+    const work = (async () => {
+      let next: PodConversation | undefined;
+      try {
+        const result = await http.get<PodConversation>(url + '/conversation', {
+          params: thread ? { thread } : {},
+          timeout: 15000,
+          signal: controller.signal,
+        });
+        next = result.data;
+      } catch {
+        if (controller.signal.aborted) return;
+      }
+      if (n !== serial.current) return;
+      if (document.hidden || isFeedInteractionActive()) deferredLoad.current = { scope, data: next };
+      else {
+        deferredLoad.current = undefined;
+        applyConversation(next);
+      }
+      // A sent message can start a turn while the timer was waiting on an idle
+      // chat: speed up its next check without another immediate network request.
+      if (!background && next) resumePoll.current?.(podRefreshDelay(next));
+    })();
+    activeLoad.current = { scope, abort: controller, work };
+    try { await work; }
+    finally {
+      if (activeLoad.current?.abort === controller) activeLoad.current = undefined;
     }
   }
+
   useEffect(() => {
     let stopped = false;
     let timer: number | undefined;
-    async function poll() {
-      await load();
-      if (!stopped) timer = window.setTimeout(poll, 3000);
+    let due = Infinity;
+    let polling = false;
+    function disarm() {
+      window.clearTimeout(timer);
+      timer = undefined;
+      due = Infinity;
     }
+    function schedule(delay: number) {
+      disarm();
+      if (stopped || document.hidden) return;
+      due = performance.now() + delay;
+      timer = window.setTimeout(() => {
+        timer = undefined;
+        due = Infinity;
+        void poll();
+      }, delay);
+    }
+    async function poll() {
+      if (stopped || document.hidden || polling) return;
+      if (isFeedInteractionActive()) {
+        missedPoll.current = true;
+        return;
+      }
+      missedPoll.current = false;
+      polling = true;
+      try { await loadConversation(true); }
+      finally { polling = false; }
+      if (!stopped) schedule(podRefreshDelay(snapshot.current?.scope === scope ? snapshot.current.data : undefined));
+    }
+    resumePoll.current = (delay) => {
+      if (!polling && performance.now() + delay < due) schedule(delay);
+    };
+    function visibility() {
+      if (document.hidden) disarm();
+      else {
+        flushFeedUpdates();
+        if (!polling) schedule(0);
+      }
+    }
+    document.addEventListener('visibilitychange', visibility);
     void poll();
     return () => {
       stopped = true;
       ++serial.current;
-      window.clearTimeout(timer);
+      disarm();
+      document.removeEventListener('visibilitychange', visibility);
+      resumePoll.current = undefined;
+      missedPoll.current = false;
+      if (activeLoad.current?.scope === scope) {
+        activeLoad.current.abort.abort();
+        activeLoad.current = undefined;
+      }
+      deferredLoad.current = undefined;
     };
-  }, [thread, url]);
+  }, [scope]);
+
+  useEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    let releaseTimer: number | undefined;
+    function begin() {
+      window.clearTimeout(releaseTimer);
+      feedTouch.current = true;
+      if (performance.now() < animatedFollowUntil.current) {
+        // Freeze an in-progress app-initiated follow, not the user's native scroll.
+        animatedFollowUntil.current = 0;
+        if (el) el.scrollTo({ top: el.scrollTop, behavior: 'instant' });
+      }
+    }
+    function end(event?: TouchEvent) {
+      if (event?.touches.length || !feedTouch.current) return;
+      window.clearTimeout(releaseTimer);
+      // Some mobile engines deliver selectionchange just after touchcancel/end.
+      // Keep the native interaction stable until that event can be observed.
+      releaseTimer = window.setTimeout(() => {
+        feedTouch.current = false;
+        flushFeedUpdates();
+      }, 100);
+    }
+    const blur = () => end();
+    el.addEventListener('touchstart', begin, { passive: true });
+    window.addEventListener('touchend', end, { passive: true });
+    window.addEventListener('touchcancel', end, { passive: true });
+    window.addEventListener('blur', blur);
+    document.addEventListener('selectionchange', flushFeedUpdates);
+    flushFeedUpdates();
+    return () => {
+      window.clearTimeout(releaseTimer);
+      feedTouch.current = false;
+      el.removeEventListener('touchstart', begin);
+      window.removeEventListener('touchend', end);
+      window.removeEventListener('touchcancel', end);
+      window.removeEventListener('blur', blur);
+      document.removeEventListener('selectionchange', flushFeedUpdates);
+    };
+  }, [scope, view]);
   useEffect(() => {
     if (!thread) return;
     return () => {
@@ -222,22 +380,34 @@ export function PersonalPod({ plugins, focusCheckId, pod, back, profile, setting
     if (view !== 'chat' || !list.current) return;
     const el = list.current;
     const observer = new ResizeObserver(() => {
-      if (nearEnd.current) el.scrollTop = el.scrollHeight;
+      if (nearEnd.current && !isFeedInteractionActive()) el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
     return () => observer.disconnect();
   }, [view]);
-  const messages = (data?.messages ?? []).filter((m) => m.kind !== 'call' && !m.callId);
+  const currentMessages = useMemo(() => (data?.messages ?? []).filter((m) =>
+    m.kind !== 'call' && !m.callId), [data?.messages]);
+  const activeReply = useMemo(() => {
+    if (!chat && view !== 'task') return;
+    for (let i = currentMessages.length - 1; i >= 0; i--) {
+      const m = currentMessages[i];
+      if ((m.kind === 'task' || (chat && m.kind === 'chat')) && isPodReplyActive(m)) return m;
+    }
+  }, [chat, view, currentMessages]);
+  const replyFrame = usePodReplyStream(url, thread, activeReply?.id, pauseReplyPaint, resumeStreamPaint);
+  const messages = useMemo(() => replyFrame
+    ? currentMessages.map((message) => mergePodReply(message, replyFrame)) : currentMessages,
+  [currentMessages, replyFrame]);
   const last = messages[messages.length - 1];
-  const githubChecks = !thread ? data?.githubChecks ?? [] : [];
-  const turns = [
+  const githubChecks = !thread ? data?.githubChecks ?? NO_CHECKS : NO_CHECKS;
+  const turns = useMemo(() => [
     ...messages.filter((m) => chat || m.kind !== 'chat').map((m) => ({ m, created: m.created, check: undefined })),
     ...(chat ? githubChecks.map((check) => ({ check, created: check.created, m: undefined })) : []),
-  ].sort((a, b) => Date.parse(a.created) - Date.parse(b.created));
+  ].sort((a, b) => Date.parse(a.created) - Date.parse(b.created)), [messages, githubChecks, chat]);
   const focusCheck = useRef<HTMLDivElement>(null);
   const lastFocused = useRef('');
   useEffect(() => {
-    if (!focusCheckId || !focusCheck.current || lastFocused.current === focusCheckId) return;
+    if (!focusCheckId || !focusCheck.current || lastFocused.current === focusCheckId || isFeedInteractionActive()) return;
     lastFocused.current = focusCheckId;
     focusCheck.current.focus({ preventScroll: true });
     focusCheck.current.scrollIntoView({ block: 'center' });
@@ -250,14 +420,15 @@ export function PersonalPod({ plugins, focusCheckId, pod, back, profile, setting
     finally { await load(); setCancellingCheck(''); }
   }
   useEffect(() => {
-    if (view !== 'chat' || !list.current || !nearEnd.current || !messages.length) return;
+    if (view !== 'chat' || !list.current || !nearEnd.current || !messages.length || isFeedInteractionActive()) return;
     const el = list.current;
-    const target = el.scrollHeight;
     const id = requestAnimationFrame(() => {
-      el.scrollTo({
-        top: target,
-        behavior: firstScroll.current || prefersReducedMotion() ? 'auto' : 'smooth',
-      });
+      if (!nearEnd.current || isFeedInteractionActive()) return;
+      const target = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (Math.abs(el.scrollTop - target) < 1) return;
+      const smooth = !firstScroll.current && !prefersReducedMotion();
+      if (smooth) animatedFollowUntil.current = performance.now() + 500;
+      el.scrollTo({ top: target, behavior: smooth ? 'smooth' : 'auto' });
       firstScroll.current = false;
     });
     return () => cancelAnimationFrame(id);
@@ -750,23 +921,26 @@ export function PersonalPod({ plugins, focusCheckId, pod, back, profile, setting
                       {m.prompt}
                     </div>
                   )}
-                  {m.answer && (
-                    <div className={'pod-reply' + (chat && arrivals.current.replies.has(m.id) ? ' msg-enter' : '')}>
+                  {(Boolean(m.answer) || ((m.kind === 'chat' || m.kind === 'task') && isPodReplyActive(m))) && (
+                    <div className={'pod-reply' + (chat && !isPodReplyActive(m) && !activeReply && arrivals.current.replies.has(m.id) ? ' msg-enter' : '')}>
                       <span className="pod-reply__avatar">
                         <PodAvatar value={pod.avatar} size={24} />
                       </span>
                       <div className="pod-answer">
-                        <Markdown text={m.answer} />
+                        {isPodReplyActive(m) && !m.answer?.trim() && (
+                          <StatusLane label={t('message.working')} />
+                        )}
+                        <PodReply answer={m.answer ?? ''} streaming={isPodReplyActive(m)} pausePaint={pauseReplyPaint} />
                       </div>
                     </div>
                   )}
                   {m.state !== 'done' && (
                     <div className="pod-state" data-state={m.state} role="status">
-                      {['running', 'queued'].includes(m.state) && (
+                      {isPodReplyActive(m) && m.kind !== 'chat' && m.kind !== 'task' && (
                         <span className="pod-spinner" aria-hidden="true" />
                       )}
                       {['error', 'access', 'plan'].includes(m.state) && <AlertCircleIcon size={15} />}
-                      <span>
+                      {(!isPodReplyActive(m) || (m.kind !== 'chat' && m.kind !== 'task')) && <span>
                         {l(
                           m.state === 'access'
                             ? 'sourceError'
@@ -776,7 +950,7 @@ export function PersonalPod({ plugins, focusCheckId, pod, back, profile, setting
                                 ? 'plan'
                                 : m.state,
                         )}
-                      </span>
+                      </span>}
                       {view === 'task' && m.kind === 'task' && m.state === 'queued' && (
                         <button
                           type="button"

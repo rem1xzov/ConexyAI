@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { hasSelectionInside } from './nativeTextSelection';
 
 /**
  * MOBILE_DRAWER: swipe for the mobile chat drawer.
@@ -52,6 +53,10 @@ const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
  * приходилось закрывать вручную. Через эту паузу без движения жест доводится до конца сам.
  */
 const DRAG_WATCHDOG_MS = 900;
+// Once a deliberate hold begins over reply text, the same native long-press
+// selection should win in an ordinary chat and inside a Pod.
+const TEXT_HOLD_MS = 320;
+const SELECTABLE_MESSAGE = '.markdown, .assistant-content, .user-bubble, .pod-answer, .pod-question';
 const LOCAL_DRAWER_BOUNDARY = '[data-drawer-swipe-scope], dialog[open], .pod-window';
 
 /** Drawer travel as a fraction (0 closed .. 1 open) for a horizontal drag of `dx` pixels. */
@@ -137,6 +142,7 @@ interface DragState {
   touchId: number;
   startX: number;
   startY: number;
+  textSurface: Element | null;
   startedAt: number;
   lastX: number;
   lastTime: number;
@@ -350,6 +356,7 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
         touchId: touch.identifier,
         startX: touch.clientX,
         startY: touch.clientY,
+        textSurface: target?.closest(SELECTABLE_MESSAGE) ?? null,
         startedAt: now,
         lastX: touch.clientX,
         lastTime: now,
@@ -375,6 +382,11 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
       const dy = touch.clientY - drag.startY;
 
       if (drag.axis === 'undecided') {
+        if (drag.textSurface &&
+            (hasSelectionInside(drag.textSurface) || performance.now() - drag.startedAt >= TEXT_HOLD_MS)) {
+          drag.axis = 'ignored'; // keep native selection and its handles in control
+          return;
+        }
         const axis = claimAxis(dx, dy);
         if (axis === 'vertical') {
           drag.axis = 'ignored'; // a chat scroll: leave it to the browser until touchend

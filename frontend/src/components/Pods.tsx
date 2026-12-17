@@ -1,3 +1,4 @@
+import { samePodSnapshot } from '../hooks/podConversationRefresh';
 import { PodGitHubCheck } from './PodGitHubCheck';
 import { PersonalPod } from './PersonalPod';
 import { useEffect, useRef, useState } from 'react';
@@ -65,6 +66,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
   const pod = pods.find((p) => p.id === selected);
   const page = !pod && screen !== 'create' ? 'list' : screen;
   const url = '/pods/' + selected;
+  const inChat = page === 'chat';
 
   function visit(next: Screen, id = selected) {
     setError(false);
@@ -99,7 +101,7 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
     try {
       const result = await http.get<ReleasePod[]>('/pods');
       if (n === version.current) {
-        setPods(result.data);
+        setPods((previous) => samePodSnapshot(previous, result.data) ? previous : result.data);
         setLoaded(true);
       }
     } catch (e) {
@@ -114,14 +116,27 @@ export function Pods({ enabled, target, clearTarget, onPlanRequired }: PodsProps
   }
   useEffect(() => {
     if (!enabled || !open) return;
-    dialog.current?.showModal();
-    void refresh();
-    const timer = window.setInterval(refresh, 5000);
+    if (!dialog.current?.open) dialog.current?.showModal();
+    let timer: number | undefined;
+    let stopped = false;
+    async function poll() {
+      if (stopped || document.hidden) return;
+      await refresh();
+      if (!stopped && !document.hidden) timer = window.setTimeout(poll, inChat ? 15000 : 5000);
+    }
+    function visibility() {
+      window.clearTimeout(timer);
+      if (!document.hidden) void poll();
+    }
+    document.addEventListener('visibilitychange', visibility);
+    void poll();
     return () => {
+      stopped = true;
       ++version.current;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', visibility);
     };
-  }, [enabled, open]);
+  }, [enabled, open, inChat]);
   useEffect(() => {
     dialog.current?.querySelector('main')?.scrollTo(0, 0);
   }, [page, selected]);

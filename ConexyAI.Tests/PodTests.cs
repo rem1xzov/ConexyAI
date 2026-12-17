@@ -14,7 +14,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
-internal static class PodTests
+internal static partial class PodTests
 {
     private sealed class Google : HttpMessageHandler
     {
@@ -180,7 +180,7 @@ internal static class PodTests
             var config = new Microsoft.Extensions.Configuration.ConfigurationManager();
             config["SECRETS_KEY"] = "local-test-key";
             var protector = new AesSecretProtector(config, Microsoft.Extensions.Logging.Abstractions.NullLogger<AesSecretProtector>.Instance);
-            var llm = new ScriptedAgentLlm { AuditReply = "Reply" };
+            var llm = new ScriptedAgentLlm { AuditReply = "Reply", FinalText = "Reply", FirstTurnCalls = [] };
             PodAssistant Assistant(DbConexy context) => new(context, llm, new FakeSubscriptionService(), push,
                 new PodSources(context, config, protector, http));
             var assistant = Assistant(db);
@@ -793,8 +793,11 @@ internal static class PodTests
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default,
             LlmRoute? route = null)
         {
-            await Task.Yield();
-            yield break;
+            var reply = await SendChatAsync(modelType, messages, tools ?? [], reasoningEffort, taskId, ct, route);
+            if (reply.Message.ToolCalls is { Count: > 0 } calls)
+                yield return new StreamDelta(ToolCalls: calls);
+            if (reply.Message.Text is { } text)
+                yield return new StreamDelta(Content: text);
         }
     }
 
