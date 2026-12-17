@@ -214,7 +214,7 @@ public class SubscriptionService : ISubscriptionService
 
     // LIMIT_RESET: акция только для Pro и выше (Go и Free — нет).
     private static bool IsProOrHigher(SubscriptionTier tier) =>
-        tier is SubscriptionTier.Pro or SubscriptionTier.ProMax or SubscriptionTier.Ultra;
+        tier is SubscriptionTier.Pro or SubscriptionTier.Max or SubscriptionTier.Ultra;
 
     // LIMIT_RESET: у админа сброс тоже есть, но «возобновляется» раз в месяц, а не по оплате —
     // админский тариф не покупается, поэтому флаг оплаты к нему неприменим.
@@ -679,7 +679,7 @@ public class SubscriptionService : ISubscriptionService
         // TIER_GO: добавлено 2026-09-26
         SubscriptionTier.Go => _options.Value.Go,
         SubscriptionTier.Pro => _options.Value.Pro,
-        SubscriptionTier.ProMax => _options.Value.ProMax,
+        SubscriptionTier.Max => _options.Value.Max,
         // ANNUAL_ULTRA: добавлено 2026-10-01
         SubscriptionTier.Ultra => _options.Value.Ultra,
         // ADMIN_UNLIMITED: окна админского счётчика берём у Ultra; лимиты всё равно заменяются на ∞.

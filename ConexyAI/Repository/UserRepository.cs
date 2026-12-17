@@ -263,6 +263,7 @@ public class UserRepository : IUserRepository
                             CASE
                                 WHEN {purchasedRank} > CASE "SubscriptionTier"
                                         WHEN 'Ultra' THEN 4
+                                        WHEN 'Max' THEN 3
                                         WHEN 'ProMax' THEN 3
                                         WHEN 'Pro' THEN 2
                                         WHEN 'Go' THEN 1
@@ -279,7 +280,7 @@ public class UserRepository : IUserRepository
                     "LimitResetAvailable" = CASE
                         WHEN {purchasedRank} >= 2 THEN TRUE
                         WHEN "SubscriptionExpiresAt" IS NOT NULL AND "SubscriptionExpiresAt" > {now}
-                             AND "SubscriptionTier" IN ('Pro', 'ProMax', 'Ultra') THEN TRUE
+                             AND "SubscriptionTier" IN ('Pro', 'Max', 'ProMax', 'Ultra') THEN TRUE
                         ELSE "LimitResetAvailable"
                     END
                 WHERE "Id" = {userId}
@@ -305,7 +306,7 @@ public class UserRepository : IUserRepository
                 var from = user.SubscriptionExpiresAt is { } current && current > now ? current : now;
                 user.SubscriptionTier = granted;
                 user.SubscriptionExpiresAt = from.AddMonths(grantedMonths);
-                if (granted is SubscriptionTier.Pro or SubscriptionTier.ProMax or SubscriptionTier.Ultra)
+                if (granted is SubscriptionTier.Pro or SubscriptionTier.Max or SubscriptionTier.Ultra)
                     user.LimitResetAvailable = true;
                 await _context.SaveChangesAsync(ct);
                 applied = true;

@@ -18,13 +18,13 @@ interface Plan {
    */
   coworkKey: string;
   coworkLocked: boolean;
-  // ORCHESTRA: оркестр агентов — только на ProMax, поэтому строка есть у каждого тарифа: где-то
+  // ORCHESTRA: оркестр агентов — только на Max, поэтому строка есть у каждого тарифа: где-то
   // как доступная возможность, где-то как отсечённая — чтобы разницу между тарифами было видно.
   orchestraLocked: boolean;
   highlight?: boolean;
 }
 
-// SUBSCRIPTION_TIERS: изменено 2026-10-27 — пять тарифов (Free/Go/Pro/ProMax/Ultra) и годовой Ultra.
+// SUBSCRIPTION_TIERS: изменено 2026-10-27 — пять тарифов (Free/Go/Pro/Max/Ultra) и годовой Ultra.
 // Числа ЗДЕСЬ только для показа: реальные лимиты считает бэкенд по appsettings.json
 // (SubscriptionLimits), поэтому при правке лимитов нужно обновить и эти подписи.
 const PLANS: Plan[] = [
@@ -60,12 +60,12 @@ const PLANS: Plan[] = [
     orchestraLocked: true,
   },
   {
-    id: 'ProMax',
-    name: 'ProMax',
+    id: 'Max',
+    name: 'Max',
     priceRub: 1590,
-    ctaKey: 'upgrade.buyProMax',
-    featureKeys: ['upgrade.features.proMax1', 'upgrade.features.proMax2', 'upgrade.features.proMax3'],
-    coworkKey: 'upgrade.features.coworkProMax',
+    ctaKey: 'upgrade.buyMax',
+    featureKeys: ['upgrade.features.max1', 'upgrade.features.max2', 'upgrade.features.max3'],
+    coworkKey: 'upgrade.features.coworkMax',
     coworkLocked: false,
     orchestraLocked: false,
   },
@@ -102,9 +102,10 @@ function formatRub(amount: number, lang: string): string {
 }
 
 interface UpgradeModalProps {
+  podsEntry?: boolean;
   limitInfo: LimitExceededInfo | null;
   onClose: () => void;
-  /** Идентификатор плана (Pro/ProMax/…), цены и сумма считаются на сервере. */
+  /** Идентификатор плана (Pro/Max/…), цены и сумма считаются на сервере. */
   onBuy: (planId: string) => void;
   /** Идёт создание платежа: кнопки блокируем, чтобы не создать два платежа двойным кликом. */
   busy?: boolean;
@@ -117,12 +118,12 @@ interface UpgradeModalProps {
 // YOOKASSA: изменено 2026-09-27 — кнопки покупки больше не заглушки: они создают реальный платёж
 // (см. App.handleUpgradeBuy) и уводят браузер на страницу оплаты ЮKassa. Сумма берётся из серверного
 // каталога планов, поэтому клиент присылает только идентификатор тарифа.
-export function UpgradeModal({ limitInfo, onClose, onBuy, busy = false, usage, onReset }: UpgradeModalProps) {
+export function UpgradeModal({ podsEntry = false, limitInfo, onClose, onBuy, busy = false, usage, onReset }: UpgradeModalProps) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? i18n.language;
   // TIER_CURRENT: тариф, который реально действует по снимку расхода. Пусто (usage ещё не приехал) —
   // ни один план не помечается текущим, чтобы не подписывать Free как действующий по ошибке.
-  const currentTier = (usage?.tier ?? '').toLowerCase();
+  const currentTier = (usage?.tier ?? '').toLowerCase().replace(/^promax$/, 'max');
 
   // COWORK_BUDGET: «нужен платный тариф» — не то же самое, что «бюджет кончился», и баннер должен
   // говорить именно это, иначе пользователь пойдёт ждать сброса лимита вместо смены тарифа.
@@ -143,6 +144,7 @@ export function UpgradeModal({ limitInfo, onClose, onBuy, busy = false, usage, o
           </button>
         </div>
 
+        {podsEntry && <div className="upgrade-modal__banner">{t('upgrade.podsNotice')}</div>}
         {limitInfo && <div className="upgrade-modal__banner">{banner}</div>}
 
         {/* LIMIT_RESET: у Pro+ и админов есть одна акция сброса лимитов — показываем её прямо на
@@ -164,6 +166,7 @@ export function UpgradeModal({ limitInfo, onClose, onBuy, busy = false, usage, o
             // TIER_CURRENT: текущий тариф берём из снимка расхода (`usage.tier`), а не из ctaKey.
             // Раньше «Текущий план» висел на Free всегда, а купленный тариф всё равно предлагал
             // купить себя же. Сравнение без учёта регистра: сервер отдаёт имена SubscriptionTier.
+            const hasPods = plan.id === 'Max' || plan.id === 'Ultra';
             const isCurrent = currentTier !== '' && plan.id.toLowerCase() === currentTier;
             return (
               <div key={plan.id} className={`upgrade-plan ${plan.highlight ? 'upgrade-plan--highlight' : ''}`}>
@@ -189,6 +192,10 @@ export function UpgradeModal({ limitInfo, onClose, onBuy, busy = false, usage, o
                   >
                     {plan.orchestraLocked ? <LockMark /> : <CheckIcon size={14} />}{' '}
                     {t(plan.orchestraLocked ? 'upgrade.features.orchestraLocked' : 'upgrade.features.orchestra')}
+                  </li>
+                  <li className={`upgrade-plan__feature ${hasPods ? '' : 'upgrade-plan__feature--locked'}`}>
+                    {hasPods ? <CheckIcon size={14} /> : <LockMark />}
+                    {' '}{t(hasPods ? 'upgrade.features.pods' : 'upgrade.features.podsLocked')}
                   </li>
                 </ul>
                 {isCurrent ? (

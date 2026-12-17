@@ -20,10 +20,10 @@ public class PaymentEntity
 
     public Guid UserId { get; set; }
 
-    /// <summary>Идентификатор плана из каталога (Go, Pro, ProMax, Ultra, TokenCoder).</summary>
+    /// <summary>Идентификатор плана из каталога (Go, Pro, Max, Ultra, TokenCoder).</summary>
     public string PlanId { get; set; } = string.Empty;
 
-    /// <summary>Выдаваемый тариф (Go/Pro/ProMax/Ultra) — снимок на момент покупки.</summary>
+    /// <summary>Выдаваемый тариф (Go/Pro/Max/Ultra) — снимок на момент покупки.</summary>
     public string Tier { get; set; } = string.Empty;
 
     /// <summary>На сколько месяцев выдаётся доступ (из каталога планов).</summary>

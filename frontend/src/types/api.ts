@@ -83,7 +83,7 @@ export interface ConexyRequest {
    *  a chat synced to another device reopens in the same tab instead of the generic chat list. */
   chatKind?: ChatSessionKind;
   // ORCHESTRA: добавлено 2026-09-28 — пожелание включить «Оркестр агентов». Решение принимает
-  // сервер: доступно только на ProMax и только режиму Coder, в остальных случаях флаг снимается.
+  // сервер: доступно только на Max и только режиму Coder, в остальных случаях флаг снимается.
   orchestra?: boolean;
   // REGENERATE_REPLACES_TURN: добавлено 2026-09-24 (контракт C-10, review M5)
   /** The turn replaces the chat's LAST stored turn (regenerate, resend or edit of the last user

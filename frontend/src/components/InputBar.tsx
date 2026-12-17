@@ -96,7 +96,7 @@ interface InputBarProps {
   // Cowork (на десктопе он живёт именно здесь).
   coworkLocked?: boolean;
   onCoworkLockedClick?: () => void;
-  // ORCHESTRA: добавлено 2026-09-28 — тумблер «Оркестр агентов» (только ProMax и только Coder).
+  // ORCHESTRA: добавлено 2026-09-28 — тумблер «Оркестр агентов» (только Max и только Coder).
   orchestra?: boolean;
   onOrchestraChange?: (value: boolean) => void;
   orchestraAvailable?: boolean;

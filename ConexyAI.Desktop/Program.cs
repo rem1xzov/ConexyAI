@@ -1103,7 +1103,7 @@ static void PrintHelp()
         ]),
         ("Режимы работы", [
             ("/plan on|off", "агент только изучает проект и предлагает план; выполняет после вашего одобрения"),
-            ("/team on|off", "оркестр: ведущий агент собирает команду субагентов (ProMax, Ultra, Admin); действует в чате до /team off"),
+            ("/team on|off", "оркестр: ведущий агент собирает команду субагентов (Max, Ultra, Admin); действует в чате до /team off"),
             ("/auto", "выполнять команды без подтверждения — вкл/выкл (или флаг --auto)"),
             ("/proxy [url|off|reset]", "прокси для Telegram (если он заблокирован); по умолчанию у администратора — прокси сервера"),
             ("/http-proxy [url|off]", "прокси для сервера и SignalR (корпоративная сеть); нужен перезапуск клиента"),
@@ -1619,7 +1619,7 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                         usage ??= await TryUsageAsync(server);
                         if (usage is { TeamAllowed: false })
                         {
-                            Ui.Error($"Оркестр агентов доступен на ProMax и Ultra (ваш тариф: {usage.Tier}).");
+                            Ui.Error($"Оркестр агентов доступен на Max и Ultra (ваш тариф: {usage.Tier}).");
                             break;
                         }
                     }

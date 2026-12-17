@@ -90,7 +90,7 @@ internal static class SubscriptionTests
             o.Free = Limits(100, 20, 300 * K, coworkRequests: 0, coworkEnabled: false, agentWindowDays: 30);
             o.Go = Limits(150, 50, 2_000 * K, coworkRequests: 10, coworkEnabled: true);
             o.Pro = Limits(250, 150, 3_000 * K, coworkRequests: 2, coworkEnabled: true, agentDaily: 1_000);
-            o.ProMax = Limits(300, 200, 5_000 * K, coworkRequests: 200, coworkEnabled: true);
+            o.Max = Limits(300, 200, 5_000 * K, coworkRequests: 200, coworkEnabled: true);
             o.Ultra = Limits(300, 200, 5_500 * K, coworkRequests: 300, coworkEnabled: true);
             // Точечные отклонения для отдельных тестов (legacy-конфиг Cowork и т. п.).
             configure?.Invoke(o);
@@ -136,13 +136,13 @@ internal static class SubscriptionTests
         var sp = scope.ServiceProvider;
         var subs = sp.GetRequiredService<ISubscriptionService>();
 
-        // ProMax: счётчик создаётся сразу с тарифом пользователя, а не с бесплатным.
-        var proMax = await AddUserAsync(sp, SubscriptionTier.ProMax);
-        var proMaxUsage = await subs.GetUsageAsync(proMax);
-        Assert(proMaxUsage.Tier == "ProMax", $"the counter must adopt the user's tier, got {proMaxUsage.Tier}");
-        Assert(proMaxUsage.AgentLimit == 5_000 * K, $"ProMax agent budget must be 5M, got {proMaxUsage.AgentLimit}");
-        Assert(proMaxUsage.CoworkLimit == 200, $"ProMax cowork limit is counted in requests, got {proMaxUsage.CoworkLimit}");
-        Assert(proMaxUsage.FlashLimit == 300 && proMaxUsage.ProLimit == 200,
+        // Max: счётчик создаётся сразу с тарифом пользователя, а не с бесплатным.
+        var max = await AddUserAsync(sp, SubscriptionTier.Max);
+        var maxUsage = await subs.GetUsageAsync(max);
+        Assert(maxUsage.Tier == "Max", $"the counter must adopt the user's tier, got {maxUsage.Tier}");
+        Assert(maxUsage.AgentLimit == 5_000 * K, $"Max agent budget must be 5M, got {maxUsage.AgentLimit}");
+        Assert(maxUsage.CoworkLimit == 200, $"Max cowork limit is counted in requests, got {maxUsage.CoworkLimit}");
+        Assert(maxUsage.FlashLimit == 300 && maxUsage.ProLimit == 200,
             "the flash/pro request limits must stay as they were");
 
         // ANNUAL_ULTRA: годовой тариф — самая большая полка.

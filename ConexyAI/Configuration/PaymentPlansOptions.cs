@@ -12,18 +12,24 @@ public class PaymentPlansOptions
 {
     public const string SectionName = "PaymentPlans";
 
-    /// <summary>Каталог: ключ — идентификатор плана (Go, Pro, ProMax, Ultra, TokenCoder).</summary>
+    /// <summary>Каталог: ключ — идентификатор плана (Go, Pro, Max, Ultra, TokenCoder).</summary>
     public Dictionary<string, PaymentPlan> Plans { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>План по идентификатору или <c>null</c>, если такого нет.</summary>
-    public PaymentPlan? Find(string? planId) =>
-        !string.IsNullOrWhiteSpace(planId) && Plans.TryGetValue(planId.Trim(), out var plan) ? plan : null;
+    public PaymentPlan? Find(string? planId)
+    {
+        if (string.IsNullOrWhiteSpace(planId)) return null;
+        var id = Model.SubscriptionTierNames.Canonical(planId);
+        if (Plans.TryGetValue(id, out var plan)) return plan;
+        return id.Equals(nameof(Model.SubscriptionTier.Max), StringComparison.OrdinalIgnoreCase)
+            && Plans.TryGetValue(Model.SubscriptionTierNames.LegacyMax, out plan) ? plan : null;
+    }
 }
 
 /// <summary>Один покупаемый тариф: сколько списать, что выдать и на сколько.</summary>
 public class PaymentPlan
 {
-    /// <summary>Выдаваемый тариф. Должен совпадать с именем <see cref="Model.SubscriptionTier"/> (Go/Pro/ProMax/Ultra).</summary>
+    /// <summary>Выдаваемый тариф. Должен совпадать с именем <see cref="Model.SubscriptionTier"/> (Go/Pro/Max/Ultra).</summary>
     public string Tier { get; set; } = string.Empty;
 
     /// <summary>Сумма к списанию в рублях (целое число рублей).</summary>

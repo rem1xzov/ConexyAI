@@ -41,7 +41,7 @@ public sealed class PersonalPodWorker(IServiceScopeFactory scopes, ILogger<Perso
 public sealed class PodAssistant(
     DbConexy db,
     IConexyLlmClient model,
-    // SUBSCRIPTION: Pods are unlimited on ProMax/Ultra/Admin and never consume Flash/Pro request
+    // SUBSCRIPTION: Pods are unlimited on Max/Ultra/Admin and never consume Flash/Pro request
     // quota. The dependency is intentionally retained (unused) so manual constructions keep working
     // and a test can prove that no quota method is called.
     ISubscriptionService? usage,

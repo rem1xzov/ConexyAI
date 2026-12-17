@@ -1482,7 +1482,7 @@ body {
   color: var(--muted);
 }
 
-/* CLAUDE_LIKE_UPGRADE: заблокированный по тарифу пункт (Cowork на Free, оркестр вне ProMax)
+/* CLAUDE_LIKE_UPGRADE: заблокированный по тарифу пункт (Cowork на Free, оркестр вне Max)
    не молчит — под описанием идёт подсказка и аккуратная pill-кнопка «Обновить». Строка
    гибкая: на узком экране кнопка переносится под текст, а не выдавливает его. */
 .modelpicker__thinking--locked {
@@ -6674,7 +6674,7 @@ html[data-plain-code='true'] .markdown strong.chat-term {
 
 /* ---------- ADMIN_PANEL: добавлено 2026-09-19 ---------- */
 .upgrade-modal {
-  /* FIVE_PLANS: пять тарифов (Free/Go/Pro/ProMax/Ultra). В 720 px они делились на 4+1, и пятая карточка
+  /* FIVE_PLANS: пять тарифов (Free/Go/Pro/Max/Ultra). В 720 px они делились на 4+1, и пятая карточка
      одиноко повисала вторым рядом. Окно шире, чтобы все пять стояли в один ряд. */
   width: min(1040px, 94vw);
   gap: 16px;
@@ -6812,7 +6812,7 @@ html[data-plain-code='true'] .markdown strong.chat-term {
   border-radius: 8px;
 }
 
-/* ANNUAL_PROMAX: годовой блок — отдельная карточка под тарифами: тот же набор, что у ProMax,
+/* ANNUAL_PROMAX: годовой блок — отдельная карточка под тарифами: тот же набор, что у Max,
    со скидкой, поэтому и выделен акцентом. */
 .upgrade-annual {
   display: flex;
@@ -6847,7 +6847,7 @@ html[data-plain-code='true'] .markdown strong.chat-term {
   white-space: nowrap;
 }
 
-/* ANNUAL_ULTRA: плашка «лимиты выше, чем у ProMax». Мягкий фон, чтобы не конкурировать с акцентным
+/* ANNUAL_ULTRA: плашка «лимиты выше, чем у Max». Мягкий фон, чтобы не конкурировать с акцентным
    бейджем скидки, но оставаться заметной. */
 .upgrade-annual__limits {
   padding: 2px 9px;

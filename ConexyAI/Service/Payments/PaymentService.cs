@@ -65,6 +65,7 @@ public class PaymentService : IPaymentService
 
     public async Task<CreatePaymentResponse> CreateAsync(Guid userId, string planId, CancellationToken ct = default, string? returnUrlBase = null)
     {
+        planId = SubscriptionTierNames.Canonical(planId);
         var plan = _plans.Find(planId)
             ?? throw new ArgumentException($"Неизвестный тариф '{planId}'.");
 
@@ -74,12 +75,14 @@ public class PaymentService : IPaymentService
         // Двойной клик по «Купить» не должен плодить платежи: если незавершённый платёж на этот же
         // тариф ещё жив в ЮKassa, возвращаем его же ссылку, а новый не создаём.
         var pending = await _payments.GetLatestPendingAsync(userId, planId, ct);
+        if (pending == null && planId.Equals(nameof(SubscriptionTier.Max), StringComparison.OrdinalIgnoreCase))
+            pending = await _payments.GetLatestPendingAsync(userId, SubscriptionTierNames.LegacyMax, ct);
         if (pending is not null && !string.IsNullOrEmpty(pending.ProviderPaymentId))
         {
             var current = await _client.GetPaymentAsync(pending.ProviderPaymentId, ct);
             if (current is { Status: "pending", ConfirmationUrl: { Length: > 0 } existingUrl })
             {
-                return new CreatePaymentResponse(pending.Id, current.Status, existingUrl, pending.AmountRub, pending.PlanId);
+                return new CreatePaymentResponse(pending.Id, current.Status, existingUrl, pending.AmountRub, SubscriptionTierNames.Canonical(pending.PlanId));
             }
         }
 
@@ -88,7 +91,7 @@ public class PaymentService : IPaymentService
         {
             UserId = userId,
             PlanId = planId,
-            Tier = plan.Tier,
+            Tier = SubscriptionTierNames.Canonical(plan.Tier),
             Months = plan.Months,
             AmountRub = plan.AmountRub,
             Kind = plan.Kind,
@@ -133,7 +136,7 @@ public class PaymentService : IPaymentService
         var payment = await _payments.GetByIdAsync(paymentId, ct);
         if (payment is null || payment.UserId != userId) return null;
 
-        return new PaymentStatusResponse(payment.Id, payment.Status, payment.PlanId, payment.Tier, payment.AmountRub, payment.Kind);
+        return new PaymentStatusResponse(payment.Id, payment.Status, SubscriptionTierNames.Canonical(payment.PlanId), SubscriptionTierNames.Canonical(payment.Tier), payment.AmountRub, payment.Kind);
     }
 
     public async Task HandleNotificationAsync(
@@ -200,7 +203,7 @@ public class PaymentService : IPaymentService
             return;
         }
 
-        if (!Enum.TryParse<SubscriptionTier>(payment.Tier, out var tier))
+        if (!SubscriptionTierNames.TryParse(payment.Tier, out var tier))
         {
             _logger.LogError("Payment {PaymentId}: unknown tier '{Tier}', tariff not granted.", payment.Id, payment.Tier);
             return;

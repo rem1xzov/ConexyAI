@@ -4,7 +4,7 @@ using ConexyAI.Service;
 
 // ORCHESTRA: добавлено 2026-09-28
 /// <summary>
-/// Доступ к «Оркестру агентов»: только тариф ProMax и только режим Coder. Проверка идёт на сервере,
+/// Доступ к «Оркестру агентов»: только тариф Max и только режим Coder. Проверка идёт на сервере,
 /// поэтому её правила должны быть зафиксированы тестом, а не только текстом в интерфейсе.
 /// </summary>
 internal static class OrchestraTests
@@ -12,21 +12,21 @@ internal static class OrchestraTests
     [ModuleInitializer]
     internal static void Register()
     {
-        TestRegistry.Add("orchestra: ProMax needs the coder mode, and only ProMax (or an admin)", EligibilityAsync);
+        TestRegistry.Add("orchestra: Max needs the coder mode, and only Max (or an admin)", EligibilityAsync);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
 
     private static Task EligibilityAsync()
     {
-        // ProMax и админ — можно (админ считается как ProMax: у него полный доступ).
-        Assert(OrchestraEligibility.IsAllowed("ProMax", false, ConexyModelType.ConexyCoder),
-            "ProMax must be allowed in the coder mode");
+        // Max и админ — можно (админ считается как Max: у него полный доступ).
+        Assert(OrchestraEligibility.IsAllowed("Max", false, ConexyModelType.ConexyCoder),
+            "Max must be allowed in the coder mode");
         Assert(OrchestraEligibility.IsAllowed("Admin", true, ConexyModelType.ConexyCoder),
             "an admin must be allowed");
-        Assert(OrchestraEligibility.IsAllowed("ProMax", true, ConexyModelType.ConexyCoder),
-            "an admin on ProMax must be allowed");
-        // ANNUAL_ULTRA: годовой тариф выше ProMax — оркестр ему тоже доступен.
+        Assert(OrchestraEligibility.IsAllowed("Max", true, ConexyModelType.ConexyCoder),
+            "an admin on Max must be allowed");
+        // ANNUAL_ULTRA: годовой тариф выше Max — оркестр ему тоже доступен.
         Assert(OrchestraEligibility.IsAllowed("Ultra", false, ConexyModelType.ConexyCoder),
             "Ultra must be allowed in the coder mode");
 
@@ -39,12 +39,12 @@ internal static class OrchestraTests
         Assert(!OrchestraEligibility.IsAllowed(null, false, ConexyModelType.ConexyCoder),
             "an unknown tier must not be allowed");
 
-        // Cowork: всегда один агент, даже на ProMax.
-        Assert(!OrchestraEligibility.IsAllowed("ProMax", false, ConexyModelType.ConexyCowork),
+        // Cowork: всегда один агент, даже на Max.
+        Assert(!OrchestraEligibility.IsAllowed("Max", false, ConexyModelType.ConexyCowork),
             "Cowork must never use the orchestra");
-        Assert(!OrchestraEligibility.IsAllowed("ProMax", true, ConexyModelType.ConexyCowork),
+        Assert(!OrchestraEligibility.IsAllowed("Max", true, ConexyModelType.ConexyCowork),
             "even an admin must not use the orchestra in Cowork");
-        Assert(!OrchestraEligibility.IsAllowed("ProMax", true, ConexyModelType.ConexyV1Flash),
+        Assert(!OrchestraEligibility.IsAllowed("Max", true, ConexyModelType.ConexyV1Flash),
             "the chat modes must never use the orchestra");
 
         return Task.CompletedTask;

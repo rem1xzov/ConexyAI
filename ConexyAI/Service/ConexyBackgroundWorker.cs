@@ -324,7 +324,7 @@ public class ConexyBackgroundWorker : BackgroundService
                 CoworkAvailable = usage.CoworkLimit > 0,
             };
 
-            // ORCHESTRA: оркестр — только ProMax и только в режиме Coder. Клиенту здесь не доверяем:
+            // ORCHESTRA: оркестр — только Max и только в режиме Coder. Клиенту здесь не доверяем:
             // флаг из запроса — лишь пожелание, а тариф проверяем по фактическим данным пользователя.
             job = job with
             {

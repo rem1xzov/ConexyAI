@@ -5,7 +5,7 @@ import { DialogShell } from './Dialog';
 
 // ADMIN_SUBSCRIPTION: добавлено 2026-10-09 — админ назначает пользователю тариф вручную.
 // Тариф Admin здесь недоступен: он выдаётся действием «сделать админом».
-const ASSIGNABLE_TIERS = ['Free', 'Go', 'Pro', 'ProMax', 'Ultra'] as const;
+const ASSIGNABLE_TIERS = ['Free', 'Go', 'Pro', 'Max', 'Ultra'] as const;
 
 // INDEFINITE = null: ручная выдача без срока (SubscriptionExpiresAt = null).
 const DURATIONS: { value: number | null; key: string }[] = [

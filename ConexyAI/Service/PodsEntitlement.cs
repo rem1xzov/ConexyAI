@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore;
 namespace ConexyAI.Service;
 
 /// <summary>
-/// The single source of truth for whether a user may use Pods. Only ProMax, Ultra and Admin
+/// The single source of truth for whether a user may use Pods. Only Max, Ultra and Admin
 /// have access; expired paid tiers resolve to Free through <see cref="SubscriptionService.EffectiveTier"/>.
 /// Controllers use <see cref="GateAsync"/> for the HTTP 403 contract, and the Pod worker uses
 /// <see cref="IsAllowedAsync"/> before claiming work for the model.
@@ -16,10 +16,10 @@ namespace ConexyAI.Service;
 public static class PodsEntitlement
 {
     public const string Code = "pods_plan";
-    public const string Message = "Pods доступны на тарифах ProMax и Ultra.";
+    public const string Message = "Pods доступны на тарифах Max и Ultra.";
 
     public static bool IsAllowed(SubscriptionTier tier) =>
-        tier is SubscriptionTier.ProMax or SubscriptionTier.Ultra or SubscriptionTier.Admin;
+        tier is SubscriptionTier.Max or SubscriptionTier.Ultra or SubscriptionTier.Admin;
 
     public static bool IsAllowed(User? user, DateTime now) =>
         IsAllowed(SubscriptionService.EffectiveTier(user, now));

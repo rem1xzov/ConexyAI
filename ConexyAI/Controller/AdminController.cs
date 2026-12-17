@@ -124,7 +124,7 @@ public class AdminController : ControllerBase
     }
 
     // ADMIN_SUBSCRIPTION: добавлено 2026-10-09 — админ назначает пользователю тариф вручную
-    // (Free/Go/Pro/ProMax/Ultra). Смена тарифа автоматически обнуляет счётчики (TIER_SYNC), поэтому
+    // (Free/Go/Pro/Max/Ultra). Смена тарифа автоматически обнуляет счётчики (TIER_SYNC), поэтому
     // лимиты нового тарифа доступны сразу. Тариф Admin здесь не выдаётся — для этого make-admin.
     [HttpPost("users/{id:guid}/subscription")]
     public async Task<ActionResult<AdminUserDto>> SetSubscription(
@@ -137,7 +137,7 @@ public class AdminController : ControllerBase
         if (target is null)
             return NotFound();
 
-        if (!Enum.TryParse<SubscriptionTier>(request.Tier, ignoreCase: true, out var tier) || tier == SubscriptionTier.Admin)
+        if (!SubscriptionTierNames.TryParse(request.Tier, out var tier) || tier == SubscriptionTier.Admin)
             return BadRequest(new { code = "invalid_tier", message = "Неизвестный тариф." });
 
         target.SubscriptionTier = tier;
@@ -269,7 +269,7 @@ public class AdminController : ControllerBase
 
     // LIMIT_RESET: акция сброса доступна на Pro и выше.
     private static bool IsProOrHigher(SubscriptionTier tier) =>
-        tier is SubscriptionTier.Pro or SubscriptionTier.ProMax or SubscriptionTier.Ultra;
+        tier is SubscriptionTier.Pro or SubscriptionTier.Max or SubscriptionTier.Ultra;
 
     private AdminUserDto ToDto(User u) => new(
         u.Id,

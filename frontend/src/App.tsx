@@ -845,7 +845,7 @@ export default function App() {
   // который сервер всё равно откажет с понятной причиной.
   const coworkLocked = usage !== null && usage.coworkLimit <= 0;
 
-  // ORCHESTRA: добавлено 2026-09-28 — «Оркестр агентов» есть только на ProMax (админ — как ProMax).
+  // ORCHESTRA: добавлено 2026-09-28 — «Оркестр агентов» есть только на Max (админ — как Max).
   // Признак берём из снимка тарифа, который приходит с сервера, чтобы не дублировать правила тарифов.
   // TIER_DISPLAY: профиль грузится один раз при входе, а снимок лимитов обновляется после каждого хода и
   // уже учитывает срок оплаты. Иначе подписка, истёкшая при открытом приложении, висела бы в виджете.
@@ -854,7 +854,7 @@ export default function App() {
     [user, usage?.tier],
   );
 
-  const orchestraAvailable = ['promax', 'ultra', 'admin'].includes(
+  const orchestraAvailable = ['max', 'promax', 'ultra', 'admin'].includes(
     (usage?.tier ?? '').toLowerCase(),
   );
 
@@ -915,7 +915,7 @@ export default function App() {
     if (pid) setPaymentReturnId(pid);
   }, []);
 
-  // ORCHESTRA: если тариф перестал позволять оркестр (например, истёк ProMax), тумблер сбрасываем —
+  // ORCHESTRA: если тариф перестал позволять оркестр (например, истёк Max), тумблер сбрасываем —
   // иначе выключенная кнопка осталась бы включённой в состоянии и флаг уходил бы на сервер.
   useEffect(() => {
     if (!orchestraAvailable) setOrchestra(false);

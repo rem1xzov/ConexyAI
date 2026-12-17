@@ -69,7 +69,7 @@ interface ModelPickerProps {
   coworkLocked?: boolean;
   onCoworkLockedClick?: () => void;
   // ORCHESTRA: добавлено 2026-09-28 — «Оркестр агентов»: несколько агентов-помощников на одну
-  // задачу. Кнопка есть только на ProMax и только в режиме Coder; по умолчанию выключена.
+  // задачу. Кнопка есть только на Max и только в режиме Coder; по умолчанию выключена.
   orchestra?: boolean;
   onOrchestraChange?: (value: boolean) => void;
   orchestraAvailable?: boolean;

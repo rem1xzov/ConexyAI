@@ -38,7 +38,7 @@ public record ConexyJob(
     string? Tier = null,
     bool CoworkAvailable = false,
     // ORCHESTRA: добавлено 2026-09-28 — «Оркестр агентов»: несколько агентов-помощников на одну
-    // задачу. Доступен только ProMax и только в режиме Coder (см. OrchestraEligibility); воркер
+    // задачу. Доступен только Max и только в режиме Coder (см. OrchestraEligibility); воркер
     // снимает флаг, если тариф его не позволяет.
     bool Orchestra = false,
     // SUBAGENT_AUTONOMY: добавлено 2026-11-19 — ведущий сам решает, когда звать помощников. Право

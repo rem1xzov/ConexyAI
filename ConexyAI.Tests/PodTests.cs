@@ -114,8 +114,8 @@ internal static class PodTests
         try
         {
             await db.Database.MigrateAsync();
-            await AddUser(db, owner, SubscriptionTier.ProMax);
-            await AddUser(db, otherId, SubscriptionTier.ProMax);
+            await AddUser(db, owner, SubscriptionTier.Max);
+            await AddUser(db, otherId, SubscriptionTier.Max);
             var api = Api(owner);
             var id = (Guid)((OkObjectResult)await api.Create(new("Test", "org/repo", "build.yml", 1), default)).Value!;
             db.ChangeTracker.Clear();
@@ -326,16 +326,16 @@ internal static class PodTests
         {
             await db.Database.MigrateAsync();
 
-            // HTTP plan gate: only ProMax/Ultra/Admin (or an admin account) are allowed.
+            // HTTP plan gate: only Max/Ultra/Admin (or an admin account) are allowed.
             foreach (var (tier, admin, expired, allowed) in new[]
             {
                 (SubscriptionTier.Free, false, false, false),
                 (SubscriptionTier.Go, false, false, false),
                 (SubscriptionTier.Pro, false, false, false),
-                (SubscriptionTier.ProMax, false, false, true),
+                (SubscriptionTier.Max, false, false, true),
                 (SubscriptionTier.Ultra, false, false, true),
                 (SubscriptionTier.Admin, false, false, true),
-                (SubscriptionTier.ProMax, false, true, false),
+                (SubscriptionTier.Max, false, true, false),
                 (SubscriptionTier.Free, true, false, true)
             })
             {
@@ -405,7 +405,7 @@ internal static class PodTests
 
             // Allowed tier: chat and task are unlimited and never call the Flash/Pro quota service.
             var okId = Guid.NewGuid();
-            await AddUser(db, okId, SubscriptionTier.ProMax);
+            await AddUser(db, okId, SubscriptionTier.Max);
             var okPod = new ReleasePod { Name = "OK", Owner = okId, Repo = "", Workflow = "", Minutes = 0 };
             db.Pods.Add(okPod);
             await db.SaveChangesAsync();
@@ -420,9 +420,9 @@ internal static class PodTests
             okLlm.Replies.Enqueue(okLlm.Reply("Ответ 2"));
             var okQuota = new TrackingSubscription();
             var okAssistant = new PodAssistant(db, okLlm, okQuota, new Push(), MakeSources(db, new Google()), null, null);
-            Ensure(await okAssistant.Process(default) && await okAssistant.Process(default), "ProMax chat/task processed");
-            Ensure(await db.PodWork.CountAsync(w => w.PodId == okPod.Id && w.State == "done" && w.Answer != null) == 2, "ProMax chat/task completed");
-            Ensure(okLlm.Calls.Count == 2, "ProMax chat/task reached the model");
+            Ensure(await okAssistant.Process(default) && await okAssistant.Process(default), "Max chat/task processed");
+            Ensure(await db.PodWork.CountAsync(w => w.PodId == okPod.Id && w.State == "done" && w.Answer != null) == 2, "Max chat/task completed");
+            Ensure(okLlm.Calls.Count == 2, "Max chat/task reached the model");
             Ensure(okQuota.TotalCalls == 0, "Pods never consume Flash/Pro quota");
 
             // Allowed scheduled summaries keep working (still unlimited, still no Flash/Pro quota).
@@ -450,7 +450,7 @@ internal static class PodTests
         {
             await db.Database.MigrateAsync();
             var owner = Guid.NewGuid();
-            await AddUser(db, owner, SubscriptionTier.ProMax);
+            await AddUser(db, owner, SubscriptionTier.Max);
             var pod = new ReleasePod { Name = "Mail Pod", Owner = owner, Repo = "", Workflow = "", Minutes = 0 };
             db.Pods.Add(pod);
             await db.SaveChangesAsync();
@@ -506,7 +506,7 @@ internal static class PodTests
 
             var catalogCtrl = new PodSourcesController(db, sources, bridge) { ControllerContext = Api(db, owner).ControllerContext };
             var catalog = await catalogCtrl.Catalog(default);
-            Ensure(catalog is OkObjectResult, "catalog is allowed for ProMax");
+            Ensure(catalog is OkObjectResult, "catalog is allowed for Max");
             using var catDoc = JsonDocument.Parse(JsonSerializer.Serialize(((OkObjectResult)catalog).Value));
             var catRoot = catDoc.RootElement;
             Ensure(catRoot.GetProperty("google").GetBoolean(), "catalog google flag");
@@ -578,7 +578,7 @@ internal static class PodTests
         {
             await db.Database.MigrateAsync();
             var owner = Guid.NewGuid();
-            await AddUser(db, owner, SubscriptionTier.ProMax);
+            await AddUser(db, owner, SubscriptionTier.Max);
             var pod = new ReleasePod { Name = "Agent Pod", Owner = owner, Repo = "", Workflow = "", Minutes = 0 };
             db.Pods.Add(pod);
             await db.SaveChangesAsync();
@@ -726,7 +726,7 @@ internal static class PodTests
         public int TotalCalls => CheckCalls + RecordCalls + AdmitCalls;
 
         public Task<SubscriptionUsageDto> GetUsageAsync(Guid userId, CancellationToken ct = default) =>
-            Task.FromResult(new SubscriptionUsageDto("ProMax", 0, 0, DateTime.UtcNow, 0, 0, DateTime.UtcNow,
+            Task.FromResult(new SubscriptionUsageDto("Max", 0, 0, DateTime.UtcNow, 0, 0, DateTime.UtcNow,
                 0, 0, DateTime.UtcNow, 0, 0, DateTime.UtcNow, 0, 0, 98, false));
 
         public Task<UsagePoolBudget> GetRunBudgetAsync(Guid userId, ConexyModelType modelType, CancellationToken ct = default) =>

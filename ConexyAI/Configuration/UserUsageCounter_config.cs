@@ -20,7 +20,7 @@ public class UserUsageCounter_config : IEntityTypeConfiguration<UserUsageCounter
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.Property(x => x.Tier)
-            .HasConversion<string>()
+            .HasConversion(v => v.ToString(), v => ConexyAI.Model.SubscriptionTierNames.FromStorage(v))
             .HasMaxLength(20)
             .IsRequired();
 

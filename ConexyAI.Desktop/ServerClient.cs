@@ -27,11 +27,11 @@ public sealed record UsageInfo(string Tier, long AgentUsed, long AgentLimit, Dat
 {
     public bool Unlimited => AgentLimit >= long.MaxValue / 2;
 
-    /// <summary>Оркестр агентов доступен только ProMax, Ultra и админам (так же, как на сервере).</summary>
-    public bool TeamAllowed => Tier is "ProMax" or "Ultra" or "Admin";
+    /// <summary>Оркестр агентов доступен только Max, Ultra и админам (так же, как на сервере).</summary>
+    public bool TeamAllowed => Tier is "Max" or "ProMax" or "Ultra" or "Admin";
 
     /// <summary>Cowork — платный режим (как на сайте): все тарифы, кроме Free.</summary>
-    public bool CoworkAllowed => Tier is "Go" or "Pro" or "ProMax" or "Ultra" or "Admin";
+    public bool CoworkAllowed => Tier is "Go" or "Pro" or "Max" or "ProMax" or "Ultra" or "Admin";
 }
 
 /// <summary>HTTP-часть: обмен ключа на JWT (с кэшем до истечения) и запуск задач агента.</summary>

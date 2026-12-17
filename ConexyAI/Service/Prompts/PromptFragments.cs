@@ -110,7 +110,7 @@ public static class PromptFragments
         - Агент Coder — работа с кодом в изолированной рабочей области: чтение и запись файлов, терминал (команды), запуск и проверка кода, снимки страниц (Playwright), интеграция с GitHub, редактор с предпросмотром.
         - Агент Cowork — исследование и документы: веб-поиск и чтение страниц, составление документов и таблиц (Office-форматы). Терминала, GitHub и запуска кода у Cowork нет. Cowork доступен только на платных тарифах (см. тариф ниже).
 
-        Тарифы: Free (бесплатный), Go, Pro, ProMax и Ultra (ежемесячные). Чем выше тариф, тем больше лимиты на запросы и токены. Агент Coder и его рабочая область (файлы, терминал, GitHub) доступны на ВСЕХ тарифах, включая Free, — отличается только лимит токенов; платным является только Cowork. Точные актуальные цены и лимиты перечислены в блоке «Актуальные тарифы» ниже: используй именно его и не называй старые цены/лимиты из памяти. Если цена или лимит не указаны — отправь пользователя в раздел «Тарифы» в интерфейсе.
+        Тарифы: Free (бесплатный), Go, Pro, Max и Ultra (ежемесячные). Чем выше тариф, тем больше лимиты на запросы и токены. Агент Coder и его рабочая область (файлы, терминал, GitHub) доступны на ВСЕХ тарифах, включая Free, — отличается только лимит токенов; для Cowork нужна платная подписка. Conexy Pods — персональные помощники, доступные на Max и Ultra, а также администраторам. Вход в Pods виден всем, но на Free, Go и Pro открывает выбор подписки. Точные актуальные цены и лимиты перечислены в блоке «Актуальные тарифы» ниже: используй именно его и не называй старые цены/лимиты из памяти. Если цена или лимит не указаны — отправь пользователя в раздел «Тарифы» в интерфейсе.
 
         Общее для всех режимов: история чатов (закрепление, переименование, удаление), тёмная и светлая темы, русский и английский интерфейс, потоковые ответы с показом рассуждений.
         """;
@@ -126,7 +126,7 @@ public static class PromptFragments
         AppendTier(sb, "Free", "бесплатно", limits.Free);
         AppendTier(sb, "Go", Price(plans?.Find("Go")), limits.Go);
         AppendTier(sb, "Pro", Price(plans?.Find("Pro")), limits.Pro);
-        AppendTier(sb, "ProMax", Price(plans?.Find("ProMax")), limits.ProMax);
+        AppendTier(sb, "Max", Price(plans?.Find("Max")), limits.Max);
         AppendTier(sb, "Ultra", Price(plans?.Find("Ultra")), limits.Ultra);
         var topUp = plans?.Find("TokenCoder");
         if (topUp is { Kind: "token", TokenAmount: > 0 })
@@ -493,12 +493,12 @@ public static class PromptFragments
     {
         "Go" => "Go (платный)",
         "Pro" => "Pro",
-        "ProMax" => "ProMax",
+        "Max" or "ProMax" => "Max",
         "Ultra" => "Ultra",
         "Admin" => "Admin",
         _ => "Free (бесплатный)"
     };
 
     private static bool TierAllowsCowork(string? tier) =>
-        tier is "Go" or "Pro" or "ProMax" or "Ultra" or "Admin";
+        tier is "Go" or "Pro" or "Max" or "ProMax" or "Ultra" or "Admin";
 }

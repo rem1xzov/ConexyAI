@@ -19,7 +19,7 @@ public class User_config : IEntityTypeConfiguration<User>
         builder.Property(x => x.GitHubId).IsRequired(false).HasMaxLength(100);
         builder.Property(x => x.GitHubUsername).IsRequired(false).HasMaxLength(100);
         builder.Property(x => x.SubscriptionTier)
-            .HasConversion<string>()
+            .HasConversion(v => v.ToString(), v => ConexyAI.Model.SubscriptionTierNames.FromStorage(v))
             .HasMaxLength(20)
             .IsRequired();
         // YOOKASSA: добавлено 2026-09-27 — nullable: у бесплатных и «ручных» тарифов срока нет.

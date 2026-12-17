@@ -24,6 +24,7 @@ internal static class PaymentTests
     {
         TestRegistry.Add("payments: YooKassa notification IPs are matched by subnet", NotificationIpsAsync);
         TestRegistry.Add("payments: a confirmed payment grants the tier and extends the expiry", GrantsTierAsync);
+        TestRegistry.Add("payments: legacy Max invoice grants Max without rewriting history", LegacyMaxInvoiceAsync);
         TestRegistry.Add("payments: an unconfirmed payment grants nothing", UnconfirmedGrantsNothingAsync);
         TestRegistry.Add("payments: an expired paid tier falls back to Free", ExpiredTierAsync);
         TestRegistry.Add("payments: the summary returns only successful payments inside the period", SummaryPeriodAsync);
@@ -102,6 +103,31 @@ internal static class PaymentTests
         Assert(afterRepeat == firstExpiry, "a repeated notification must not extend the subscription again");
     }
 
+    private static async Task LegacyMaxInvoiceAsync()
+    {
+        const string oldName = "ProMax";
+        Assert((int)SubscriptionTier.Max == 3, "the ordinal must remain unchanged");
+        Assert(SubscriptionTierNames.FromStorage(oldName) == SubscriptionTier.Max, "historic rows must load");
+        var catalog = new PaymentPlansOptions();
+        catalog.Plans["Max"] = new PaymentPlan { Tier = "Max", AmountRub = 1590 };
+        Assert(catalog.Find(oldName) == catalog.Find("Max"), "old clients must get the same price");
+        await using var db = NewContext("legacy_max_" + Guid.NewGuid().ToString("N"));
+        var id = Guid.NewGuid();
+        db.Users.Add(new User { Id = id, SubscriptionTier = SubscriptionTier.Free });
+        await db.SaveChangesAsync();
+        var payments = new PaymentRepository(db);
+        await payments.AddAsync(new PaymentEntity
+        {
+            UserId = id, PlanId = oldName, Tier = oldName, Months = 1, AmountRub = 1590,
+            ProviderPaymentId = "legacy_pay", IdempotenceKey = "legacy_key", Status = "pending"
+        });
+        var service = NewService(db, new FakeYooKassa { Status = "succeeded" });
+        await service.HandleNotificationAsync("payment.succeeded", "legacy_pay", "succeeded");
+        Assert((await db.Users.FindAsync(id))!.SubscriptionTier == SubscriptionTier.Max, "old invoices must grant Max");
+        var stored = await payments.GetByProviderIdAsync("legacy_pay");
+        Assert(stored!.PlanId == oldName && stored.ActivatedAt != null, "preserve invoice identity and activation");
+    }
+
     private static async Task UnconfirmedGrantsNothingAsync()
     {
         var dbName = "payments_" + Guid.NewGuid().ToString("N");
@@ -114,8 +140,8 @@ internal static class PaymentTests
         await payments.AddAsync(new PaymentEntity
         {
             UserId = userId,
-            PlanId = "ProMax",
-            Tier = "ProMax",
+            PlanId = "Max",
+            Tier = "Max",
             Months = 1,
             AmountRub = 1590,
             ProviderPaymentId = "pay_2",
@@ -220,7 +246,7 @@ internal static class PaymentTests
             $"the return url must stay on the buying domain, got {client.LastReturnUrl}");
 
         // Без подсказки о домене остаётся настроенный канонический адрес.
-        await service.CreateAsync(secondUser, "ProMax", default);
+        await service.CreateAsync(secondUser, "Max", default);
         Assert(client.LastReturnUrl?.StartsWith("https://conexyai.ru/?payment=return&pid=", StringComparison.Ordinal) == true,
             $"without a hint the configured base must be used, got {client.LastReturnUrl}");
     }
@@ -351,7 +377,7 @@ internal static class PaymentTests
                 await schema.SaveChangesAsync();
                 var payments = new PaymentRepository(schema);
                 await AddSubscriptionPaymentAsync(payments, userId, "pay_par_1", "Pro", 1);
-                await AddSubscriptionPaymentAsync(payments, userId, "pay_par_2", "ProMax", 1);
+                await AddSubscriptionPaymentAsync(payments, userId, "pay_par_2", "Max", 1);
             }
 
             // Два «бэкенда»: свои контексты, каждый выдаёт свой платёж одновременно.
@@ -365,7 +391,7 @@ internal static class PaymentTests
 
             await using var verify = NewNpgsqlContext(databaseName);
             var user = await verify.Users.AsNoTracking().SingleAsync(u => u.Id == userId);
-            Assert(user.SubscriptionTier == SubscriptionTier.ProMax,
+            Assert(user.SubscriptionTier == SubscriptionTier.Max,
                 $"the higher purchased tier must win regardless of order, got {user.SubscriptionTier}");
             Assert(user.SubscriptionExpiresAt is { } expires && expires > DateTime.UtcNow.AddMonths(2).AddMinutes(-1),
                 $"both parallel payments must extend the paid access, got {user.SubscriptionExpiresAt:u}");
@@ -458,7 +484,7 @@ internal static class PaymentTests
                 Plans = new Dictionary<string, PaymentPlan>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["Pro"] = new() { Tier = "Pro", AmountRub = 990, Months = 1, Title = "Тариф Pro на 1 месяц" },
-                    ["ProMax"] = new() { Tier = "ProMax", AmountRub = 1590, Months = 1, Title = "Тариф ProMax на 1 месяц" },
+                    ["Max"] = new() { Tier = "Max", AmountRub = 1590, Months = 1, Title = "Тариф Max на 1 месяц" },
                 },
             }),
             Options.Create(new YooKassaSettings { ShopId = "shop", SecretKey = "secret" }),

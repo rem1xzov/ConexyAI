@@ -6,7 +6,7 @@ namespace ConexyAI.Service;
 /// <summary>
 /// Кому доступен «Оркестр агентов» — несколько агентов-помощников на одну задачу.
 /// <para>
-/// Только тариф ProMax (администратор — как ProMax) и только режим Coder. У Cowork всегда один агент:
+/// Только тариф Max (администратор — как Max) и только режим Coder. У Cowork всегда один агент:
 /// это исследовательский режим, где параллельные помощники ничего не добавляют к качеству, зато
 /// удваивают расход токенов.
 /// </para>
@@ -18,14 +18,14 @@ namespace ConexyAI.Service;
 public static class OrchestraEligibility
 {
     /// <summary>Минимальный тариф, на котором доступен оркестр.</summary>
-    public const string RequiredTier = "ProMax";
+    public const string RequiredTier = "Max";
 
     public static bool IsAllowed(string? tier, bool isAdmin, ConexyModelType modelType)
     {
         if (modelType != ConexyModelType.ConexyCoder) return false;
         if (isAdmin) return true;
-        // ANNUAL_ULTRA: годовой Ultra выше ProMax, поэтому оркестр ему тоже доступен.
-        return string.Equals(tier, RequiredTier, StringComparison.OrdinalIgnoreCase)
+        // ANNUAL_ULTRA: годовой Ultra выше Max, поэтому оркестр ему тоже доступен.
+        return string.Equals(SubscriptionTierNames.Canonical(tier), RequiredTier, StringComparison.OrdinalIgnoreCase)
             || string.Equals(tier, "Ultra", StringComparison.OrdinalIgnoreCase);
     }
 }
