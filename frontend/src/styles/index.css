@@ -17346,3 +17346,166 @@ html[data-theme='light'] .pod-window:has(.pod-dial) .pod-caller h2 { color: #fff
     scroll-behavior: auto !important;
   }
 }
+
+/* Personal Pods: conversation reads as a quiet notebook, not a dashboard. */
+.pod-window:has(.pod-head--chat) { background: var(--pod-canvas); }
+.pod-head--chat {
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--pod-border);
+}
+.pod-window .pod-head--chat .pod-round {
+  border-color: transparent;
+  background: transparent;
+}
+.pod-window .pod-head--chat .pod-round:hover:not(:disabled) {
+  border-color: var(--pod-border);
+  background: var(--pod-surface-2);
+}
+.pod-window .pod-head--chat .pod-identity {
+  gap: 8px;
+  padding: 0;
+  text-align: left;
+}
+.pod-identity__text { display: grid; gap: 2px; min-width: 0; }
+.pod-identity__type { color: var(--pod-muted); font-size: 11px; font-weight: 450; }
+.pod-task-jump { position: relative; }
+.pod-task-jump__active {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pod-rose);
+  box-shadow: 0 0 0 2px var(--pod-canvas);
+}
+
+.pod-chat .pod-welcome {
+  align-items: flex-start;
+  max-width: 408px;
+  gap: 8px;
+  padding: 20px 10px 24px;
+  text-align: left;
+}
+.pod-chat .pod-welcome__avatar {
+  width: 56px;
+  height: 56px;
+  margin-bottom: 4px;
+  border: 0;
+  background: none;
+}
+.pod-chat .pod-welcome__avatar svg { width: 54px; height: 54px; }
+.pod-chat .pod-welcome h3 { font-size: clamp(26px, 5vw, 36px); letter-spacing: -0.035em; }
+.pod-chat .pod-welcome p { max-width: 42ch; font-size: 14px; }
+.pod-chat .pod-suggestions {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  max-width: none;
+  margin-top: 12px;
+  border-top: 1px solid var(--pod-border);
+}
+.pod-chat .pod-suggestion {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 16px;
+  gap: 10px;
+  min-height: 46px;
+  padding: 8px 4px;
+  border: 0;
+  border-bottom: 1px solid var(--pod-border);
+  border-radius: 0;
+  background: transparent;
+  font-size: 14px;
+}
+.pod-chat .pod-suggestion:hover { background: var(--pod-surface); }
+.pod-chat .pod-suggestion__icon { width: 22px; height: 22px; background: none; }
+.pod-chat .pod-suggestion > svg { color: var(--pod-faint); }
+.pod-chat .pod-question {
+  border: 1px solid var(--pod-border-strong);
+  border-radius: 16px 16px 4px 16px;
+  background: var(--pod-surface-2);
+  color: var(--pod-text);
+}
+.pod-chat .pod-reply { align-items: flex-start; }
+.pod-chat .pod-reply__avatar { margin-top: 5px; background: transparent; }
+.pod-chat .pod-answer {
+  padding: 8px 6px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  line-height: 1.65;
+}
+.pod-turn > .pod-turn__date {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.pod-turn__date::before,
+.pod-turn__date::after {
+  content: '';
+  height: 1px;
+  max-width: 48px;
+  flex: 1;
+  background: var(--pod-border-strong);
+}
+
+.pod-window .pod-bar {
+  align-items: flex-end;
+  border-radius: 20px;
+}
+.pod-bar:focus-within { border-color: var(--pod-border-strong); }
+.pod-bar__btn[aria-expanded='true'] { background: var(--pod-surface-3); color: var(--pod-text); }
+.pod-window .pod-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  overflow: visible;
+  padding: 4px 0 10px;
+  transform-origin: bottom left;
+  animation: pod-tools-reveal 170ms cubic-bezier(0.2, 0.8, 0.25, 1) both;
+}
+.pod-window .pod-tools .pod-chip { min-height: 44px; white-space: normal; }
+@keyframes pod-tools-reveal {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.pod-mode {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  margin: 0 0 4px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--pod-rose);
+  font-size: 13px;
+}
+.pod-mode:hover:not(:disabled) { background: var(--pod-rose-soft); }
+.pod-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.pod-send-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-left: 8px;
+  color: var(--pod-muted);
+  font-size: 13px;
+}
+@media (max-width: 640px) {
+  .pod-head--chat { padding-inline: 10px; }
+}
+@media (max-height: 510px) {
+  .pod-chat .pod-welcome { padding: 6px 4px 12px; }
+  .pod-chat .pod-welcome__avatar { display: none; }
+  .pod-chat .pod-suggestions { margin-top: 4px; }
+}

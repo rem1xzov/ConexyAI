@@ -1,6 +1,7 @@
 import { saveBlobFile } from '../utils/download';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isAxiosError } from 'axios';
 import http from '../api/client';
 import type { PodConversation, PodMessage, ReleasePod } from '../types/pods';
 import { usePodDictation } from '../hooks/usePodDictation';
@@ -28,7 +29,6 @@ import {
   PlugIcon,
   PlusIcon,
   SendIcon,
-  SparklesIcon,
   StopIcon,
   UserIcon,
 } from './Icons';
@@ -117,11 +117,15 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   const [task, setTask] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [syncFailed, setSyncFailed] = useState(false);
+  const [sendFailed, setSendFailed] = useState(false);
   const [file, setFile] = useState<File>();
   const [progress, setProgress] = useState(0);
   const [showScroll, setShowScroll] = useState(false);
   const list = useRef<HTMLElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const toolsId = useId();
   const upload = useRef<HTMLInputElement>(null);
   const abort = useRef<AbortController>();
   const serial = useRef(0);
@@ -135,9 +139,12 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
         params: thread ? { thread } : {},
         timeout: 15000,
       });
-      if (n === serial.current) setData(result.data);
+      if (n === serial.current) {
+        setData(result.data);
+        setSyncFailed(false);
+      }
     } catch {
-      if (n === serial.current) setError('retry');
+      if (n === serial.current) setSyncFailed(true);
     }
   }
   useEffect(() => {
@@ -153,7 +160,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
       ++serial.current;
       window.clearTimeout(timer);
     };
-  }, [thread]);
+  }, [thread, url]);
   useEffect(() => {
     if (!thread) return;
     return () => {
@@ -170,11 +177,6 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     observer.observe(el);
     return () => observer.disconnect();
   }, [view]);
-  useEffect(() => {
-    if (view !== 'chat' || !task) return;
-    const timer = window.setTimeout(() => composer.current?.focus(), 80);
-    return () => window.clearTimeout(timer);
-  }, [view, task]);
   const messages = (data?.messages ?? []).filter((m) => m.kind !== 'call' && !m.callId);
   const last = messages[messages.length - 1];
   useEffect(() => {
@@ -210,9 +212,10 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
   const dictation = usePodDictation({ value: draft, setValue: setDraft });
   useEffect(() => {
     request.current = crypto.randomUUID();
+    setSendFailed(false);
   }, [draft, file, task, thread]);
   async function send() {
-    if (busy || !draft.trim()) return;
+    if (busy || abort.current || !draft.trim() || dictation.isTranscribing) return;
     const match =
       /^(?:напомни(?: мне)? через|remind me in)\s+(\d+|час|hour)\s*(минут[уы]?|мин|minutes?|час(?:а|ов)?|hours?|день|дня|дней|days?)?[,.: ]+(.+)$/iu.exec(
         draft.trim(),
@@ -233,6 +236,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     setBusy(true);
     setError('');
     setProgress(0);
+    setSendFailed(false);
     const controller = new AbortController();
     abort.current = controller;
     try {
@@ -259,8 +263,11 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
       request.current = crypto.randomUUID();
       nearEnd.current = true;
       await load();
-    } catch {
-      if (!controller.signal.aborted) setError(file ? 'formats' : 'retry');
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        if (file && isAxiosError(e) && e.response?.status === 400) setError('formats');
+        else setSendFailed(true);
+      }
     } finally {
       setBusy(false);
       abort.current = undefined;
@@ -272,6 +279,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     nearEnd.current = true;
     setShowScroll(false);
     setView(next);
+    setMore(false);
     setError('');
   }
   function openFromMenu(next: string) {
@@ -291,6 +299,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     ++serial.current;
     setFromMenu(false);
     setData(undefined);
+    setSyncFailed(false);
     setDraft('');
     setFile(undefined);
     setTask(false);
@@ -301,6 +310,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     setFromMenu(false);
     setTask(true);
     changeView('chat');
+    window.setTimeout(() => composer.current?.focus(), 80);
   }
   function pickSuggestion(text: string, asTask = false) {
     setFromMenu(false);
@@ -310,36 +320,32 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
     window.setTimeout(() => composer.current?.focus(), 80);
   }
   async function retryMessage(m: PodMessage) {
-    if (busy || m.fileName || m.transcript || m.grantId || m.kind === 'reminder') return;
+    if (busy || m.state !== 'error' || !['chat', 'task'].includes(m.kind) || m.callId) return;
     setBusy(true);
     setError('');
     try {
-      await http.post(url + '/messages', {
-        request: crypto.randomUUID(),
-        prompt: m.prompt,
-        kind: m.kind === 'task' ? 'task' : 'chat',
-        thread: thread || null,
-      });
-      nearEnd.current = true;
-      await load();
-    } catch {
-      setError('retry');
+      await http.post(url + '/messages/' + m.id + '/retry');
+    } catch (e) {
+      // A retry already accepted by another client is reflected in the next refresh.
+      if (!isAxiosError(e) || e.response?.status !== 409) setError('retry');
     } finally {
+      await load();
       setBusy(false);
     }
   }
   const chat = view === 'chat';
   const taskMessages = messages.filter((m) => m.kind !== 'chat');
+  const activeTasks = taskMessages.some((m) => m.state === 'queued' || m.state === 'running');
   const releasePod = !!pod.repo;
   const suggestions = releasePod
     ? [
-        { prompt: l('suggestReleases'), icon: <SparklesIcon size={17} />, task: false },
+        { prompt: l('suggestReleases'), icon: <LightbulbIcon size={17} />, task: false },
         { prompt: l('suggestBuilds'), icon: <CheckSquareIcon size={17} />, task: false },
         { prompt: l('suggestReleaseSummary'), icon: <ClockIcon size={17} />, task: false },
         { prompt: l('suggestReleaseReminder'), icon: <CalendarIcon size={17} />, task: false },
       ]
     : [
-        { prompt: l('suggestCapabilities'), icon: <SparklesIcon size={17} />, task: false },
+        { prompt: l('suggestCapabilities'), icon: <LightbulbIcon size={17} />, task: false },
         { prompt: l('suggestPlan'), icon: <CheckSquareIcon size={17} />, task: false },
         { prompt: l('suggestTask'), icon: <ClockIcon size={17} />, task: true },
         { prompt: l('suggestReminder'), icon: <CalendarIcon size={17} />, task: false },
@@ -410,15 +416,41 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
         <h2 id="pod-title">
           {chat ? (
             <span className="pod-identity pod-identity--static">
-              <PodAvatar value={pod.avatar} size={34} />
-              <span className="pod-name">{pod.name}</span>
+              <PodAvatar value={pod.avatar} size={30} />
+              <span className="pod-identity__text">
+                <span className="pod-name">{pod.name}</span>
+                <span className="pod-identity__type">{l(releasePod ? 'template' : 'personal')}</span>
+              </span>
             </span>
           ) : (
             l(view)
           )}
         </h2>
-        <span aria-hidden="true" />
+        {chat && !thread ? (
+          <button
+            type="button"
+            className="pod-round pod-task-jump"
+            aria-label={l('task')}
+            title={l('task')}
+            onClick={() => {
+              setFromMenu(false);
+              changeView('task');
+            }}
+          >
+            <CheckSquareIcon size={19} />
+            {activeTasks && <span className="pod-task-jump__active" aria-hidden="true" />}
+          </button>
+        ) : <span aria-hidden="true" />}
       </header>
+      {syncFailed && (
+        <div className="pod-alert" role="status">
+          <AlertCircleIcon size={17} />
+          <span>{l(data ? 'syncPaused' : 'syncUnavailable')}</span>
+          <button type="button" className="pod-link" onClick={() => void load()}>
+            {l('retryShort')}
+          </button>
+        </div>
+      )}
       {error && (
         <div className="pod-alert" role="alert">
           <AlertCircleIcon size={17} />
@@ -528,26 +560,29 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
         {chat && data && !last && (
           <div className="pod-welcome">
             <div className="pod-welcome__avatar">
-              <PodAvatar value={pod.avatar} size={96} />
+              <PodAvatar value={pod.avatar} size={54} />
             </div>
             <h3>{l(thread ? 'temporary' : 'welcome')}</h3>
             <p>{l(thread ? 'temporaryHint' : releasePod ? 'releaseWelcomeHint' : 'welcomeHint')}</p>
-            <div className="pod-suggestions">
-              {suggestions.map((s) => (
-                <button
-                  type="button"
-                  key={s.prompt}
-                  className="pod-suggestion"
-                  onClick={() => pickSuggestion(s.prompt, s.task)}
-                >
-                  <span className="pod-suggestion__icon">{s.icon}</span>
-                  <span>{s.prompt}</span>
-                </button>
-              ))}
-            </div>
+            {!thread && (
+              <div className="pod-suggestions" role="group" aria-label={l('suggestionsTitle')}>
+                {suggestions.map((s) => (
+                  <button
+                    type="button"
+                    key={s.prompt}
+                    className="pod-suggestion"
+                    onClick={() => pickSuggestion(s.prompt, s.task)}
+                  >
+                    <span className="pod-suggestion__icon">{s.icon}</span>
+                    <span>{s.prompt}</span>
+                    <ChevronRightIcon size={15} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
-        {chat && !data && !error && (
+        {chat && !data && !syncFailed && !error && (
           <div className="pod-loading" role="status">
             <span className="pod-spinner" aria-hidden="true" />
             <span>{l('loading')}</span>
@@ -566,13 +601,13 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
             </button>
           </div>
         )}
-        {view === 'task' && !data && !error && (
+        {view === 'task' && !data && !syncFailed && !error && (
           <div className="pod-loading" role="status">
             <span className="pod-spinner" aria-hidden="true" />
             <span>{l('loading')}</span>
           </div>
         )}
-        {['schedule', 'memory', 'plugins'].includes(view) && !data && !error && (
+        {['schedule', 'memory', 'plugins'].includes(view) && !data && !syncFailed && !error && (
           <div className="pod-loading" role="status">
             <span className="pod-spinner" aria-hidden="true" />
             <span>{l('loading')}</span>
@@ -589,7 +624,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                 {(!index ||
                   m.kind !== 'chat' ||
                   Date.parse(m.created) - Date.parse(items[index - 1].created) > 600000) && (
-                  <small>
+                  <small className="pod-turn__date">
                     {new Date(m.created).toLocaleString(i18n.language, {
                       dateStyle: 'short',
                       timeStyle: 'short',
@@ -684,19 +719,11 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                         {l('priority')}
                       </button>
                     )}
-                    {m.state === 'error' &&
-                      m.kind !== 'reminder' &&
-                      !m.fileName &&
-                      !m.transcript &&
-                      !m.grantId && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void retryMessage(m)}
-                        >
-                          {l('retryShort')}
-                        </button>
-                      )}
+                    {m.state === 'error' && ['chat', 'task'].includes(m.kind) && !m.callId && (
+                      <button type="button" disabled={busy} onClick={() => void retryMessage(m)}>
+                        {l('retryShort')}
+                      </button>
+                    )}
                     {['running', 'queued'].includes(m.state) && (
                       <button
                         type="button"
@@ -735,7 +762,16 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
         )}
       </main>
       {(chat || view === 'task') && (
-        <div className={'pod-compose' + (view === 'task' ? ' pod-compose--task' : '')}>
+        <div
+          className={'pod-compose' + (view === 'task' ? ' pod-compose--task' : '')}
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape' || !more || thread) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setMore(false);
+            moreButton.current?.focus();
+          }}
+        >
           {view === 'task' && taskMessages.length > 0 && (
             <button type="button" className="pod-btn pod-btn--primary pod-btn--block" onClick={startTask}>
               <PlusIcon size={18} />
@@ -744,8 +780,8 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
           )}
           {chat && (
             <>
-              {!thread && (more || task) && (
-                <div className="pod-tools">
+              {!thread && more && (
+                <div id={toolsId} className="pod-tools" role="group" aria-label={l('more')}>
                   <button
                     type="button"
                     className="pod-chip"
@@ -759,7 +795,12 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                     type="button"
                     className="pod-chip"
                     aria-pressed={task}
-                    onClick={() => setTask(!task)}
+                    onClick={() => {
+                      setTask(!task);
+                      setMore(false);
+                      if (task) moreButton.current?.focus();
+                      else composer.current?.focus();
+                    }}
                   >
                     <CheckSquareIcon size={15} />
                     {l('asTask')}
@@ -772,6 +813,22 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                   >
                     <CalendarIcon size={15} />
                     {l('remind')}
+                  </button>
+                </div>
+              )}
+              {task && !more && (
+                <button type="button" className="pod-mode" onClick={() => setTask(false)} disabled={busy}>
+                  <CheckSquareIcon size={16} />
+                  <span>{l('asTask')}</span>
+                  <CloseIcon size={14} />
+                  <span className="pod-sr-only"> ({l('exitTaskMode')})</span>
+                </button>
+              )}
+              {sendFailed && (
+                <div className="pod-send-error" role="alert">
+                  <span>{l('sendFailed')}</span>
+                  <button type="button" className="pod-link" onClick={() => void send()}>
+                    {l('retryShort')}
                   </button>
                 </div>
               )}
@@ -829,9 +886,11 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                 <button
                   type="button"
                   className="pod-bar__btn"
+                  ref={moreButton}
                   disabled={busy || dictation.isRecording}
                   aria-label={l(thread ? 'attach' : 'more')}
-                  aria-expanded={more}
+                  aria-expanded={thread ? undefined : more}
+                  aria-controls={!thread && more ? toolsId : undefined}
                   title={l(thread ? 'attach' : 'more')}
                   onClick={() => (thread ? upload.current?.click() : setMore(!more))}
                 >
@@ -856,6 +915,7 @@ export function PersonalPod({ plugins, pod, back, profile, settings, releases }:
                       e.key === 'Enter' &&
                       !e.shiftKey &&
                       !e.nativeEvent.isComposing &&
+                      !dictation.isTranscribing &&
                       !dictation.isRecording &&
                       matchMedia('(pointer:fine)').matches
                     ) {
