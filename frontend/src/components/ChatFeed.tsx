@@ -8,6 +8,7 @@ import { prefersReducedMotion } from '../motion/motionConfig';
 
 interface ChatFeedProps {
   session: ChatSession | null;
+  isMobile?: boolean;
   nickname?: string | null;
   onRegenerate?: (assistantMessageId: string) => void;
   onEditMessage?: (messageId: string, newContent: string) => void;
@@ -40,6 +41,7 @@ interface ChatFeedProps {
 
 export function ChatFeed({
   session,
+  isMobile = false,
   nickname,
   onRegenerate,
   onEditMessage,
@@ -245,7 +247,8 @@ export function ChatFeed({
     if (answerStarted) {
       if (!answerStartedRef.current) {
         answerStartedRef.current = true;
-        revealAnswerStart();
+        // The first token must not steal the viewport after a manual scroll or selection.
+        if (pinnedRef.current) revealAnswerStart();
       }
       // Ответ растёт ниже зафиксированного вида: кнопка «вниз» должна честно появляться.
       const el = scrollRef.current;
@@ -343,6 +346,7 @@ export function ChatFeed({
           <MessageBubble
             key={m.id}
             message={m}
+            isMobile={isMobile}
             onRegenerate={onRegenerate}
             onEditMessage={onEditMessage}
             onBeginEdit={onBeginEdit}

@@ -1,0 +1,45 @@
+/* A static status marker: no competing activity animation after Stop. */
+.msg-stop-mobile {
+  display: grid;
+  justify-items: start;
+  margin-top: 14px;
+}
+.msg-stop-mobile__label {
+  align-items: center;
+  justify-self: stretch;
+  color: var(--muted);
+  display: flex;
+  font-size: 13px;
+  gap: 10px;
+  line-height: 1.4;
+  text-align: center;
+}
+.msg-stop-mobile__label::before,
+.msg-stop-mobile__label::after {
+  border-top: 1px solid var(--border);
+  content: '';
+  flex: 1;
+}
+.msg-stop-mobile__retry {
+  align-items: center;
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 6px;
+  line-height: 1.25;
+  margin-top: 8px;
+  min-height: 44px;
+  padding: 5px 10px;
+}
+.msg-stop-mobile__retry svg {
+  flex-shrink: 0;
+}
+.msg-stop-mobile__retry:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

@@ -100,7 +100,7 @@ export function fileToAttachment(
     const comma = dataUrl.indexOf(',');
     const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
     onProgress?.(1);
-    return prepareAttachment(file.name, base64, declaredMime(file));
+    return prepareAttachment(file.name, base64, attachmentFileMime(file));
   });
 }
 
@@ -214,7 +214,7 @@ export class UnsupportedImageError extends Error {
 }
 
 /** `file.type` when the browser actually knows it, otherwise the type implied by the extension. */
-function declaredMime(file: File): string {
+export function attachmentFileMime(file: File): string {
   const type = (file.type || '').trim().toLowerCase();
   if (type && type !== 'application/octet-stream') return type;
   return EXT_TO_MIME[extensionOf(file.name)] ?? 'application/octet-stream';

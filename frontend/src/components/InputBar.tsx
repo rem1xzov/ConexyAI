@@ -5,6 +5,7 @@ import type { ConexyModel, ReasoningEffort, SendOutcome, TaskAttachment } from '
 import {
   MAX_TOTAL_ATTACHMENT_BYTES,
   attachmentBytes,
+  attachmentFileMime,
   estimateRequestBytes,
   fileToAttachment,
   formatMegabytes,
@@ -24,8 +25,10 @@ import { isMobileApp, nativeSpeech } from '../utils/mobile';
 import { ModelPicker } from './ModelPicker';
 import { BottomSheet } from './BottomSheet';
 import { triggerHaptic } from '../utils/haptics';
+import { rememberDraftAttachmentPreview } from '../utils/attachmentDraftPreview';
 import { SkillsDialog } from './SkillsDialog';
-import { VoiceWaveIcon, MicIcon, PlusIcon, SendIcon, StopIcon, UploadIcon, PhotoIcon, CameraIcon, CodeIcon, CloseIcon, LightbulbIcon } from './Icons';
+import { VoiceWaveIcon, MicIcon, PlusIcon, SendIcon, StopIcon, UploadIcon, PhotoIcon, CameraIcon, CodeIcon, CloseIcon, LightbulbIcon, FileIcon } from './Icons';
+import './InputBarAttachments.css';
 
 const MAX_ATTACHMENTS = 10;
 
@@ -46,27 +49,6 @@ const VOICE_TRANSIENT_ATTEMPTS = 3;
 // даём одну тихую попытку и на второй сбой сразу начинаем запись для серверного распознавания.
 const BROWSER_TRANSIENT_ATTEMPTS = 2;
 
-// ATTACHMENT_SPINNER: добавлено 2026-09-28
-/**
- * Сколько индикатор загрузки вложения держится на экране минимум.
- *
- * Файл читается локально, и маленькая фотография готова за пару миллисекунд: React успевал
- * схлопнуть обновления состояния, и колесико не показывалось вообще. Полсекунды — порог, на
- * котором загрузка успевает «прочитаться» глазом и не выглядит миганием.
- */
-const MIN_ATTACHMENT_SPINNER_MS = 500;
-
-/** Отдаёт управление браузеру, чтобы состояние «загружается» успело отрисоваться. */
-function nextPaint(): Promise<void> {
-  return new Promise((resolve) => {
-    window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
-  });
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
 // ATTACHMENT_UPLOAD: добавлено 2026-09-27
 /**
  * Вложение в композере. Пока готовится base64, `previewFile` уже можно показать в миниатюре.
@@ -76,27 +58,47 @@ type DraftAttachment = TaskAttachment & {
   id: string;
   loading: boolean;
   previewFile?: File;
-  // ATTACHMENT_PROGRESS: доля прочитанного файла (0..1) — из неё рисуется ползунок загрузки.
+  // Bytes read from disk, before image normalization. This is not a network upload.
   progress?: number;
 };
+
+const previewLeases = new WeakMap<File, { url: string; count: number }>();
+
+function leaseDraftImage(file: File): { url: string; release: () => void } {
+  const entry = previewLeases.get(file) ?? { url: URL.createObjectURL(file), count: 0 };
+  previewLeases.set(file, entry);
+  entry.count++;
+  let released = false;
+  return {
+    url: entry.url,
+    release: () => {
+      if (released) return;
+      released = true;
+      if (--entry.count === 0) {
+        previewLeases.delete(file);
+        URL.revokeObjectURL(entry.url);
+      }
+    },
+  };
+}
 
 function DraftAttachmentImage({ attachment }: { attachment: DraftAttachment }) {
   const img = useRef<HTMLImageElement>(null);
   const file = attachment.previewFile;
   useLayoutEffect(() => {
     if (!file || !img.current) return;
-    // The browser holds the Blob until this exact URL is revoked. Bind it to the displayed
-    // image, not the async send: a failed send can render its prepared bytes again.
-    const url = URL.createObjectURL(file);
-    img.current.src = url;
-    return () => URL.revokeObjectURL(url);
+    const lease = leaseDraftImage(file);
+    img.current.src = lease.url;
+    return lease.release;
   }, [file]);
   return (
     <img
       ref={img}
       src={file ? undefined : `data:${attachment.contentType};base64,${attachment.contentBase64}`}
       alt={attachment.fileName}
-      className="inputbar-thumb__img"
+      className="inputbar-draft-tile__image"
+      decoding="async"
+      loading="lazy"
     />
   );
 }
@@ -204,7 +206,7 @@ export function InputBar({
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   // Picker, paste and drop can all reserve files before React commits the next render.
   const attachmentsRef = useRef<DraftAttachment[]>([]);
-  const uploadsRef = useRef(new Map<string, { bytes: number; controller: AbortController }>());
+  const uploadsRef = useRef(new Map<string, { bytes: number; controller: AbortController; started: boolean }>());
   const nextAttachmentId = useRef(0);
   const draftVersion = useRef(0);
   const composerMounted = useRef(false);
@@ -217,7 +219,10 @@ export function InputBar({
   }, []);
   const resetAttachments = useCallback(() => {
     draftVersion.current++;
-    for (const upload of uploadsRef.current.values()) upload.controller.abort();
+    for (const [id, upload] of uploadsRef.current) {
+      upload.controller.abort();
+      if (!upload.started) uploadsRef.current.delete(id);
+    }
     changeAttachments(() => []);
   }, [changeAttachments]);
   useLayoutEffect(() => {
@@ -520,14 +525,21 @@ export function InputBar({
     // заполняла уже очищенное поле, а поздний финал нативного распознавателя затирал новый ввод.
     stopDictationForSend();
     const sentFrom = draftVersion.current;
-    // Keep only prepared bytes for a possible restore. The original File and its displayed
-    // object URL are no longer needed, and shouldn't wait for the request to settle.
+    // Keep only prepared bytes for a possible restore; the optimistic bubble only borrows a
+    // short-lived preview, keyed to the exact payload object and never serialized.
     const pending = currentAttachments.map(({ id, fileName, contentType, contentBase64 }) => ({
       id, fileName, contentType, contentBase64, loading: false,
     }));
     const payload = pending.map(({ fileName, contentType, contentBase64 }) => ({
       fileName, contentType, contentBase64,
     }));
+    const sentPreviews = payload.flatMap((item, index) => {
+      const file = currentAttachments[index].previewFile;
+      if (!file || !item.contentType.startsWith('image/')) return [];
+      const lease = leaseDraftImage(file);
+      rememberDraftAttachmentPreview(item, lease.url);
+      return [lease];
+    });
     triggerHaptic('light');
     setValue('');
     changeAttachments(() => []);
@@ -543,6 +555,8 @@ export function InputBar({
       outcome = await onSend(prompt, payload);
     } catch {
       outcome = { ok: false };
+    } finally {
+      for (const lease of sentPreviews) lease.release();
     }
     if (outcome && outcome.ok === false && currentDraft(sentFrom)) {
       // Keep whatever the user typed meanwhile; only an empty composer gets the text back.
@@ -602,9 +616,15 @@ export function InputBar({
     // чтения — а не после загрузки всего запроса на сервер.
     const oversized: string[] = [];
     const addedTo = draftVersion.current;
-    // ATTACHMENT_SPINNER: порог видимости индикатора считается на ВСЮ пачку, а не на каждый файл —
-    // иначе десять фотографий держали бы отправку полсекунды каждая.
-    const batchStartedAt = performance.now();
+    if (!currentDraft(addedTo)) return;
+    const existing = attachmentsRef.current;
+    const batch: Array<{ file: File; draft: DraftAttachment; controller: AbortController }> = [];
+    // Reservations include queued and cancelled-but-not-yet-settled reads. A second picker/drop
+    // in the same frame still sees the first batch and cannot go past the shared cap.
+    let reservedBytes = Array.from(uploadsRef.current.values()).reduce((sum, entry) => sum + entry.bytes, 0);
+    reservedBytes += existing.reduce((sum, a) => a.loading ? sum : sum + Math.max(
+      attachmentBytes([a]), a.previewFile?.size ?? 0,
+    ), 0);
 
     for (const file of Array.from(files)) {
       if (!currentDraft(addedTo)) return;
@@ -614,61 +634,73 @@ export function InputBar({
         rejected.push(file.name);
         continue;
       }
-      const current = attachmentsRef.current;
-      if (current.length >= MAX_ATTACHMENTS) {
+      if (existing.length + batch.length >= MAX_ATTACHMENTS) {
         setLimitHint(true);
         window.setTimeout(() => setLimitHint(false), 2500);
         break;
       }
-      // Count all still-running reads (even a recently removed one while its cancellation
-      // settles), and the larger of the encoded payload or original file kept for its preview.
-      const readingBytes = Array.from(uploadsRef.current.values()).reduce((sum, upload) => sum + upload.bytes, 0);
-      const readyBytes = current.reduce((sum, a) => a.loading ? sum : sum + Math.max(
-        attachmentBytes([a]), a.previewFile?.size ?? 0,
-      ), 0);
-      if (readingBytes + readyBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+      if (reservedBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
         oversized.push(file.name);
         continue;
       }
 
       // Сразу показываем вложение: у картинок — мгновенное превью из object URL, у остальных —
       // заглушка с именем. Так видно, что файл принят, ещё до чтения его содержимого.
+      const contentType = attachmentFileMime(file);
       const draft: DraftAttachment = {
         id: String(++nextAttachmentId.current),
         fileName: file.name,
-        contentType: file.type || 'application/octet-stream',
+        contentType,
         contentBase64: '',
         loading: true,
-        previewFile: file.type.startsWith('image/') ? file : undefined,
-        progress: 0,
+        previewFile: contentType.startsWith('image/') ? file : undefined,
       };
       const controller = new AbortController();
-      uploadsRef.current.set(draft.id, { bytes: file.size, controller });
-      changeAttachments((prev) => [...prev, draft]);
+      batch.push({ file, draft, controller });
+      uploadsRef.current.set(draft.id, { bytes: file.size, controller, started: false });
+      reservedBytes += file.size;
+    }
 
+    setMenuOpen(false);
+    if (batch.length > 0) {
+      // Mount all accepted tiles at once. Preparation stays serial within a batch, so a pick
+      // of ten large photos doesn't decode and normalize all of them at the same time.
+      changeAttachments((prev) => [...prev, ...batch.map(({ draft }) => draft)]);
+    }
+    for (const { file, draft, controller } of batch) {
       try {
-        // ATTACHMENT_SPINNER: сначала даём браузеру нарисовать состояние загрузки, и только потом
-        // читаем файл. Иначе на быстром чтении пользователь не видел никакого индикатора.
-        await nextPaint();
-        if (!currentDraft(addedTo) || controller.signal.aborted) continue;
+        const reservation = uploadsRef.current.get(draft.id);
+        if (!currentDraft(addedTo) || controller.signal.aborted || !reservation) continue;
+        reservation.started = true;
         const ready = await fileToAttachment(file, (fraction) => {
           if (!currentDraft(addedTo) || controller.signal.aborted) return;
-          // ATTACHMENT_PROGRESS: обновляем только само вложение; остальные могут уже быть готовы.
-          changeAttachments((prev) =>
-            prev.map((a) => (a.id === draft.id ? { ...a, progress: fraction } : a)),
-          );
+          // Round to small steps to avoid a whole composer render for every read event.
+          const progress = Math.max(0.06, Math.min(0.94, Math.floor(fraction * 20) / 20));
+          changeAttachments((prev) => {
+            const item = prev.find((a) => a.id === draft.id);
+            if (!item || item.progress === progress) return prev;
+            return prev.map((a) => (a.id === draft.id ? { ...a, progress } : a));
+          });
         }, controller.signal);
 
-        // ATTACHMENT_SPINNER: индикатор должен быть виден, а не мигать: додерживаем пачку до
-        // минимального времени показа.
-        const elapsed = performance.now() - batchStartedAt;
-        if (elapsed < MIN_ATTACHMENT_SPINNER_MS) await sleep(MIN_ATTACHMENT_SPINNER_MS - elapsed);
-
         if (!currentDraft(addedTo) || controller.signal.aborted) continue;
+        const retainedBytes = Math.max(attachmentBytes([ready]), draft.previewFile?.size ?? 0);
+        if (retainedBytes > reservation.bytes) {
+          // Normalization can grow a photo. Keep later queued reservations within the same cap.
+          const preparingBytes = Array.from(uploadsRef.current.values()).reduce((sum, entry) => sum + entry.bytes, 0);
+          const preparedBytes = attachmentsRef.current.reduce((sum, a) => a.loading ? sum : sum + Math.max(
+            attachmentBytes([a]), a.previewFile?.size ?? 0,
+          ), 0);
+          if (preparedBytes + preparingBytes - reservation.bytes + retainedBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+            oversized.push(file.name);
+            changeAttachments((prev) => prev.filter((a) => a.id !== draft.id));
+            continue;
+          }
+        }
         changeAttachments((prev) =>
           prev.map((a) =>
             a.id === draft.id
-              ? { ...ready, id: draft.id, loading: false, previewFile: draft.previewFile, progress: 1 }
+              ? { ...ready, id: draft.id, loading: false, previewFile: draft.previewFile }
               : a,
           ),
         );
@@ -684,7 +716,6 @@ export function InputBar({
     }
 
     if (!currentDraft(addedTo)) return;
-    setMenuOpen(false);
     const problems: string[] = [];
     if (rejected.length > 0) problems.push(t('input.unsupportedFiles', { names: rejected.join(', ') }));
     if (unsupportedImages.length > 0) {
@@ -707,7 +738,11 @@ export function InputBar({
   const uploading = attachments.some((a) => a.loading);
 
   function removeAttachment(id: string) {
-    uploadsRef.current.get(id)?.controller.abort();
+    const upload = uploadsRef.current.get(id);
+    if (upload) {
+      upload.controller.abort();
+      if (!upload.started) uploadsRef.current.delete(id);
+    }
     changeAttachments((prev) => prev.filter((a) => a.id !== id));
   }
 
@@ -1534,41 +1569,35 @@ export function InputBar({
         {/* ATTACHMENT_UPLOAD: превью живёт ВНУТРИ композера (как в Gemini), а не отдельной полосой
             над ним: так видно, что фото прикреплено к сообщению, а не висит само по себе. */}
         {attachments.length > 0 && (
-          <div className="inputbar__attachments">
-            {attachments.map((a) => (
-              <div key={a.id} className="inputbar-thumb">
-                <div className="inputbar-thumb__media">
-                  {a.contentType.startsWith('image/') ? (
-                    <DraftAttachmentImage attachment={a} />
-                  ) : (
-                    <div className="inputbar-thumb__file">📄</div>
-                  )}
-                </div>
-                <div className="inputbar-thumb__name" title={a.fileName}>{a.fileName}</div>
-                {a.loading && (
-                  <div className="inputbar-thumb__loading" role="status" aria-label={t('input.uploading')}>
-                    <span className="inputbar-thumb__spinner" aria-hidden="true" />
-                    {/* ATTACHMENT_SPINNER: и колесо, и процент — чтобы загрузка была видна,
-                        а не просто «что-то произошло». */}
-                    <span className="inputbar-thumb__percent">{Math.round((a.progress ?? 0) * 100)}%</span>
-                    <div className="inputbar-thumb__bar" aria-hidden="true">
-                      <span
-                        className="inputbar-thumb__bar-fill"
-                        style={{ width: `${Math.round((a.progress ?? 0) * 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-                <button
-                  className="inputbar-thumb__remove"
-                  onClick={() => removeAttachment(a.id)}
-                  aria-label={t('input.removeFile', { name: a.fileName })}
-                  type="button"
+          <div className="inputbar__attachments inputbar__draft-attachments" data-no-drawer-swipe>
+            {attachments.map((a) => {
+              const isImage = a.contentType.startsWith('image/');
+              return (
+                <div
+                  key={a.id}
+                  className={`inputbar-draft-tile ${isImage ? 'inputbar-draft-tile--image' : 'inputbar-draft-tile--file'}`}
+                  title={a.fileName}
                 >
-                  <CloseIcon size={11} />
-                </button>
-              </div>
-            ))}
+                  <div className="inputbar-draft-tile__media">
+                    {isImage ? <DraftAttachmentImage attachment={a} /> : <FileIcon size={18} aria-hidden="true" />}
+                  </div>
+                  <div className="inputbar-draft-tile__name">{a.fileName}</div>
+                  {a.loading && (
+                    <span className="inputbar-draft-tile__progress" role="status" aria-label={t('input.uploading')}>
+                      <span style={{ transform: `scaleX(${a.progress ?? 0.06})` }} aria-hidden="true" />
+                    </span>
+                  )}
+                  <button
+                    className="inputbar-draft-tile__remove"
+                    onClick={() => removeAttachment(a.id)}
+                    aria-label={t('input.removeFile', { name: a.fileName })}
+                    type="button"
+                  >
+                    <span><CloseIcon size={11} /></span>
+                  </button>
+                </div>
+              );
+            })}
           </div>
         )}
 

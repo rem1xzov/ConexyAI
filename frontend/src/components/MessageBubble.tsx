@@ -10,7 +10,7 @@ import { triggerHaptic } from '../utils/haptics';
 import { ConexyLogo } from './ConexyLogo';
 import { ThinkingStep } from './ThinkingStep';
 import { VisionGallery } from './VisionGallery';
-import { AttachmentGrid } from './AttachmentGrid';
+import { AttachmentGrid, SentAttachmentRail } from './AttachmentGrid';
 import { AgentTimeline, feedSummary } from './AgentTimeline';
 import { blocksFromLegacy, isTerminalToolStatus } from '../utils/turnBlocks';
 import { TodoPanel } from './TodoPanel';
@@ -22,10 +22,13 @@ import { MessageExtras } from './ChatExtras';
 import { DeviceTurnExtras, DeviceQuestionCards } from './DeviceTurnExtras';
 import { StatusLane } from './motion/StatusLane';
 import { VariantPager } from './VariantPager';
-import { CopyIcon, EditIcon, ShareIcon, TextSelectIcon } from './Icons';
+import { CopyIcon, EditIcon, RefreshIcon, ShareIcon, TextSelectIcon } from './Icons';
+import './MessageStop.css';
 
 interface MessageBubbleProps {
   message: ChatMessage;
+  /** Supplied by the feed once so historical bubbles need no media-query listeners. */
+  isMobile?: boolean;
   onRegenerate?: (assistantMessageId: string) => void;
   onEditMessage?: (messageId: string, newContent: string) => void;
   // COMPOSER_EDIT: добавлено 2026-10-01 — на телефоне редактирование уезжает в поле ввода
@@ -97,6 +100,7 @@ function useTurnStart(messageId: string, status: ChatMessage['status'], createdA
 
 function MessageBubbleBase({
   message,
+  isMobile = false,
   onRegenerate,
   onEditMessage,
   onBeginEdit,
@@ -207,7 +211,7 @@ function MessageBubbleBase({
   // OPENCODE_MOTION: единый motion-язык для ВСЕХ моделей (Flash/Pro/Coder/Cowork): вместо пилюли
   // с кружком — полоса статуса с шиммером, и Flash больше не исключён из неё.
   const actionPill =
-    currentAction && currentAction.stage !== 'idle' && currentAction.label
+    streaming && currentAction && currentAction.stage !== 'idle' && currentAction.label
       ? { label: currentAction.label }
       : null;
   // LIVE_ACTIVITY: пока ход идёт, сервер присылает текущую фазу в `currentAction`. Показываем её
@@ -242,6 +246,8 @@ function MessageBubbleBase({
       ? statusPill.label
       : null;
   const showActions = message.status !== 'streaming';
+  const stopped = message.status === 'stopped';
+  const directRetry = isMobile && isLast && !dimmed && stopped ? onRegenerate : undefined;
   // FILE_CARDS: files the agent wrote during this turn, derived from its logs and editor events.
   const logs = message.logs;
   const files = useMemo(
@@ -363,84 +369,91 @@ function MessageBubbleBase({
 
   // User message: pushed to the right edge of the centered column.
   if (isUser) {
+    const showUserBubble = !isMobile || editing || content.trim().length > 0 || attachments.length === 0;
     return (
       <div className={`w-full max-w-3xl mx-auto my-4 flex flex-col items-end px-2${enterMotion ? ' msg-enter' : ''}${dimmed ? ' msg--dimmed' : ''}`}>
-        <div
-          className={`user-bubble relative chat-surface rounded-2xl px-4 py-2.5 shadow-sm ${editing ? 'w-full max-w-[85%]' : 'w-fit max-w-[85%]'}`}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            setMenuOpen(true);
-          }}
-          onTouchStart={(event) => {
-            const touch = event.touches[0];
-            if (touch) beginPress(touch.clientX, touch.clientY);
-          }}
-          onTouchMove={(event) => {
-            const touch = event.touches[0];
-            if (touch) movePress(touch.clientX, touch.clientY);
-          }}
-          onTouchEnd={cancelPress}
-          onTouchCancel={cancelPress}
-        >
-          {attachments.length > 0 && !editing && <AttachmentGrid attachments={attachments} />}
-          {editing ? (
-            <div className="w-full min-w-0">
-              <textarea
-                className="w-full min-w-0 chat-input rounded-lg px-3 py-2 text-base leading-relaxed outline-none resize-y"
-                rows={3}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={handleEditKeyDown}
-                autoFocus
-              />
-              <div className="flex justify-end gap-2 mt-2">
-                <button
-                  className="px-2.5 py-1 rounded-md text-xs chat-btn"
-                  onClick={cancelEdit}
-                >
-                  {t('common.cancel')}
+        {isMobile && attachments.length > 0 && !editing && (
+          <SentAttachmentRail attachments={attachments} />
+        )}
+
+        {showUserBubble && (
+          <div
+            className={`user-bubble relative chat-surface rounded-2xl px-4 py-2.5 shadow-sm ${editing ? 'w-full max-w-[85%]' : 'w-fit max-w-[85%]'}`}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setMenuOpen(true);
+            }}
+            onTouchStart={(event) => {
+              const touch = event.touches[0];
+              if (touch) beginPress(touch.clientX, touch.clientY);
+            }}
+            onTouchMove={(event) => {
+              const touch = event.touches[0];
+              if (touch) movePress(touch.clientX, touch.clientY);
+            }}
+            onTouchEnd={cancelPress}
+            onTouchCancel={cancelPress}
+          >
+            {!isMobile && attachments.length > 0 && !editing && <AttachmentGrid attachments={attachments} />}
+            {editing ? (
+              <div className="w-full min-w-0">
+                <textarea
+                  className="w-full min-w-0 chat-input rounded-lg px-3 py-2 text-base leading-relaxed outline-none resize-y"
+                  rows={3}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={handleEditKeyDown}
+                  autoFocus
+                />
+                <div className="flex justify-end gap-2 mt-2">
+                  <button
+                    className="px-2.5 py-1 rounded-md text-xs chat-btn"
+                    onClick={cancelEdit}
+                  >
+                    {t('common.cancel')}
+                  </button>
+                  <button
+                    className="px-2.5 py-1 rounded-md text-xs chat-btn-accent disabled:opacity-40"
+                    onClick={commitEdit}
+                    disabled={!draft.trim()}
+                  >
+                    {t('common.send')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div ref={contentRef} className="whitespace-pre-wrap text-base leading-relaxed break-words">{content}</div>
+            )}
+
+            {menuOpen && (
+              <div className="message-menu" ref={menuRef} role="menu">
+                <button type="button" role="menuitem" className="message-menu__item" onClick={() => void menuCopy()}>
+                  <CopyIcon size={18} />
+                  <span>{menuCopied ? t('message.copied') : t('message.copy')}</span>
+                </button>
+                <button type="button" role="menuitem" className="message-menu__item" onClick={menuSelectText}>
+                  <TextSelectIcon size={18} />
+                  <span>{t('message.selectText')}</span>
                 </button>
                 <button
-                  className="px-2.5 py-1 rounded-md text-xs chat-btn-accent disabled:opacity-40"
-                  onClick={commitEdit}
-                  disabled={!draft.trim()}
+                  type="button"
+                  role="menuitem"
+                  className="message-menu__item"
+                  onClick={menuEdit}
+                  disabled={!isLastUserMessage}
+                  title={isLastUserMessage ? undefined : t('message.editLastOnly')}
                 >
-                  {t('common.send')}
+                  <EditIcon size={18} />
+                  <span>{t('message.edit')}</span>
+                </button>
+                <button type="button" role="menuitem" className="message-menu__item" onClick={() => void menuShare()}>
+                  <ShareIcon size={18} />
+                  <span>{t('message.share')}</span>
                 </button>
               </div>
-            </div>
-          ) : (
-            <div ref={contentRef} className="whitespace-pre-wrap text-base leading-relaxed break-words">{content}</div>
-          )}
-
-          {menuOpen && (
-            <div className="message-menu" ref={menuRef} role="menu">
-              <button type="button" role="menuitem" className="message-menu__item" onClick={() => void menuCopy()}>
-                <CopyIcon size={18} />
-                <span>{menuCopied ? t('message.copied') : t('message.copy')}</span>
-              </button>
-              <button type="button" role="menuitem" className="message-menu__item" onClick={menuSelectText}>
-                <TextSelectIcon size={18} />
-                <span>{t('message.selectText')}</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className="message-menu__item"
-                onClick={menuEdit}
-                disabled={!isLastUserMessage}
-                title={isLastUserMessage ? undefined : t('message.editLastOnly')}
-              >
-                <EditIcon size={18} />
-                <span>{t('message.edit')}</span>
-              </button>
-              <button type="button" role="menuitem" className="message-menu__item" onClick={() => void menuShare()}>
-                <ShareIcon size={18} />
-                <span>{t('message.share')}</span>
-              </button>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
         {message.branches && message.branches.length > 1 && (
           <VariantPager
@@ -529,15 +542,33 @@ function MessageBubbleBase({
 
       {/* CONTINUE_GENERATION: the stop marker is derived from the status, not baked into the
           text, so the stored content stays exactly the partial answer to resume from. */}
-      {message.status === 'stopped' && <div className="msg-stopped">{t('agent.generationStopped')}</div>}
-      {hasIncompleteArtifact && message.status !== 'stopped' && (
+      {stopped && (
+        isMobile ? (
+          <div className="msg-stop-mobile">
+            <div className="msg-stop-mobile__label" role="status">{t('message.answerStopped')}</div>
+            {directRetry && (
+              <button
+                type="button"
+                className="msg-stop-mobile__retry"
+                onClick={() => directRetry(message.id)}
+              >
+                <RefreshIcon size={15} />
+                {t('message.retryAnswer')}
+              </button>
+            )}
+          </div>
+        ) : <div className="msg-stopped">{t('agent.generationStopped')}</div>
+      )}
+      {hasIncompleteArtifact && !stopped && (
         <div className="msg-stopped msg-stopped--error">{t('render.artifactInterruptedHint')}</div>
       )}
 
       {showActions && (
         <MessageActions
           content={exportContent}
-          onRegenerate={isLast && onRegenerate ? () => onRegenerate(message.id) : undefined}
+          onRegenerate={isLast && onRegenerate && !directRetry && !(isMobile && stopped && dimmed)
+            ? () => onRegenerate(message.id)
+            : undefined}
           onContinue={
             (message.status === 'stopped' || hasIncompleteArtifact) && onContinue
               ? () => onContinue(message.id)

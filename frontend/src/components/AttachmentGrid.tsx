@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { MessageAttachment } from '../types/chat';
 import { loadOriginal } from '../utils/attachmentStore';
+import { registerSheetBack } from '../motion/sheetBackStack';
 import { downloadAttachment, openAttachment } from '../utils/openAttachment';
 import { ChevronDownIcon, CloseIcon, DownloadIcon, FileIcon } from './Icons';
+import './AttachmentGrid.css';
 
 function originalLoader(attachment: MessageAttachment): () => Promise<Blob | undefined> {
   return () => (attachment.originalId ? loadOriginal(attachment.originalId) : Promise.resolve(undefined));
@@ -18,6 +21,14 @@ const MAX_TILES = 4;
 
 interface AttachmentGridProps {
   attachments: MessageAttachment[];
+}
+
+interface ViewerPosition {
+  trigger: HTMLButtonElement;
+  feed: HTMLElement | null;
+  top: number;
+  rail: HTMLDivElement | null;
+  left: number;
 }
 
 function imageLayoutModifier(imageCount: number): string {
@@ -45,6 +56,10 @@ interface LightboxProps {
 function Lightbox({ images, index, onClose, onNavigate }: LightboxProps) {
   const { t } = useTranslation();
   const current = images[index];
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   // ATTACHMENT_ORIGINALS: во весь экран показываем оригинал, а не превью 320px; пока он читается — превью.
   const [originalUrl, setOriginalUrl] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
@@ -65,6 +80,8 @@ function Lightbox({ images, index, onClose, onNavigate }: LightboxProps) {
       }
       url = URL.createObjectURL(blob);
       setOriginalUrl(url);
+    }).catch(() => {
+      if (!cancelled) setMissing(true);
     });
     return () => {
       cancelled = true;
@@ -72,39 +89,57 @@ function Lightbox({ images, index, onClose, onNavigate }: LightboxProps) {
     };
   }, [current]);
 
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') onClose();
-      else if (e.key === 'ArrowLeft') onNavigate((index - 1 + images.length) % images.length);
-      else if (e.key === 'ArrowRight') onNavigate((index + 1) % images.length);
+  // The full-screen viewer belongs to the top layer, not an animating message or
+  // the translated drawer surface. A native modal keeps the chat behind it inert.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    const nativeModal = typeof dialog.showModal === 'function';
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); onCloseRef.current(); }
+    };
+    if (nativeModal) dialog.showModal();
+    else {
+      dialog.setAttribute('open', '');
+      window.addEventListener('keydown', closeOnEscape);
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [index, images.length, onClose, onNavigate]);
-
-  // The viewer is modal: freeze the page behind it so scrolling does not leak through.
-  useEffect(() => {
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    const unregisterBack = registerSheetBack(() => onCloseRef.current());
+    closeRef.current?.focus({ preventScroll: true });
     return () => {
-      document.body.style.overflow = previous;
+      unregisterBack();
+      if (nativeModal) { if (dialog.open) dialog.close(); }
+      else {
+        dialog.removeAttribute('open');
+        window.removeEventListener('keydown', closeOnEscape);
+      }
     };
   }, []);
 
   if (!current) return null;
 
-  return (
-    <div
-      className="attachment-lightbox"
-      role="dialog"
-      aria-modal="true"
+  return createPortal(
+    <dialog
+      ref={dialogRef}
+      className="attachment-lightbox attachment-lightbox--modal"
       aria-label={current.fileName}
+      aria-modal="true"
+      data-no-drawer-swipe
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        event.stopPropagation();
+        onNavigate((index + (event.key === 'ArrowLeft' ? -1 : 1) + images.length) % images.length);
+      }}
+      onTouchStart={(event) => event.stopPropagation()}
+      onContextMenu={(event) => event.stopPropagation()}
       onClick={onClose}
     >
       <button
         type="button"
+        ref={closeRef}
         className="attachment-lightbox__close"
-        onClick={onClose}
+        onClick={(event) => { event.stopPropagation(); onClose(); }}
         aria-label={t('attachment.close')}
       >
         <CloseIcon />
@@ -173,14 +208,46 @@ function Lightbox({ images, index, onClose, onNavigate }: LightboxProps) {
           </div>
         </>
       )}
-    </div>
+    </dialog>,
+    document.body,
   );
 }
 
-export function AttachmentGrid({ attachments }: AttachmentGridProps) {
+/** Existing desktop grid, unchanged in placement and layout. */
+export function AttachmentGrid(props: AttachmentGridProps) {
+  return <Attachments {...props} />;
+}
+
+/** Compact sent media, rendered as a sibling above a chat bubble on mobile. */
+export function SentAttachmentRail(props: AttachmentGridProps) {
+  return <Attachments {...props} rail />;
+}
+
+function Attachments({ attachments, rail = false }: AttachmentGridProps & { rail?: boolean }) {
   const { t } = useTranslation();
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  const viewerPosition = useRef<ViewerPosition | null>(null);
+
+  function openViewer(index: number, event: MouseEvent<HTMLButtonElement>) {
+    const trigger = event.currentTarget;
+    const feed = trigger.closest<HTMLElement>('.feed');
+    viewerPosition.current = { trigger, feed, top: feed?.scrollTop ?? 0, rail: railRef.current, left: railRef.current?.scrollLeft ?? 0 };
+    setLightboxIndex(index);
+  }
+
+  // Restore after React removes the native dialog (which may restore focus itself).
+  // The original feed and scroller stay mounted; never call scrollIntoView here.
+  useLayoutEffect(() => {
+    if (lightboxIndex !== null || !viewerPosition.current) return;
+    const previous = viewerPosition.current;
+    viewerPosition.current = null;
+    if (!previous.trigger.isConnected) return;
+    previous.trigger.focus({ preventScroll: true });
+    if (previous.rail?.isConnected) previous.rail.scrollLeft = previous.left;
+    if (previous.feed?.isConnected) previous.feed.scrollTop = previous.top;
+  }, [lightboxIndex]);
 
   async function openFile(file: MessageAttachment) {
     setFileError(null);
@@ -199,10 +266,56 @@ export function AttachmentGrid({ attachments }: AttachmentGridProps) {
 
   const tiles = images.slice(0, MAX_TILES);
   const hiddenCount = images.length - tiles.length;
+  const singleDocument = attachments.length === 1 && files.length === 1;
+  let railImageIndex = 0;
 
   return (
     <>
-      {tiles.length > 0 && (
+      {rail && (
+        <div className={`sent-attachments${singleDocument ? ' sent-attachments--single-document' : ''}`}>
+          <div className="sent-attachments__rail" ref={railRef} data-no-drawer-swipe>
+            {attachments.map((attachment, i) => {
+              const key = `${attachment.originalId ?? attachment.fileName}-${i}`;
+              if (attachment.previewUrl) {
+                const imageIndex = railImageIndex++;
+                return (
+                  <button
+                    type="button"
+                    key={key}
+                    className="sent-attachments__photo"
+                    title={attachment.fileName}
+                    aria-label={`${t('attachment.view')}: ${attachment.fileName}`}
+                    onClick={(event) => openViewer(imageIndex, event)}
+                  >
+                    <img src={attachment.previewUrl} alt={attachment.fileName} loading="lazy" decoding="async" draggable={false} />
+                  </button>
+                );
+              }
+              const size = formatSize(attachment.sizeBytes, t);
+              const extension = /\.([a-z\d]{1,8})$/i.exec(attachment.fileName)?.[1]?.toUpperCase();
+              const details = [extension, size].filter(Boolean).join(' · ');
+              return (
+                <button
+                  type="button"
+                  key={key}
+                  className="sent-attachments__document"
+                  title={attachment.fileName}
+                  aria-label={t('attachment.openFile', { name: attachment.fileName })}
+                  onClick={() => void openFile(attachment)}
+                >
+                  <span className="sent-attachments__file-icon" aria-hidden="true"><FileIcon size={16} /></span>
+                  <span className="sent-attachments__file-text">
+                    <span className="sent-attachments__file-name" dir="auto">{attachment.fileName}</span>
+                    {details && <span className="sent-attachments__file-details">{details}</span>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          {fileError && <div className="attachment-files__error" role="status">{fileError}</div>}
+        </div>
+      )}
+      {!rail && tiles.length > 0 && (
         <div className={`attachment-grid ${imageLayoutModifier(tiles.length)}`}>
           {tiles.map((image, i) => {
             const isLastTile = i === tiles.length - 1;
@@ -214,7 +327,7 @@ export function AttachmentGrid({ attachments }: AttachmentGridProps) {
                 className="attachment-grid__cell"
                 title={image.fileName}
                 aria-label={t('attachment.view')}
-                onClick={() => setLightboxIndex(i)}
+                onClick={(event) => openViewer(i, event)}
               >
                 <img className="attachment-grid__img" src={image.previewUrl} alt={image.fileName} />
                 {showOverlay && (
@@ -226,7 +339,7 @@ export function AttachmentGrid({ attachments }: AttachmentGridProps) {
         </div>
       )}
 
-      {files.length > 0 && (
+      {!rail && files.length > 0 && (
         <div className="attachment-files">
           {files.map((file, i) => {
             const size = formatSize(file.sizeBytes, t);
@@ -247,7 +360,7 @@ export function AttachmentGrid({ attachments }: AttachmentGridProps) {
           })}
         </div>
       )}
-      {fileError && <div className="attachment-files__error" role="status">{fileError}</div>}
+      {!rail && fileError && <div className="attachment-files__error" role="status">{fileError}</div>}
 
       {lightboxIndex !== null && images.length > 0 && (
         <Lightbox

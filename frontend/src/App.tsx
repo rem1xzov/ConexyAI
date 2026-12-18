@@ -128,10 +128,11 @@ import { getStoredTheme, setTheme, type Theme } from './theme';
 import { setLanguage } from './i18n';
 import { saveBlobFile } from './utils/download';
 import type { ChatSummary, ConexyModel, ConexyRequest, ConexyResponse, DeviceOfflinePolicy, LimitExceededInfo, ReasoningEffort, SendOutcome, ShareToAdminRequest, SubscriptionUsage, TaskAttachment } from './types/api';
-import type { ChatMessage, ChatSession, ChatSessionKind, AgentStep, TurnBlock, AgentAction, TeamAgent } from './types/chat';
+import type { ChatMessage, ChatSession, ChatSessionKind, AgentStep, TurnBlock, AgentAction, TeamAgent, MessageAttachment } from './types/chat';
 import type { PendingActionPayload, SignalrCallbacks, ToolActionEvent, WorkspaceAddResultPayload } from './types/signalr';
 // ATTACHMENTS_IN_BUBBLE: добавлено 2026-09-21
 import { attachmentsFromMessage, toMessageAttachment } from './utils/attachments';
+import { draftAttachmentPreview } from './utils/attachmentDraftPreview';
 // INTERLEAVED_STREAM: добавлено 2026-09-24
 import {
   appendTextBlock,
@@ -740,6 +741,13 @@ export default function App() {
   activeIdRef.current = activeId;
   const storeUserRef = useRef(storeUser);
   storeUserRef.current = storeUser;
+  const pendingTranscriptAttachments = useRef(new Map<string, Promise<MessageAttachment[]>>());
+  const regeneratingSessions = useRef(new Set<string>());
+  const replayAttachments = useCallback(async (message: ChatMessage) => {
+    const pending = pendingTranscriptAttachments.current.get(message.id);
+    return attachmentsFromMessage(pending ? { attachments: await pending } : message);
+  }, []);
+
   const tokenRef = useRef(token);
   tokenRef.current = token;
 
@@ -3294,16 +3302,22 @@ export default function App() {
       }
     }
 
-    // ATTACHMENTS_IN_BUBBLE: turn the outgoing files into the transcript representation (image
-    // thumbnails, file chips). Only the preview is kept — the originals go to the model.
-    let messageAttachments: Awaited<ReturnType<typeof toMessageAttachment>>[] = [];
-    try {
-      messageAttachments = attachments.length
-        ? await Promise.all(attachments.map((a) => toMessageAttachment(a, !(session?.incognito ?? live.incognitoActive))))
-        : [];
-    } catch (e) {
-      console.warn('[Attachments] could not build previews', String(e));
+    if (storeUserRef.current !== ownerAtStart) {
+      turns.end(ctx);
+      return { ok: false };
     }
+
+    // Render the outgoing bubble before writing originals to IndexedDB or decoding new thumbnails.
+    // The local draft URL belongs to the composer and is replaced before onSend resolves.
+    const addAttachmentsToNewMessage = appendUserMessage && !continueMessageId && !existingAssistantId;
+    const messageAttachments: MessageAttachment[] = addAttachmentsToNewMessage
+      ? attachments.map(a => ({
+          fileName: a.fileName,
+          contentType: a.contentType,
+          sizeBytes: Math.round(a.contentBase64.length * 3 / 4),
+          previewUrl: draftAttachmentPreview(a),
+        }))
+      : [];
 
     const userMsg: ChatMessage = {
       id: uid(),
@@ -3349,6 +3363,20 @@ export default function App() {
       currentAction: attachmentAction ?? null,
     };
 
+    const prepareTranscript = messageAttachments.length
+      ? new Promise<void>(resolve => window.setTimeout(resolve, 0)).then(() => Promise.all(
+          attachments.map(async (a, index) => {
+            try {
+              return await toMessageAttachment(a, !(session?.incognito ?? live.incognitoActive));
+            } catch {
+              const { previewUrl: _temporary, ...metadata } = messageAttachments[index];
+              return metadata;
+            }
+          }),
+        ))
+      : null;
+    if (prepareTranscript) pendingTranscriptAttachments.current.set(userMsg.id, prepareTranscript);
+
     setSessions((prev) =>
       updateSession(prev, sessionId, (s) => ({
         ...s,
@@ -3387,6 +3415,23 @@ export default function App() {
               : [...s.messages, assistantMsg],
       })),
     );
+
+    if (prepareTranscript) {
+      const prepared = await prepareTranscript;
+      pendingTranscriptAttachments.current.delete(userMsg.id);
+      if (storeUserRef.current !== ownerAtStart) {
+        turns.end(ctx);
+        return { ok: false };
+      }
+      setSessions(prev => updateSession(prev, sessionId, s => ({
+        ...s,
+        messages: s.messages.map(m => m.id === userMsg.id ? { ...m, attachments: prepared } : m),
+      })));
+      // A stop while the files were being prepared never launches a server task.
+      // Keep the sent message and the locally stopped answer so Repeat still works.
+      if (ctx.stopRequested) return { ok: true };
+      if (!turns.isActive(ctx)) return { ok: false, reason: 'cancelled' };
+    }
 
     /** Takes the optimistic messages back out (the turn never reached the model). */
     const rollback = (status: ChatSession['status']) => {
@@ -3736,6 +3781,7 @@ export default function App() {
       return { ok: false, reason: 'busy' };
     }
     const sessionId = ensureSessionId(activeTab);
+    if (regeneratingSessions.current.has(sessionId)) return { ok: false, reason: 'busy' };
     return startCompletion(sessionId, prompt, attachments, true);
   }
 
@@ -3752,13 +3798,12 @@ export default function App() {
     if (!live.token) return;
     const session = live.sessions.find((s) => s.id === live.activeId);
     if (!session) return;
-    if (sessionBusy(session)) {
+    if (sessionBusy(session) || regeneratingSessions.current.has(session.id)) {
       live.showToast(live.t('sync.turnInFlight'));
       return;
     }
     const idx = session.messages.findIndex((m) => m.id === assistantMessageId);
-    if (idx < 0) return;
-    const target = session.messages[idx];
+    if (idx < 0 || session.messages[idx].role !== 'assistant') return;
     if (idx !== session.messages.length - 1) {
       live.showToast(live.t('message.editLastOnly'));
       return;
@@ -3777,13 +3822,24 @@ export default function App() {
     }
 
     // C-10: only the answer of the chat's LAST turn can replace that turn on the server.
-    const regenerate = !session.incognito && turnPersisted(target);
     // REGENERATE_ATTACHMENT_ONLY: ход из одного вложения тоже повторяется — текст пуст, но файлы у
     // хода есть. Поэтому вложения собираем ДО правки списка версий и выходим, если повторять нечего:
     // раньше пустой prompt возвращался уже после мутации, и в версиях оставался пустой вариант, а
     // запрос так и не уходил.
+    const owner = storeUserRef.current;
+    regeneratingSessions.current.add(session.id);
     void (async () => {
-      const attachments = source ? await attachmentsFromMessage(source) : [];
+      const attachments = source ? await replayAttachments(source) : [];
+      const current = liveRef.current.sessions.find(s => s.id === session.id);
+      const target = current?.messages.at(-1);
+      if (storeUserRef.current !== owner || liveRef.current.activeId !== session.id ||
+          !current || target?.id !== assistantMessageId || target.role !== 'assistant' ||
+          sessionBusy(current)) return;
+      const regenerate = !current.incognito && turnPersisted(target);
+      if (source?.attachments && attachments.length !== source.attachments.length) {
+        live.showToast(live.t('attachment.unavailable'));
+        return;
+      }
       if (!prompt.trim() && attachments.length === 0) {
         live.showToast(live.t('message.continueNoPrompt'));
         return;
@@ -3816,8 +3872,11 @@ export default function App() {
       await startCompletion(session.id, prompt, attachments, false, undefined, regenerate, target.id, true).then(
         notifyOutcome,
       );
-    })();
-  }, [startCompletion, notifyOutcome, sessionBusy]);
+    })().catch(error => {
+      if (storeUserRef.current === owner) live.showToast(humanError(error, live.t));
+    })
+      .finally(() => regeneratingSessions.current.delete(session.id));
+  }, [startCompletion, notifyOutcome, sessionBusy, replayAttachments]);
 
   // VERSIONS: переключение вариантов ответа — только локальное состояние, без запроса.
   // VERSIONS_SNAPSHOT: восстанавливаем весь отрисованный ход (content + thinking + blocks), иначе на
@@ -3895,10 +3954,10 @@ export default function App() {
     const regenerate = !session.incognito && replacesLastTurn(session.messages, index);
     // TURN_REPLAY: правка текста не должна отбрасывать уже приложенные к сообщению файлы.
     void (async () => {
-      const attachments = await attachmentsFromMessage(message);
+      const attachments = await replayAttachments(message);
       await startCompletion(session.id, newContent, attachments, true, undefined, regenerate).then(notifyOutcome);
     })();
-  }, [startCompletion, notifyOutcome, sessionBusy]);
+  }, [startCompletion, notifyOutcome, sessionBusy, replayAttachments]);
 
   // COMPOSER_EDIT: мобильный путь правки — сообщение открывается в поле ввода, а не в пузыре.
   const handleBeginEdit = useCallback((messageId: string, content: string) => {
@@ -3953,12 +4012,12 @@ export default function App() {
     const regenerate = !session.incognito && replacesLastTurn(session.messages, index);
     // TURN_REPLAY: вложение(я) правленого сообщения остаются с ходом.
     void (async () => {
-      const attachments = await attachmentsFromMessage(message);
+      const attachments = await replayAttachments(message);
       await startCompletion(session.id, text, attachments, false, undefined, regenerate, assistantMessage?.id).then(
         notifyOutcome,
       );
     })();
-  }, [startCompletion, notifyOutcome, sessionBusy]);
+  }, [startCompletion, notifyOutcome, sessionBusy, replayAttachments]);
 
   const handleCancelEdit = useCallback(() => setComposerEdit(null), []);
 
@@ -3979,7 +4038,7 @@ export default function App() {
       ) ?? live.sessions.find((s) => s.messages.some((m) => m.id === messageId));
     if (!session) return;
 
-    if (sessionBusy(session)) {
+    if (sessionBusy(session) || regeneratingSessions.current.has(session.id)) {
       // Something is already running in this chat — say so instead of swallowing the click.
       live.showToast(live.t('message.continueBusy'));
       return;
@@ -4012,15 +4071,26 @@ export default function App() {
     // так что без повторной отправки фото пропали бы из контекста.
     // CONTINUE_ATTACHMENT_ONLY: ход мог быть из одного вложения — тогда текст пуст, но файлы у хода
     // есть, и продолжать его надо с ними (иначе модель «переставала видеть» вложенное).
+    const owner = storeUserRef.current;
+    regeneratingSessions.current.add(session.id);
     void (async () => {
-      const attachments = source ? await attachmentsFromMessage(source) : [];
+      const attachments = source ? await replayAttachments(source) : [];
+      const current = liveRef.current.sessions.find(s => s.id === session.id);
+      if (storeUserRef.current !== owner || !current || sessionBusy(current) ||
+          !current.messages.some(m => m.id === messageId && m.status === 'stopped')) return;
+      if (source?.attachments && attachments.length !== source.attachments.length) {
+        live.showToast(live.t('attachment.unavailable'));
+        return;
+      }
       if (!prompt.trim() && attachments.length === 0) {
         live.showToast(live.t('message.continueNoPrompt'));
         return;
       }
       await startCompletion(session.id, prompt, attachments, false, messageId).then(notifyOutcome);
-    })();
-  }, [startCompletion, notifyOutcome, sessionBusy]);
+    })().catch(error => {
+      if (storeUserRef.current === owner) live.showToast(humanError(error, live.t));
+    }).finally(() => regeneratingSessions.current.delete(session.id));
+  }, [startCompletion, notifyOutcome, sessionBusy, replayAttachments]);
 
   // STOP_CONFIRM: изменено 2026-09-24 (M17) — «Стоп» останавливает ход ОТКРЫТОГО чата: экран
   // переключается сразу, а ответ хаба решает, что дальше (см. stopOnServer).
@@ -4819,6 +4889,7 @@ export default function App() {
               feed={
                 limitLockShown ? null : authenticated ? (
                   <ChatFeed
+                    isMobile={isMobile}
                     session={activeSession}
                     nickname={displayName ?? null}
                     onRegenerate={handleRegenerate}
