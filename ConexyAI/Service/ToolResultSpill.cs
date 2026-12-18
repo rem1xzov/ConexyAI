@@ -23,7 +23,7 @@ public static class ToolResultSpill
     public const int PreviewChars = 8_000;
 
     /// <summary>С какого размера режется середина результата.</summary>
-    public const int MiddlePruneChars = 8_192;
+    public const int MiddlePruneChars = TextReadPage.InlineChars;
 
     private const int HeadChars = 4_096;
     private const int TailChars = 1_024;

@@ -270,6 +270,7 @@ public sealed partial class AgentLoopGuard
     private readonly Dictionary<string, string> _targetHashes = new(StringComparer.Ordinal);
     // REREAD: сколько раз читался КАЖДЫЙ файл (по любому окну). В реальном прогоне агент прочитал
     // ui.js/data.js/style.css по 6–8 раз подряд, ничего не меняя, и сжёг миллионы токенов.
+    private readonly Dictionary<string, string> _nextReadCursor = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _fileReads = new(StringComparer.Ordinal);
     // REREAD_DUP: хеши уже выданных кусков по файлу и число повторов. Повтор куска (в том числе с другим
     // offset, захватившим тот же текст) видно только по содержимому.
@@ -321,6 +322,7 @@ public sealed partial class AgentLoopGuard
         _targets.Clear();
         _targetHashes.Clear();
         _fileReads.Clear();
+        _nextReadCursor.Clear();
         _fileHashes.Clear();
         _dupReads.Clear();
         _refusedReadTargets.Clear();
@@ -460,6 +462,7 @@ public sealed partial class AgentLoopGuard
         _targets.Clear();
         _targetHashes.Clear();
         _fileReads.Clear();
+        _nextReadCursor.Clear();
         _fileHashes.Clear();
         _dupReads.Clear();
         _refusedReadTargets.Clear();
@@ -477,6 +480,7 @@ public sealed partial class AgentLoopGuard
         _targets.Clear();
         _targetHashes.Clear();
         _fileReads.Clear();
+        _nextReadCursor.Clear();
         _fileHashes.Clear();
         _dupReads.Clear();
         _refusedReadTargets.Clear();
@@ -538,6 +542,7 @@ public sealed partial class AgentLoopGuard
             _targetHashes.Clear();
             // Правка/команда — прогресс: после неё файл можно перечитать заново.
             _fileReads.Clear();
+            _nextReadCursor.Clear();
             _fileHashes.Clear();
             _dupReads.Clear();
         }
@@ -545,6 +550,11 @@ public sealed partial class AgentLoopGuard
         {
             var fileKey = FileKey(tool, arguments);
             _fileReads[fileKey] = _fileReads.GetValueOrDefault(fileKey) + 1;
+            if (tool == "file_read")
+            {
+                if (!isError && TextReadPage.NextCursor(output, ReadCursor(arguments)) is { } next) _nextReadCursor[fileKey] = next;
+                else _nextReadCursor.Remove(fileKey);
+            }
             var key = Target(tool, arguments);
             var hash = Hash(output);
             // NEW_CONTENT: тот же объект с ДРУГИМ результатом (другая страница большого файла, файл изменился
@@ -735,8 +745,22 @@ public sealed partial class AgentLoopGuard
     private bool RefusesReRead(string tool, string arguments)
     {
         var fileKey = FileKey(tool, arguments);
+        if (tool == "file_read" && _nextReadCursor.TryGetValue(fileKey, out var next) && ReadCursor(arguments) == next)
+            return false;
         return _dupReads.GetValueOrDefault(fileKey) >= RepeatedReadLimit
                || _fileReads.GetValueOrDefault(fileKey) >= MaxWindowsPerFile;
+    }
+
+    private static string? ReadCursor(string arguments)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(arguments);
+            return doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("cursor", out var cursor) && cursor.ValueKind == JsonValueKind.String
+                ? cursor.GetString() : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     /// <summary>

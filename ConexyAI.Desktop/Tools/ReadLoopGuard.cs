@@ -18,6 +18,7 @@ public sealed partial class ReadLoopGuard
     private readonly Dictionary<string, string> _targetHashes = new(StringComparer.Ordinal);
     // REREAD: сколько раз читался каждый файл (по любому окну). Перечитывание одного файла разными
     // окнами без правок — трение, а не работа.
+    private readonly Dictionary<string, string> _nextReadCursor = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _fileReads = new(StringComparer.Ordinal);
 
     // REREAD_FASTPATH: подпись последнего успешного чтения (файл + окно). Если сразу после него приходит
@@ -42,6 +43,7 @@ public sealed partial class ReadLoopGuard
         _targets.Clear();
         _targetHashes.Clear();
         _fileReads.Clear();
+        _nextReadCursor.Clear();
         _read.Clear();
         _bashWarned.Clear();
         _lastReadSignature = null;
@@ -85,7 +87,10 @@ public sealed partial class ReadLoopGuard
             return null;
 
         var target = Target(tool, args);
-        if (_fileReads.GetValueOrDefault(FileKey(tool, args)) >= RepeatedReadLimit)
+        var fileKey = FileKey(tool, args);
+        var isNext = tool == "file_read" && args.Str("cursor") is { } cursor &&
+            _nextReadCursor.GetValueOrDefault(fileKey) == cursor;
+        if (!isNext && _fileReads.GetValueOrDefault(fileKey) >= RepeatedReadLimit)
             return "Этот файл уже прочитан несколько раз (разными окнами) без единой правки — данные у тебя есть. " +
                    "Переходи к делу: правка или ответ.";
         if (_targets.GetValueOrDefault(target) >= TargetLimit)
@@ -123,6 +128,11 @@ public sealed partial class ReadLoopGuard
             var fileKey = FileKey(tool, args);
             _fileReads[fileKey] = _fileReads.GetValueOrDefault(fileKey) + 1;
             var target = Target(tool, args);
+            if (tool == "file_read")
+            {
+                if (TextReadPage.NextCursor(output, args.Str("cursor")) is { } next) _nextReadCursor[fileKey] = next;
+                else _nextReadCursor.Remove(fileKey);
+            }
             var hash = ShortHash(output);
             _targets[target] = _targetHashes.GetValueOrDefault(target) == hash
                 ? _targets.GetValueOrDefault(target) + 1
@@ -137,6 +147,7 @@ public sealed partial class ReadLoopGuard
             _targets.Clear();
             _targetHashes.Clear();
             _fileReads.Clear();
+            _nextReadCursor.Clear();
             _lastReadSignature = null;
         }
     }
@@ -389,6 +400,8 @@ public sealed partial class ReadLoopGuard
         // иначе третий offset считался бы повтором того же чтения.
         if (tool is "file_read" or "file_read_bytes")
         {
+            if (tool == "file_read" && args.Str("cursor") is { } cursor)
+                parts.Add("cursor=" + cursor);
             if (args.Int("offset") is { } offset)
                 parts.Add("offset=" + offset);
             if (args.Int("limit") is { } limit)

@@ -220,8 +220,8 @@ public static class AgentToolCatalog
         // FILECIOUS: имена и параметры как у DeepSeek Harness (`read`/`write`/`edit`, `file_path`,
         // `offset` с 1): модель, знакомая с их схемами, не тратит шаг на угадывание.
         Tool("read",
-            "Read a UTF-8 text file of the workspace and return numbered lines. Long files are " +
-            "paginated: at most 2000 lines per call — continue with `offset`/`limit` instead of " +
+            "Read a UTF-8 text file of the workspace. Long files are " +
+            "paginated: pass the returned `cursor` unchanged to continue instead of " +
             "re-reading from the start. Read a file before editing it, unless you created or just " +
             "edited it in this session. Not for .docx/.xlsx/.pptx/.pdf (`read_document_file`), " +
             "images (`read_image`) or office binaries.",
@@ -229,7 +229,8 @@ public static class AgentToolCatalog
             {
                 ["file_path"] = Str("Relative path inside the workspace, e.g. 'src/App.tsx'."),
                 ["offset"] = Int("1-based first line to return (default 1).", 1, null, 1),
-                ["limit"] = Int("Maximum number of lines to return (default and max 2000).", 1, 2000, 2000),
+                ["limit"] = Int("Maximum number of lines to return (up to 2000).", 1, 2000, 2000),
+                ["cursor"] = Str("Continuation token from the previous page. Takes precedence over offset."),
             }, "file_path")),
 
         Tool("write",
@@ -610,7 +611,7 @@ public static class AgentToolCatalog
     // общий список. Подсказки берём отсюда и отдаём только для тех схем, что реально предложены.
     private static readonly Dictionary<string, string> Guidance = new(StringComparer.Ordinal)
     {
-        ["read"] = "Use `read` — not shell commands like cat, head, sed or Get-Content — to inspect text files. Use offset/limit to continue a large file.",
+        ["read"] = "Use `read` — not shell commands like cat, head, sed or Get-Content — to inspect text files. Continue with the cursor returned by the previous page.",
         ["write"] = "Use `write` only for new files or a deliberate full rewrite; for a change inside an existing file use `edit`.",
         ["edit"] = "Use `edit` for a targeted change: read the fragment first, then replace exactly what you saw. If it is not unique, widen it or use `apply_patch`.",
         ["apply_patch"] = "Use `apply_patch` when a change spans several hunks or files; a hunk that does not match changes nothing.",
@@ -679,6 +680,7 @@ public static class AgentToolCatalog
                     if (source.TryGetProperty("offset", out var offset) && offset.TryGetInt32(out var offsetValue))
                         mapped["offset"] = Math.Max(0, offsetValue - 1); // 1-based у модели, 0-based внутри
                     mapped["limit"] = Take("limit", "limit");
+                    if (source.TryGetProperty("cursor", out var cursor)) mapped["cursor"] = cursor;
                     break;
                 case "write":
                     mapped["path"] = Take("file_path", "path");

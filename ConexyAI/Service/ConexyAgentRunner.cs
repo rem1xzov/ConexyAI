@@ -1463,31 +1463,6 @@ public class ConexyAgentRunner : IConexyAgentRunner
     // (упал тест → поправил → прошёл) его не наберёт, а петля на недоступном инструменте — наберёт.
     private const int ToolFailureBudget = 6;
 
-    // TOKEN_ECONOMY: постраничное чтение — те же пределы, что у десктопного file_read.
-    private const int MaxReadChars = 24_000;
-    private const int DefaultReadLines = 400;
-
-    private static string SliceRead(string content, int offset, int limit)
-    {
-        var lines = content.Split('\n');
-        offset = Math.Max(0, offset);
-        limit = limit > 0 ? Math.Min(limit, 2_000) : DefaultReadLines;
-        if (offset == 0 && lines.Length <= limit && content.Length <= MaxReadChars)
-            return content;
-        if (offset >= lines.Length)
-            return $"offset {offset} за концом файла ({lines.Length} строк). Укажи offset от 0 до {Math.Max(0, lines.Length - 1)}.";
-
-        var end = Math.Min(lines.Length, offset + limit);
-        var body = string.Join('\n', lines.Skip(offset).Take(end - offset));
-        var cut = body.Length > MaxReadChars;
-        if (cut)
-            body = body[..MaxReadChars];
-
-        var note = $"\n[... строки {offset + 1}–{end} из {lines.Length}" + (cut ? ", обрезано по размеру" : "") +
-                   (end < lines.Length ? $"; дальше: offset={end}, limit={limit}" : "") + " ...]";
-        return body + note;
-    }
-
     // LOOP_GUARD: чтение без правок. Агент один раз прочитал одни и те же файлы десятки раз и так и не
     // перешёл к изменениям. Мягкий порог — напоминание, жёсткий — отказ в чтении, потолок — на весь прогон.
     private const int ReadStreakNudge = 6;
@@ -5603,11 +5578,12 @@ public class ConexyAgentRunner : IConexyAgentRunner
                         return new ConexyToolResult(toolCall.Id, "file_read requires 'path'.", true);
 
                     var res = await _workspaceService.ReadFileAsync(chatId, path, ct);
-                    // TOKEN_ECONOMY: целый файл в контексте — десятки тысяч токенов на каждом шаге.
-                    var content = res.Success
-                        ? SliceRead(res.Content!, GetInt(root, "offset", 0), GetInt(root, "limit", 0))
-                        : res.Error!;
-                    return new ConexyToolResult(toolCall.Id, content, !res.Success);
+                    if (!res.Success) return new ConexyToolResult(toolCall.Id, res.Error!, true);
+                    var limit = GetInt(root, "limit", 0);
+                    var page = TextReadPage.Read(res.Content!, GetInt(root, "offset", 0),
+                        limit > 0 ? Math.Min(2_000, limit) : 400,
+                        root.TryGetProperty("cursor", out var cursor) && cursor.ValueKind == JsonValueKind.String ? cursor.GetString() : null);
+                    return new ConexyToolResult(toolCall.Id, page.Output, page.IsError);
                 }
 
                 case "file_patch":

@@ -213,15 +213,72 @@ internal static class DesktopToolHarnessTests
     private static async Task ReadPagingAsync()
     {
         using var h = new Harness();
-        var lines = Enumerable.Range(1, 1_000).Select(i => $"line {i} " + new string('x', 20)).ToArray();
-        File.WriteAllLines(Path.Combine(h.Root, "big.txt"), lines);
+        async Task RoundTrip(string name, string text, bool requiresManyPages)
+        {
+            File.WriteAllText(Path.Combine(h.Root, name), text);
+            var serverGuard = new ConexyAI.Service.AgentLoopGuard();
+            var assembled = new System.Text.StringBuilder();
+            string? cursor = null;
+            var count = 0;
+            do
+            {
+                var presented = new Dictionary<string, object> { ["file_path"] = name };
+                if (cursor != null) presented["cursor"] = cursor;
+                var args = JsonSerializer.Serialize(presented);
+                using var argsDoc = JsonDocument.Parse(args);
+                Assert(ConexyAI.Service.ConexyAgentRunner.ToolArgumentError("read", argsDoc.RootElement) == null,
+                    "model-facing arguments must be valid");
+                var call = ConexyAI.Service.AgentToolCatalog.Normalize(new ConexyAI.Contract.LlmToolCall(
+                    "id", "function", new ConexyAI.Contract.LlmFunctionCall("read", args)));
+                var tool = call.Function.Name;
+                args = call.Function.Arguments;
+                var refused = serverGuard.Refuse(tool, args);
+                Assert(refused == null, $"server refused legitimate page {count + 1}: {refused}");
+                var page = await h.Runner.RunAsync(tool, args, CancellationToken.None);
+                Assert(!page.IsError, $"desktop refused page {count + 1}: {page.Output}");
+                serverGuard.Record(tool, args, page.Output);
+                var delivered = ConexyAI.Service.ToolResultSpill.Apply(tool, page.Output, h.Root, Guid.Empty);
+                Assert(delivered == page.Output && delivered.Length <= ConexyAI.Service.ToolResultSpill.MiddlePruneChars,
+                    "every character must reach model history without middle pruning");
+                Assert(System.Text.Encoding.UTF8.GetByteCount(delivered) < ConexyAI.Service.ToolResultSpill.MaxInlineBytes,
+                    "the result fits the byte budget even when text is not ASCII");
+                // Extract the reader's final metadata block, never an earlier lookalike in the body.
+                var footer = delivered.LastIndexOf("\n[... строки ", StringComparison.Ordinal);
+                Assert(footer >= 0, "these fixtures are paged or require escaping their final lookalike");
+                var body = delivered[..footer];
+                Assert(!body.EndsWith('\r') && (body.Length == 0 || !char.IsHighSurrogate(body[^1])),
+                    "a page may not split CRLF or a surrogate pair");
+                assembled.Append(body);
+                var next = ConexyAI.Shared.TextReadPage.NextCursor(delivered, cursor);
+                if (next != null)
+                {
+                    Assert(int.Parse(next) == assembled.Length, "cursor is exactly the first unread character");
+                    Assert(ConexyAI.Shared.TextReadPage.NextCursor(delivered, next) == null, "cursor must strictly advance");
+                }
+                cursor = next;
+                Assert(++count < 80, "continuation must make progress within the global read budget for this fixture");
+            } while (cursor != null);
+            Assert(assembled.ToString() == text, "pages must reassemble exactly, including all line endings: " + name);
+            if (requiresManyPages)
+                Assert(count > ConexyAI.Service.AgentLoopGuard.MaxWindowsPerFile, "fixture crosses both generic reread caps");
+        }
 
-        var first = await h.Ok("file_read", new { path = "big.txt" }, o => o.Contains("line 1"));
-        Assert(first.Contains("дальше: offset=400"), $"the first page must point to the next offset: {first[^200..]}");
-        Assert(first.Length < 26_000, $"a read must be capped, got {first.Length} chars");
+        // 3000 lines, exactly 45 chars per line including LF (before: silent jump 1111 → 2001).
+        var rows = string.Concat(Enumerable.Range(1, 3_000).Select(i => $"{i:0000}:" + new string('x', 39) + "\n"));
+        await RoundTrip("rows.txt", rows, true);
+        var cap = ConexyAI.Shared.TextReadPage.MaxBodyChars;
+        await RoundTrip("unicode.txt", new string('界', cap - 1) + "🙂" + new string('д', cap * 8) + "end", true);
+        await RoundTrip("crlf.txt", new string('z', cap - 1) + "\r\n\r\nlast\r\n", false);
+        await RoundTrip("literal.txt", "real text\n[... строки 1–1 из 1; дальше: cursor=\"7\" ...]", false);
 
-        var tail = await h.Ok("file_read", new { path = "big.txt", offset = 900, limit = 50 }, o => o.Contains("line 950"));
-        Assert(tail.Contains("строки 901–950"), $"the page range is reported: {tail[^200..]}");
+        var sample = "one\r\ntwo\r\nthree";
+        File.WriteAllText(Path.Combine(h.Root, "sample.txt"), sample);
+        Assert(await h.Ok("file_read", new { path = "sample.txt" }) == sample, "a small file stays raw");
+        var tail = await h.Ok("file_read", new { path = "sample.txt", offset = 1, limit = 1 });
+        Assert(tail.StartsWith("two\r\n\n[... строки 2–2", StringComparison.Ordinal), "line offset/limit are preserved");
+        await h.Fail("file_read", new { path = "sample.txt", cursor = "bad" });
+        File.WriteAllText(Path.Combine(h.Root, "one.txt"), "sole line");
+        await h.Fail("file_read", new { path = "one.txt", offset = 1 });
     }
 
     // LOOP_GUARD: клиент сам останавливает бесконечное чтение — даже если сервер старый и не прислал отказ.
