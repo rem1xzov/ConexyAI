@@ -71,7 +71,7 @@ public sealed class ToolRunner
         _webVerify = new WebVerifyTool(_pc);
         _windows = new WindowTools(approver, _guard.Root);
         _computer = new ComputerTools(approver, _guard.Root, log, _appConsent);
-        _repoMap = new ProjectMapTool(_guard.Root);
+        _repoMap = new ProjectMapTool(_guard);
         _log = log;
     }
 

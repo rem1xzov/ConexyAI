@@ -61,20 +61,25 @@ public sealed partial class ProjectMapTool
     private static partial Regex DeclarationPattern();
 
     private readonly string _root;
+    private readonly PathGuard _guard;
     private readonly object _sync = new();
     private string? _cachedKey;
     private string? _cachedMap;
     private DateTime _cachedAt;
 
-    public ProjectMapTool(string root)
+    public ProjectMapTool(string root) : this(new PathGuard(root)) { }
+
+    internal ProjectMapTool(PathGuard guard)
     {
-        _root = root;
+        _guard = guard;
+        _root = guard.Root;
     }
 
     public ToolResult Run(ToolArgs args)
     {
         try
         {
+            _guard.Resolve(_root);
             var path = Normalize(args.Str("path"));
             var depth = Math.Clamp(args.Int("depth") ?? 2, 1, 6);
             var symbols = args.Bool("symbols") ?? true;
@@ -169,7 +174,9 @@ public sealed partial class ProjectMapTool
         {
             try
             {
-                var full = Path.Combine(_root, file.Replace('/', Path.DirectorySeparatorChar));
+                var full = _guard.Resolve(file.Replace('/', Path.DirectorySeparatorChar));
+                if (SkipEntry(full))
+                    continue;
                 using var reader = new StreamReader(full, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
                 var head = new char[SymbolReadChars];
                 var read = reader.ReadBlock(head, 0, head.Length);
@@ -183,7 +190,7 @@ public sealed partial class ProjectMapTool
                 if (names.Count > 0)
                     declarations[file] = names;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ToolException)
             {
                 // Один нечитаемый файл не мешает карте.
             }
@@ -251,10 +258,12 @@ public sealed partial class ProjectMapTool
                 if (files.Count >= MaxFiles)
                     break;
 
+                if (SkipEntry(entry))
+                    continue;
                 var name = Path.GetFileName(entry);
                 if (Directory.Exists(entry))
                 {
-                    if (IgnoredDirs.Contains(name) || new DirectoryInfo(entry).LinkTarget is not null)
+                    if (IgnoredDirs.Contains(name))
                         continue;
                     stack.Push(entry);
                 }
@@ -268,6 +277,14 @@ public sealed partial class ProjectMapTool
         }
 
         return files;
+    }
+
+    private static bool SkipEntry(string path)
+    {
+        if (CommandPolicy.SecretPathReason(path) is not null)
+            return true;
+        try { return (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; }
     }
 
     private static int CountLines(string text)

@@ -476,15 +476,18 @@ public sealed class PcTools : IDisposable
         var root = Path.GetPathRoot(full)!;
         if (OperatingSystem.IsWindows() && (root.Length != 3 || root[1] != ':' || full.AsSpan(root.Length).Contains(':')))
             throw new ToolException("Здесь принимаются только обычные пути на локальном диске.");
-        var current = root;
-        foreach (var part in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-        {
+        var parts = full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        foreach (var part in parts)
             if (part.Equals(".env", StringComparison.OrdinalIgnoreCase)
                 || part.StartsWith(".env.", StringComparison.OrdinalIgnoreCase)
                    && !part.EndsWith(".example", StringComparison.OrdinalIgnoreCase)
                    && !part.EndsWith(".sample", StringComparison.OrdinalIgnoreCase)
                 || part.Equals(".update-signing-key.pem", StringComparison.OrdinalIgnoreCase))
                 throw new ToolException("Доступ к файлу с учётными данными запрещён.");
+
+        var current = root;
+        foreach (var part in parts)
+        {
             current = Path.Combine(current, part);
             if (new FileInfo(current).LinkTarget is not null)
                 throw new ToolException("Ссылки, точки перенаправления и устройства здесь не поддерживаются.");
