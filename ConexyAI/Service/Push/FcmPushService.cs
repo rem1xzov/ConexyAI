@@ -43,6 +43,7 @@ public sealed class FcmPushService : IPushService
 {
     private const string Scope = "https://www.googleapis.com/auth/firebase.messaging";
     private const string DefaultTokenUri = "https://oauth2.googleapis.com/token";
+    private const string ErrorType = "type.googleapis.com/google.firebase.fcm.v1.FcmError";
     public const string HttpClientName = "fcm";
 
     private readonly IHttpClientFactory _http;
@@ -171,7 +172,7 @@ public sealed class FcmPushService : IPushService
             _accessTokenExpiresAt = DateTime.UtcNow.AddSeconds(Math.Max(60, seconds - 60));
             return _accessToken;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             _logger.LogWarning("FCM OAuth token request error: {Error}.", ex.GetType().Name);
             return null;
@@ -193,7 +194,11 @@ public sealed class FcmPushService : IPushService
             tokens = await scope.ServiceProvider.GetRequiredService<IMobilePushTokenRepository>().ListTokensAsync(userId, ct);
         }
         if (tokens.Count == 0)
+        {
+            if (IsPaymentPush(data))
+                _logger.LogWarning("FCM payment push skipped: no mobile token is registered for the administrator.");
             return 0;
+        }
 
         var sent = 0;
         var dead = new List<string>();
@@ -231,7 +236,9 @@ public sealed class FcmPushService : IPushService
             {
                 token,
                 data,
-                android = new { priority = "HIGH", ttl = "600s" },
+                // A receipt reminder is useful again when a temporarily offline phone reconnects.
+                // Interactive approvals keep the short original expiry.
+                android = new { priority = "HIGH", ttl = IsPaymentPush(data) ? "86400s" : "600s" },
             },
         });
 
@@ -257,13 +264,19 @@ public sealed class FcmPushService : IPushService
                     continue;
 
                 var body = await response.Content.ReadAsStringAsync(ct);
-                if (IsUnregistered(response.StatusCode, body))
+                var code = GetKnownFcmErrorCode(body);
+                if (response.StatusCode == HttpStatusCode.NotFound && code == "UNREGISTERED")
+                {
+                    if (IsPaymentPush(data))
+                        _logger.LogInformation("FCM rejected an unregistered mobile token for an admin payment push.");
                     return SendResult.Unregistered;
+                }
 
-                _logger.LogWarning("FCM send failed: HTTP {Status}.", (int)response.StatusCode);
+                _logger.LogWarning("FCM send failed: HTTP {Status}, FCM code {FcmCode}.",
+                    (int)response.StatusCode, code ?? "unknown");
                 return SendResult.Failed;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 _logger.LogWarning("FCM send error: {Error}.", ex.GetType().Name);
                 return SendResult.Failed;
@@ -272,30 +285,42 @@ public sealed class FcmPushService : IPushService
         return SendResult.Failed;
     }
 
-    /// <summary>404 или UNREGISTERED в деталях ошибки — токен больше не действует.</summary>
-    public static bool IsUnregistered(HttpStatusCode status, string body)
+    private static bool IsPaymentPush(IReadOnlyDictionary<string, string> data) =>
+        data.TryGetValue("type", out var type) && type == "admin_payment";
+
+    /// <summary>A 404 alone may refer to a missing project or endpoint, not a dead registration.</summary>
+    public static bool IsUnregistered(HttpStatusCode status, string body) =>
+        status == HttpStatusCode.NotFound && GetKnownFcmErrorCode(body) == "UNREGISTERED";
+
+    private static string? GetKnownFcmErrorCode(string body)
     {
-        if (status == HttpStatusCode.NotFound)
-            return true;
         try
         {
             using var doc = JsonDocument.Parse(body);
-            if (!doc.RootElement.TryGetProperty("error", out var error))
-                return false;
-            if (error.TryGetProperty("status", out var st) && st.GetString() == "NOT_FOUND")
-                return true;
-            if (error.TryGetProperty("details", out var details) && details.ValueKind == JsonValueKind.Array)
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("error", out var error) || error.ValueKind != JsonValueKind.Object ||
+                !error.TryGetProperty("details", out var details) || details.ValueKind != JsonValueKind.Array)
+                return null;
+
+            foreach (var item in details.EnumerateArray())
             {
-                foreach (var d in details.EnumerateArray())
+                if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("@type", out var type) ||
+                    type.ValueKind != JsonValueKind.String || type.GetString() != ErrorType ||
+                    !item.TryGetProperty("errorCode", out var code) || code.ValueKind != JsonValueKind.String)
+                    continue;
+                // Don't log provider text, IDs, token fragments, or arbitrary unknown fields.
+                return code.GetString() switch
                 {
-                    if (d.TryGetProperty("errorCode", out var code) && code.GetString() == "UNREGISTERED")
-                        return true;
-                }
+                    "UNREGISTERED" or "INVALID_ARGUMENT" or "SENDER_ID_MISMATCH" or "QUOTA_EXCEEDED"
+                        or "UNAVAILABLE" or "INTERNAL" or "THIRD_PARTY_AUTH_ERROR" or "UNSPECIFIED_ERROR"
+                        => code.GetString(),
+                    _ => null
+                };
             }
         }
         catch (JsonException)
         {
         }
-        return false;
+        return null;
     }
 }

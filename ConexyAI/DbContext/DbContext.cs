@@ -67,6 +67,7 @@ public class DbConexy : Microsoft.EntityFrameworkCore.DbContext
 
     // YOOKASSA: добавлено 2026-09-27 — платежи за тарифы.
     public DbSet<PaymentEntity> Payments => Set<PaymentEntity>();
+    public DbSet<AdminPaymentPushEntity> AdminPaymentPushes => Set<AdminPaymentPushEntity>();
 
     // DESKTOP_AGENT: добавлено 2026-10-15 — ключи десктопного клиента.
     public DbSet<DeviceApiKeyEntity> DeviceApiKeys => Set<DeviceApiKeyEntity>();

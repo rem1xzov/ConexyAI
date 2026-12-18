@@ -1,6 +1,7 @@
 using ConexyAI.DbContext;
 using ConexyAI.Entity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace ConexyAI.Repository;
 
@@ -54,10 +55,12 @@ public interface IPaymentRepository
 public class PaymentRepository : IPaymentRepository
 {
     private readonly DbConexy _context;
+    private readonly ILogger<PaymentRepository>? _logger;
 
-    public PaymentRepository(DbConexy context)
+    public PaymentRepository(DbConexy context, ILogger<PaymentRepository>? logger = null)
     {
         _context = context;
+        _logger = logger;
     }
 
     public async Task AddAsync(PaymentEntity payment, CancellationToken ct = default)
@@ -177,6 +180,7 @@ public class PaymentRepository : IPaymentRepository
                     .SetProperty(p => p.PaidAt, p => p.PaidAt ?? paidAt ?? now)
                     .SetProperty(p => p.ActivatedAt, now), ct);
             if (rows == 0 || !await grant(ct)) return false;
+            await EnqueueAdminPaymentPushesAsync(paymentId, now, ct);
             await tx.CommitAsync(ct);
 
             // ExecuteUpdate bypasses tracking; reload only after the commit is durable.
@@ -193,8 +197,22 @@ public class PaymentRepository : IPaymentRepository
         payment.Status = "succeeded";
         payment.PaidAt ??= paidAt ?? now;
         payment.ActivatedAt = now;
-        await _context.SaveChangesAsync(ct);
+        await EnqueueAdminPaymentPushesAsync(paymentId, now, ct);
         return true;
+    }
+
+    private async Task EnqueueAdminPaymentPushesAsync(Guid paymentId, DateTime now, CancellationToken ct)
+    {
+        // Outbox rows become visible only if the confirmed settlement and the access grant commit.
+        // Capture existing administrators now; a later promotion must not subscribe to old payments.
+        var admins = await _context.Users.AsNoTracking().Where(u => u.IsAdmin).Select(u => u.Id).ToListAsync(ct);
+        if (admins.Count == 0)
+            _logger?.LogWarning("No administrator recipients for payment push {PaymentId}.", paymentId);
+        _context.AdminPaymentPushes.AddRange(admins.Select(adminId => new AdminPaymentPushEntity
+        {
+            PaymentId = paymentId, AdminId = adminId, EnqueuedAt = now, DueAt = now,
+        }));
+        await _context.SaveChangesAsync(ct);
     }
 
     public async Task SetCanceledAsync(Guid paymentId, CancellationToken ct = default)

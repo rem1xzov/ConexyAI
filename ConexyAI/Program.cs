@@ -336,6 +336,7 @@ builder.Services.AddScoped<ISubscriptionService, SubscriptionService>();
 // YOOKASSA: добавлено 2026-09-27 — платежи: локальные записи, создание платежа и выдача тарифа.
 builder.Services.AddScoped<IPaymentRepository, PaymentRepository>();
 builder.Services.AddScoped<IPaymentService, PaymentService>();
+builder.Services.AddHostedService<AdminPaymentPushWorker>();
 builder.Services.AddScoped<NpdReceiptService>();
 builder.Services.AddSingleton<INpdReceiptMailer, NpdReceiptMailer>();
 builder.Services.AddScoped<IUserMemoryService, UserMemoryService>();

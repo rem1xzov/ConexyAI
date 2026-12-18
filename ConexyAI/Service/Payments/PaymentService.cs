@@ -4,7 +4,6 @@ using ConexyAI.Contract;
 using ConexyAI.Entity;
 using ConexyAI.Model;
 using ConexyAI.Repository;
-using ConexyAI.Service.Admin;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -46,8 +45,6 @@ public class PaymentService : IPaymentService
     private readonly PaymentPlansOptions _plans;
     private readonly YooKassaSettings _settings;
     private readonly ILogger<PaymentService> _logger;
-    // ADMIN_ALERTS: необязателен — тесты платят без push, прод получает уведомление владельцу.
-    private readonly IAdminNotifier? _adminNotifier;
 
     public PaymentService(
         IYooKassaClient client,
@@ -55,8 +52,7 @@ public class PaymentService : IPaymentService
         IUserRepository users,
         IOptions<PaymentPlansOptions> plans,
         IOptions<YooKassaSettings> settings,
-        ILogger<PaymentService> logger,
-        IAdminNotifier? adminNotifier = null)
+        ILogger<PaymentService> logger)
     {
         _client = client;
         _payments = payments;
@@ -64,7 +60,6 @@ public class PaymentService : IPaymentService
         _plans = plans.Value;
         _settings = settings.Value;
         _logger = logger;
-        _adminNotifier = adminNotifier;
     }
 
     private async Task<(PaymentEntity Proposal, string[] Keys)> PrepareAsync(Guid userId, string planId, string? returnUrlBase, string? receiptEmail, CancellationToken ct)
@@ -322,25 +317,15 @@ public class PaymentService : IPaymentService
         if (!await _payments.TryActivateAsync(payment.Id, now, grant, ct, capturedAt?.UtcDateTime))
             return;
 
-        // All notifications are emitted only after the transaction commits.
-        string? granted = null;
-        if (tier is { } expectedTier)
-        {
-            // The grant is already committed: a buyer closing the browser must not suppress the
-            // existing post-settlement push (the durable queue is independent of push delivery).
-            var updated = await _users.GetByIdAsync(payment.UserId, CancellationToken.None);
-            granted = SubscriptionTierNames.Canonical((updated?.SubscriptionTier ?? expectedTier).ToString());
+        // Payment activation already persisted the admin push work. No network request or buyer
+        // lookup after commit can suppress it, and push does not hold up the webhook response.
+        if (tier is { } paid)
             _logger.LogInformation("YooKassa: payment {ProviderId} activated for user {UserId} ({Tier}).",
-                payment.ProviderPaymentId, payment.UserId, granted);
-        }
+                payment.ProviderPaymentId, payment.UserId, paid);
         else
-        {
             _logger.LogInformation("YooKassa: payment {ProviderId} credited {Amount} tokens to {Pool} for user {UserId}.",
                 payment.ProviderPaymentId, payment.TokenAmount, payment.Pool ?? "Coder", payment.UserId);
-        }
 
-        if (_adminNotifier is not null)
-            await _adminNotifier.PaymentAsync(payment.UserId, payment, granted, CancellationToken.None);
     }
 
     private string BuildReturnUrl(Guid paymentId, string? returnUrlBase)

@@ -22,6 +22,22 @@ namespace ConexyAI.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("ConexyAI.Entity.AdminPaymentPushEntity", b =>
+                {
+                    b.Property<Guid>("PaymentId").HasColumnType("uuid");
+                    b.Property<Guid>("AdminId").HasColumnType("uuid");
+                    b.Property<int>("Attempts").HasColumnType("integer");
+                    b.Property<Guid?>("ClaimId").HasColumnType("uuid");
+                    b.Property<DateTime?>("DueAt").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime>("EnqueuedAt").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime?>("FinishedAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("Outcome").HasMaxLength(32).HasColumnType("character varying(32)");
+                    b.HasKey("PaymentId", "AdminId");
+                    b.HasIndex("DueAt").HasFilter("\"DueAt\" IS NOT NULL");
+                    b.HasIndex("FinishedAt").HasFilter("\"FinishedAt\" IS NOT NULL");
+                    b.ToTable("admin_payment_pushes", (string)null);
+                });
+
             modelBuilder.Entity("ConexyAI.Entity.AdminTokenGrantEntity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1522,6 +1538,15 @@ namespace ConexyAI.Migrations
                     b.HasKey("UserId");
 
                     b.ToTable("user_usage_counter", (string)null);
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.AdminPaymentPushEntity", b =>
+                {
+                    b.HasOne("ConexyAI.Entity.PaymentEntity", null)
+                        .WithMany()
+                        .HasForeignKey("PaymentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("ConexyAI.Entity.AdminTokenGrantEntity", b =>

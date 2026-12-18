@@ -667,10 +667,16 @@ internal static class PhoneAgentTests
         Assert(rsa.VerifyData(System.Text.Encoding.ASCII.GetBytes($"{parts[0]}.{parts[1]}"), Decode(parts[2]),
             HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), "the RS256 signature verifies with the public key");
 
-        Assert(FcmPushService.IsUnregistered(System.Net.HttpStatusCode.NotFound, ""), "404 is a dead token");
-        Assert(FcmPushService.IsUnregistered(System.Net.HttpStatusCode.BadRequest,
-            """{"error":{"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}"""), "UNREGISTERED");
-        Assert(!FcmPushService.IsUnregistered(System.Net.HttpStatusCode.InternalServerError, """{"error":{"status":"INTERNAL"}}"""), "other errors keep the token");
+        Assert(!FcmPushService.IsUnregistered(System.Net.HttpStatusCode.NotFound, ""), "an HTTP 404 alone must not remove tokens");
+        Assert(!FcmPushService.IsUnregistered(System.Net.HttpStatusCode.NotFound,
+            """{"error":{"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}"""), "generic NOT_FOUND and untyped data do not establish UNREGISTERED");
+        Assert(FcmPushService.IsUnregistered(System.Net.HttpStatusCode.NotFound,
+            """{"error":{"status":"NOT_FOUND","details":[{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"UNREGISTERED"}]}}"""),
+            "only a typed FCM UNREGISTERED error marks a dead token");
+        Assert(!FcmPushService.IsUnregistered(System.Net.HttpStatusCode.Forbidden,
+            """{"error":{"details":[{"@type":"type.googleapis.com/google.firebase.fcm.v1.FcmError","errorCode":"SENDER_ID_MISMATCH"}]}}"""),
+            "correcting the Firebase sender can recover existing tokens");
+        Assert(!FcmPushService.IsUnregistered(System.Net.HttpStatusCode.NotFound, "[]"), "an unexpected JSON shape keeps the token");
         Assert(!FcmPushService.IsUnregistered(System.Net.HttpStatusCode.BadRequest, "garbage"), "garbage keeps the token");
 
         var json = "{\"client_email\":\"a@b\",\"private_key\":\"KEY\"}";
