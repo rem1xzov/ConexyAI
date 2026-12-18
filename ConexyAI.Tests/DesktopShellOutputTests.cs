@@ -66,6 +66,14 @@ internal static class DesktopShellOutputTests
             var approved = await shell.RunApprovedAsync("git status", 2, CancellationToken.None);
             TestRegistry.Assert(!requestedCredential && approved.IsError && approved.Output == RestrictedLaunch.UnavailableMessage,
                 "even a pre-approved shell command must not request credentials or run without its required isolation");
+            // The token provider is synthetic. Enabling isolation while it runs must
+            // invalidate the earlier ordinary-launch decision before any process starts.
+            var changed = false;
+            var racing = new ShellTool(new PathGuard(root.FullName), new FixtureApprover(),
+                _ => { changed = true; return Task.FromResult<string?>(null); }, () => changed);
+            var revised = await racing.RunApprovedAsync("git --version", 2, CancellationToken.None);
+            TestRegistry.Assert(changed && revised.IsError && revised.Output == RestrictedLaunch.UnavailableMessage,
+                "enabling isolation during the credential lookup must veto the pending ordinary shell launch");
         }
         finally { root.Delete(true); }
     }

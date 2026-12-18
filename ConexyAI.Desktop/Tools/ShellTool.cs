@@ -459,6 +459,11 @@ public sealed partial class ShellTool
             && !await _approver.ApproveCommandAsync(command, description, workingDirectory, ct))
             return ToolResult.Fail("Пользователь отклонил выполнение команды. Не повторяй её; предложи другой путь или спроси, что делать.");
 
+        // A confirmation can outlive a change to the user's isolation setting.
+        restrictWrites |= _loadShellSandbox();
+        if (restrictWrites && !RestrictedLaunch.Available)
+            return ToolResult.Fail(RestrictedLaunch.UnavailableMessage);
+
         var psi = CreateShell(command, useCmd);
         psi.WorkingDirectory = workingDirectory;
         psi.RedirectStandardOutput = true;
@@ -487,6 +492,11 @@ public sealed partial class ShellTool
             psi.Environment["GIT_CONFIG_KEY_0"] = "http.https://github.com/.extraheader";
             psi.Environment["GIT_CONFIG_VALUE_0"] = "AUTHORIZATION: basic " + basic;
         }
+
+        // Credential lookup is asynchronous too; use the stricter of the requested settings.
+        restrictWrites |= _loadShellSandbox();
+        if (restrictWrites && !RestrictedLaunch.Available)
+            return ToolResult.Fail(RestrictedLaunch.UnavailableMessage);
 
         // A user who enabled write isolation did not approve running without it.
         if (restrictWrites)
