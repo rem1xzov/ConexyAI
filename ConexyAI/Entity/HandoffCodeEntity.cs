@@ -17,8 +17,8 @@ public enum HandoffCodeKind
     Mobile = 0,
 
     /// <summary>
-    /// Domain SSO handoff: the row carries only the user id; the receiving domain builds a fresh
-    /// session from the current database state (same as a normal login).
+    /// Domain SSO handoff: the code hash is browser/host bound, and the receiving domain carries
+    /// forward the exact version of the original session stored in metadata.
     /// </summary>
     Domain = 1
 }
@@ -57,12 +57,12 @@ public class HandoffCodeEntity
     public string? TokenPayload { get; set; }
 
     /// <summary>
-    /// PKCE S256 code challenge the mobile flow bound the code to (RFC 7636). Empty for the visual
-    /// desktop handoff: that code is delivered into the client's own window, so PKCE does not apply.
+    /// PKCE S256 for mobile or the SHA-256 destination browser challenge for domain SSO.
+    /// Empty for the visual desktop handoff, which delivers into the client's own window.
     /// </summary>
     public string Challenge { get; set; } = string.Empty;
 
-    /// <summary>Optional audit context (for domain SSO: the target product host the code was minted for).</summary>
+    /// <summary>Domain SSO binding metadata: exact destination host and source token version.</summary>
     public string? Metadata { get; set; }
 
     public DateTime CreatedAt { get; set; }

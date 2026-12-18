@@ -39,5 +39,6 @@ public static class ProductDomains
     /// — collapses to the site root, so <c>next</c> can never become an open redirect.
     /// </summary>
     public static string SafeLocalPath(string? path) =>
-        path is { Length: > 1 } && path[0] == '/' && path[1] is not ('/' or '\\') ? path : "/";
+        path is { Length: > 1 } && path[0] == '/' && path[1] is not ('/' or '\\')
+        && !path.Any(char.IsControl) ? path : "/";
 }

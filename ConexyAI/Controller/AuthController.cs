@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using ConexyAI.Configuration;
 using ConexyAI.Contract;
@@ -11,6 +12,7 @@ using ConexyAI.Service.Email;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -22,6 +24,7 @@ public class AuthController : ControllerBase
 {
     private const string StateCookieName = "__Host-conexy_github_oauth";
     private const string LocalStateCookieName = "conexy_local_github_oauth";
+    private const string DomainSsoCookieName = "__Host-conexy_domain_sso";
     // GITHUB_OAUTH: добавлено 2026-09-19
     // SEC_COOKIE_PREFIX: префикс __Host- запрещает браузеру принимать эту cookie с Domain=, без Secure или
     // с Path ≠ /. Иначе сервис пользователя на {id}.preview.conexyai.ru (его Set-Cookie проксируется как есть)
@@ -41,11 +44,9 @@ public class AuthController : ControllerBase
     // контроллере: рестарт API или вторая реплика теряли код, и вход обрывался. Срок жизни кода
     // остался прежним — 2 минуты (HandoffCodeService.Ttl).
 
-    // DOMAIN_SSO: сессия одна на оба домена продукта (conexyai.ru и conexy.ru). Cookie __Host-
-    // привязана к одному хосту, и браузер не отдаст её соседнему домену — переносить надо явно:
-    // домен, где вход есть, выдаёт одноразовый код и уводит на другой, тот ставит у себя такую же
-    // cookie и возвращает человека на ту же страницу. Код живёт две минуты и сжигается при первом
-    // использовании (как mobile handoff), а адреса берутся только из ProductDomains.
+    // DOMAIN_SSO: cookies remain host-only. A destination browser starts the transfer, and a
+    // valid source session produces a two-minute code bound to that browser, destination host,
+    // and source token version. The destination redeems it once and keeps the original version.
     private readonly ITokenService _tokenService;
     private readonly IWebHostEnvironment _environment;
     // GITHUB_OAUTH: добавлено 2026-09-19
@@ -281,90 +282,126 @@ public class AuthController : ControllerBase
         return Ok(_tokenService.CreateHubToken(user, deviceKeyId));
     }
 
-    // DOMAIN_SSO: первый шаг переноса сессии. Вызывается обычным переходом браузера (не fetch),
-    // поэтому cookie этого домена приходит сама. Есть вход — выдаём код и уводим на соседний
-    // домен; нет входа — возвращаем человека туда, откуда он пришёл, с пометкой sso=none.
-    /// <summary>Issues a one-time session handoff code to the other product domain.</summary>
-    [HttpGet("domain/start")]
+    // DOMAIN_SSO: the destination prepares a private browser secret before leaving the page.
+    // Only its hash travels to the source domain; the actual cookie is never included in a URL.
+    public sealed record DomainSsoPrepareRequest(string? SourceHost, string? Next);
+
+    [HttpPost("domain/prepare")]
     [EnableRateLimiting(AuthRateLimitPolicies.DomainSso)]
-    public async Task<IActionResult> DomainStart([FromQuery] string? to, CancellationToken ct)
+    public IActionResult DomainPrepare([FromBody] DomainSsoPrepareRequest? request)
     {
-        if (!TryParseDomainTarget(to, out var host, out var path))
-            return BadRequest(new { error = "unsupported_target" });
+        SetDomainSsoResponseHeaders();
+        if (!IsProductSsoRequest() || !IsSameOriginRequest())
+            return StatusCode(StatusCodes.Status403Forbidden);
+        if (request?.SourceHost is not { } source || !ProductDomains.IsKnownHost(source)
+            || string.Equals(source, Request.Host.Host, StringComparison.OrdinalIgnoreCase))
+            return BadRequest(new { error = "unsupported_source" });
 
-        if (Request.Cookies[AuthCookieName] is not { Length: > 0 } cookie
-            || await ValidateCookieTokenAsync(cookie, ct) is not { } session
-            || !session.Principal.TryGetUserId(out var userId))
-        {
-            // И здесь никто не вошёл — приложение не должно ходить между доменами бесконечно.
-            Response.Headers.CacheControl = "no-store";
-            return Redirect(AppendQuery($"https://{host}{path}", "sso=none"));
-        }
+        var verifier = Request.Cookies[DomainSsoCookieName];
+        if (!IsValidCodeChallenge(verifier))
+            verifier = GenerateState();
 
-        // HANDOFF_PERSIST: код теперь в БД (durable, одноразовый атомарный обмен). Метаданные —
-        // целевой хост, чтобы по журналу было видно, куда переносили сессию.
-        var code = await _handoffCodes.IssueDomainAsync(userId, host, ct);
-        Response.Headers.CacheControl = "no-store";
-        return Redirect($"https://{host}/api/auth/domain/consume?code={code}&next={Uri.EscapeDataString(path)}");
+        // Reusing the still-valid secret lets two tabs in the same browser finish independently.
+        var cookie = AuthCookieOptions(null);
+        cookie.MaxAge = HandoffCodeService.Ttl;
+        Response.Cookies.Append(DomainSsoCookieName, verifier!, cookie);
+
+        var destination = $"https://{Request.Host.Host.ToLowerInvariant()}{ProductDomains.SafeLocalPath(request.Next)}";
+        var url = QueryHelpers.AddQueryString($"https://{source.ToLowerInvariant()}/api/auth/domain/start",
+            new Dictionary<string, string?> { ["to"] = destination, ["browser_challenge"] = DomainBrowserChallenge(verifier!) });
+        return Ok(new { url });
     }
 
-    // DOMAIN_SSO: второй шаг — соседний домен меняет код на свою обычную cookie сессии.
-    /// <summary>Exchanges the handoff code for a session cookie on this domain.</summary>
+    /// <summary>Issues a browser-bound code from a valid source-domain session.</summary>
+    [HttpGet("domain/start")]
+    [EnableRateLimiting(AuthRateLimitPolicies.DomainSso)]
+    public async Task<IActionResult> DomainStart([FromQuery] string? to,
+        [FromQuery(Name = "browser_challenge")] string? browserChallenge, CancellationToken ct)
+    {
+        SetDomainSsoResponseHeaders();
+        if (!IsProductSsoRequest() || !TryParseDomainTarget(to, out var host, out var path))
+            return BadRequest(new { error = "unsupported_target" });
+
+        // An older frontend without the new browser challenge safely falls back to regular sign-in.
+        if (!IsValidCodeChallenge(browserChallenge)
+            || Request.Cookies[AuthCookieName] is not { Length: > 0 } cookie
+            || await ValidateCookieTokenAsync(cookie, ct) is not { } session
+            || !session.Principal.TryGetUserId(out var userId)
+            || !int.TryParse(session.Principal.FindFirst(TokenRevocationValidator.TokenVersionClaim)?.Value,
+                NumberStyles.None, CultureInfo.InvariantCulture, out var tokenVersion))
+            return Redirect(NoDomainSession($"https://{host}{path}"));
+
+        // Capture the version actually signed into the source token, never a freshly loaded one.
+        var code = await _handoffCodes.IssueDomainAsync(userId, host, tokenVersion, browserChallenge!, ct);
+        return Redirect(QueryHelpers.AddQueryString($"https://{host}/api/auth/domain/consume",
+            new Dictionary<string, string?> { ["code"] = code, ["next"] = path }));
+    }
+
+    /// <summary>Exchanges a live domain code using the original destination browser's secret.</summary>
     [HttpGet("domain/consume")]
     [EnableRateLimiting(AuthRateLimitPolicies.DomainSso)]
     public async Task<IActionResult> DomainConsume(
         [FromQuery] string? code, [FromQuery] string? next, CancellationToken ct)
     {
-        // Куда вернуть человека — только свой путь: абсолютный чужой адрес превратил бы это
-        // в открытый редирект (см. ProductDomains.SafeLocalPath).
+        SetDomainSsoResponseHeaders();
         var landing = ProductDomains.SafeLocalPath(next);
+        if (!IsProductSsoRequest())
+            return BadRequest(new { error = "unsupported_target" });
 
-        // Код одноразовый: атомарный consume в БД сжигает его при первой попытке. Неизвестный,
-        // просроченный или уже использованный код одинаково возвращает человека с sso=none.
-        var entry = code is { Length: > 0 }
-            ? await _handoffCodes.ConsumeAsync(code, HandoffCodeKind.Domain, ct)
-            : null;
+        if (code is not { Length: > 0 } || Request.Cookies[DomainSsoCookieName] is not { } verifier
+            || !IsValidCodeChallenge(verifier))
+            return LocalRedirect(NoDomainSession(landing));
+
+        var entry = await _handoffCodes.ConsumeDomainAsync(code, Request.Host.Host,
+            DomainBrowserChallenge(verifier), ct);
         if (entry is null)
-            return Redirect(AppendQuery(landing, "sso=none"));
+            return LocalRedirect(NoDomainSession(landing));
 
-        var user = await _userRepository.GetByIdAsync(entry.UserId, ct);
-        if (user is null)
-            return Redirect(AppendQuery(landing, "sso=none"));
+        // Check the fresh database state (not the in-process auth cache), before issuing any cookie.
+        var current = await _userRepository.GetAuthStateAsync(entry.UserId, ct);
+        if (current is null || current.TokenVersion != entry.TokenVersion)
+            return LocalRedirect(NoDomainSession(landing));
 
-        // Токен собираем по человеку из БД, как при обычном входе: версия токена и права — на текущий момент.
-        SetAuthCookie(_tokenService.CreateToken(user));
-        Response.Headers.CacheControl = "no-store";
-        // Код ехал в адресе: дальше он не должен утечь ни в Referer, ни в чужие логи.
-        Response.Headers["Referrer-Policy"] = "no-referrer";
+        // The user may have finished another login while this browser navigation was in flight.
+        if (Request.Cookies[AuthCookieName] is { Length: > 0 } existing
+            && await ValidateCookieTokenAsync(existing, ct) is not null)
+            return LocalRedirect(landing);
+
+        // A revocation racing between the comparison and signing still makes this cookie stale:
+        // the exchanged token must carry the captured source version, never a newer one.
+        SetAuthCookie(_tokenService.CreateToken(entry.UserId, current.IsAdmin, entry.TokenVersion));
         _logger.LogInformation("Domain SSO: session handed over to {Host} for user {UserId}.", Request.Host.Host, entry.UserId);
-        return Redirect(landing);
+        return LocalRedirect(landing);
     }
 
-    /// <summary>
-    /// Разбирает адрес, на который надо вернуть человека после переноса: только https, только наши
-    /// домены и только не тот, на котором обрабатывается запрос (иначе редирект ушёл бы сам в себя).
-    /// </summary>
+    private bool IsProductSsoRequest() => Request.IsHttps && (Request.Host.Port is null or 443)
+        && ProductDomains.IsKnownHost(Request.Host.Host);
+
+    private void SetDomainSsoResponseHeaders()
+    {
+        Response.Headers.CacheControl = "no-store";
+        Response.Headers["Referrer-Policy"] = "no-referrer";
+    }
+
+    private static string DomainBrowserChallenge(string verifier) =>
+        Base64Url(SHA256.HashData(System.Text.Encoding.ASCII.GetBytes(verifier)));
+
+    private static string NoDomainSession(string url) => QueryHelpers.AddQueryString(url, "sso", "none");
+
+    /// <summary>Accepts only standard HTTPS on a different configured product host.</summary>
     private bool TryParseDomainTarget(string? to, out string host, out string path)
     {
         host = string.Empty;
         path = "/";
-        if (!Uri.TryCreate(to, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
-            return false;
-        if (!ProductDomains.IsKnownHost(uri.Host))
-            return false;
-        if (string.Equals(uri.Host, Request.Host.Host, StringComparison.OrdinalIgnoreCase))
+        if (!Uri.TryCreate(to, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
+            || !uri.IsDefaultPort || uri.UserInfo.Length != 0 || !ProductDomains.IsKnownHost(uri.Host)
+            || string.Equals(uri.Host, Request.Host.Host, StringComparison.OrdinalIgnoreCase))
             return false;
 
         host = uri.Host.ToLowerInvariant();
-        // Фрагмент тоже возвращаем: приложение живёт на хеш-маршрутах (#/admin), и без него
-        // человек после переноса оказался бы не на той странице.
-        path = uri.PathAndQuery.Length > 0 ? uri.PathAndQuery : "/";
-        path += uri.Fragment;
+        path = ProductDomains.SafeLocalPath(uri.PathAndQuery + uri.Fragment);
         return true;
     }
-
-    private static string AppendQuery(string url, string query) =>
-        url + (url.Contains('?') ? '&' : '?') + query;
 
     /// <summary>RFC 7636 S256 challenge: base64url (no padding) of a SHA-256 digest = 43 characters.</summary>
     public static bool IsValidCodeChallenge(string? challenge) =>
@@ -902,6 +939,8 @@ public class AuthController : ControllerBase
         // Удаление __Host- cookie браузер примет только с теми же Secure и Path=/.
         Response.Cookies.Delete(AuthCookieName, AuthCookieOptions(null));
         Response.Cookies.Delete(LegacyAuthCookieName);
+        if (Request.Cookies.ContainsKey(DomainSsoCookieName))
+            Response.Cookies.Delete(DomainSsoCookieName, AuthCookieOptions(null));
     }
 
     private static string GenerateState()

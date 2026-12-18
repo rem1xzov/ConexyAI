@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using ConexyAI.Configuration;
 using ConexyAI.Contract;
 using ConexyAI.Entity;
 using ConexyAI.Repository;
@@ -24,20 +25,27 @@ public sealed record HandoffConsumeResult(
     TokenResponse? Token,
     string PkceChallenge);
 
+/// <summary>Source session version to use when minting a session on the destination.</summary>
+public sealed record DomainHandoffResult(Guid UserId, int TokenVersion);
+
 public interface IHandoffCodeService
 {
     /// <summary>Stores a mobile/deep-link (or visual desktop) code for <paramref name="token"/> and returns the raw code.</summary>
     Task<string> IssueMobileAsync(
         Guid userId, TokenResponse token, string pkceChallenge, CancellationToken ct = default);
 
-    /// <summary>Stores a domain SSO code for the user and returns the raw code.</summary>
-    Task<string> IssueDomainAsync(
-        Guid userId, string? targetHost = null, CancellationToken ct = default);
+    /// <summary>Issues a code usable only by the browser and exact domain that initiated SSO.</summary>
+    Task<string> IssueDomainAsync(Guid userId, string targetHost, int tokenVersion, string browserChallenge,
+        CancellationToken ct = default);
+
+    /// <summary>Claims a live code only for its originating browser challenge and destination.</summary>
+    Task<DomainHandoffResult?> ConsumeDomainAsync(string code, string targetHost, string browserChallenge,
+        CancellationToken ct = default);
 
     /// <summary>
-    /// Consumes a code of the given kind. Returns <c>null</c> for an unknown, expired or already-used
-    /// code. The row is claimed before any PKCE/other validation, so a failed exchange also burns it —
-    /// exactly one caller can ever win, and a replay can never retry.
+    /// Consumes a mobile/desktop code. Returns <c>null</c> for an unknown, expired or already-used
+    /// code. The row is claimed before PKCE validation, so a failed mobile exchange also burns it.
+    /// Domain SSO uses its separate browser-bound lookup.
     /// </summary>
     Task<HandoffConsumeResult?> ConsumeAsync(
         string code, HandoffCodeKind kind, CancellationToken ct = default);
@@ -97,26 +105,63 @@ public class HandoffCodeService : IHandoffCodeService
         return IssueAsync(userId, HandoffCodeKind.Mobile, payload, pkceChallenge, metadata: null, ct);
     }
 
-    public Task<string> IssueDomainAsync(Guid userId, string? targetHost = null, CancellationToken ct = default) =>
-        IssueAsync(
-            userId,
-            HandoffCodeKind.Domain,
-            tokenPayload: null,
-            pkceChallenge: string.Empty,
-            metadata: targetHost,
-            ct);
+    // Keep using the existing columns: no migration and no mobile payload changes. Legacy
+    // unbound codes use a different digest and cannot be redeemed through this flow.
+    private sealed record DomainMetadata(string Host, int Version);
+
+    public Task<string> IssueDomainAsync(Guid userId, string targetHost, int tokenVersion, string browserChallenge,
+        CancellationToken ct = default)
+    {
+        if (!ValidDomainBinding(targetHost, browserChallenge) || tokenVersion < 0)
+            throw new ArgumentException("Missing domain session binding.");
+        var host = targetHost.ToLowerInvariant();
+        return IssueAsync(userId, HandoffCodeKind.Domain, tokenPayload: null,
+            pkceChallenge: browserChallenge, JsonSerializer.Serialize(new DomainMetadata(host, tokenVersion)),
+            ct, code => DomainHash(code, host, browserChallenge));
+    }
+
+    public async Task<DomainHandoffResult?> ConsumeDomainAsync(string code, string targetHost, string browserChallenge,
+        CancellationToken ct = default)
+    {
+        if (!ValidDomainBinding(targetHost, browserChallenge)
+            || code.Length != CodeBytes * 2 || !code.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+            return null;
+
+        var host = targetHost.ToLowerInvariant();
+        var row = await _repository.TryConsumeAsync(DomainHash(code, host, browserChallenge),
+            HandoffCodeKind.Domain, _time.GetUtcNow().UtcDateTime, ct);
+        if (row?.Metadata is not { } json) return null;
+        try
+        {
+            var metadata = JsonSerializer.Deserialize<DomainMetadata>(json);
+            if (metadata is not { Version: >= 0 } || metadata.Host != host || row.Challenge != browserChallenge)
+                return null;
+            return new DomainHandoffResult(row.UserId, metadata.Version);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool ValidDomainBinding(string targetHost, string browserChallenge) =>
+        ProductDomains.IsKnownHost(targetHost) && browserChallenge is { Length: 43 }
+        && browserChallenge.All(c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z'
+            or >= '0' and <= '9' or '-' or '_');
+
+    private static string DomainHash(string code, string targetHost, string browserChallenge) =>
+        Hash($"domain-v1\n{targetHost}\n{browserChallenge}\n{code}");
 
     public async Task<HandoffConsumeResult?> ConsumeAsync(
         string code, HandoffCodeKind kind, CancellationToken ct = default)
     {
+        if (kind != HandoffCodeKind.Mobile) return null;
+
         // Hash even a junk code: an indexed equality lookup on 64 chars is cheap, and no user input
         // ever reaches the database as text.
         var row = await _repository.TryConsumeAsync(Hash(code), kind, _time.GetUtcNow().UtcDateTime, ct);
         if (row is null)
             return null;
-
-        if (kind == HandoffCodeKind.Domain)
-            return new HandoffConsumeResult(row.UserId, row.Kind, null, row.Challenge);
 
         var token = DeserializeToken(row.TokenPayload);
         if (token is null)
@@ -137,7 +182,8 @@ public class HandoffCodeService : IHandoffCodeService
         string? tokenPayload,
         string pkceChallenge,
         string? metadata,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<string, string>? hashCode = null)
     {
         var now = _time.GetUtcNow().UtcDateTime;
 
@@ -146,7 +192,7 @@ public class HandoffCodeService : IHandoffCodeService
             var code = GenerateCode();
             var entity = new HandoffCodeEntity
             {
-                CodeHash = Hash(code),
+                CodeHash = hashCode?.Invoke(code) ?? Hash(code),
                 Kind = kind,
                 UserId = userId,
                 TokenPayload = tokenPayload,

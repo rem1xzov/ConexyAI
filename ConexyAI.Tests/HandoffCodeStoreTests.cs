@@ -1,8 +1,8 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using ConexyAI.Configuration;
 using ConexyAI.Contract;
 using ConexyAI.Controller;
@@ -13,6 +13,7 @@ using ConexyAI.Service;
 using ConexyAI.Service.Auth;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -40,7 +41,8 @@ internal static class HandoffCodeStoreTests
             PostgresSkipReason);
         TestRegistry.Add("handoff store: a code survives a service restart / second replica", RestartPersistenceAsync);
         TestRegistry.Add("handoff store: expired rows are cleaned up in bounded batches", CleanupAsync);
-        TestRegistry.Add("handoff store: domain SSO start/consume keeps the one-time contract", DomainFlowAsync);
+        TestRegistry.Add("handoff store: domain SSO prepares a host-only browser-bound one-time transfer", DomainFlowAsync);
+        TestRegistry.Add("handoff store: domain SSO retains source session version across global revocation", DomainRevokedAsync);
     }
 
     private const string AuthCookieName = "__Host-conexy_auth";
@@ -112,18 +114,28 @@ internal static class HandoffCodeStoreTests
             "an empty code is refused");
 
         // A kind mismatch must not burn the other flow's code: a domain code is not a mobile code.
-        var domainCode = await service.IssueDomainAsync(userId, "conexy.ru");
+        var browser = Base64Url(RandomNumberGenerator.GetBytes(32));
+        var differentBrowser = Base64Url(RandomNumberGenerator.GetBytes(32));
+        var domainCode = await service.IssueDomainAsync(userId, "conexy.ru", 4, browser);
         Assert(await service.ConsumeAsync(domainCode, HandoffCodeKind.Mobile) is null,
             "a domain code cannot be exchanged through the mobile handoff");
-        var domain = await service.ConsumeAsync(domainCode, HandoffCodeKind.Domain);
-        Assert(domain is not null, "the domain code still exchanges through its own flow");
-        Assert(domain!.Kind == HandoffCodeKind.Domain && domain.Token is null && domain.UserId == userId,
-            "the domain code carries the user id and no token");
+        Assert(await service.ConsumeAsync(domainCode, HandoffCodeKind.Domain) is null,
+            "a domain code cannot be exchanged without its destination binding");
+        Assert(await service.ConsumeDomainAsync(domainCode, "www.conexy.ru", browser) is null
+            && await service.ConsumeDomainAsync(domainCode, "conexy.ru", differentBrowser) is null,
+            "another alias or another browser cannot consume the transfer");
+        var domain = await service.ConsumeDomainAsync(domainCode, "conexy.ru", browser);
+        Assert(domain == new DomainHandoffResult(userId, 4), "the domain code carries the user id and the source version");
+        Assert(await service.ConsumeDomainAsync(domainCode, "conexy.ru", browser) is null, "domain transfers are single-use");
+
+        var expiredDomain = await service.IssueDomainAsync(userId, "conexy.ru", 4, browser);
 
         // Expired mobile code: refused and (once the next code is issued) cleaned up.
         var expiredCode = await service.IssueMobileAsync(userId, issued, string.Empty);
         time.Advance(HandoffCodeService.Ttl + TimeSpan.FromSeconds(1));
         Assert(await service.ConsumeAsync(expiredCode, HandoffCodeKind.Mobile) is null, "an expired code is refused");
+        Assert(await service.ConsumeDomainAsync(expiredDomain, "conexy.ru", browser) is null,
+            "an expired domain code is refused even when the browser matches");
 
         _ = await service.IssueMobileAsync(userId, issued, string.Empty);
         Assert(await context.HandoffCodes.CountAsync(c => c.ExpiresAt <= time.GetUtcNow().UtcDateTime) == 0,
@@ -321,35 +333,84 @@ internal static class HandoffCodeStoreTests
 
     private static async Task DomainFlowAsync()
     {
-        var root = new InMemoryDatabaseRoot();
-        var dbName = NewDbName();
         var time = new ManualTime(new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero));
-        var userId = Guid.NewGuid();
-        var cookieToken = new TokenResponse("cookie-jwt", DateTime.UtcNow.AddDays(1), 60);
-
-        await using var context = CreateContext(dbName, root);
+        var user = new User { Id = Guid.NewGuid(), Email = "domain@example.com", TokenVersion = 4 };
+        var sourceToken = new TokenResponse("source-cookie", DateTime.UtcNow.AddDays(1), 60);
+        var tokens = new FakeTokenService(sourceToken, user.Id, user.TokenVersion);
+        var users = new FakeUserRepository(user);
+        await using var context = CreateContext(NewDbName(), new InMemoryDatabaseRoot());
         var service = CreateService(context, time);
-        var users = new FakeUserRepository(new User { Id = userId, Email = "domain@example.com" });
-        var controller = BuildController(new FakeTokenService(cookieToken, userId), users, service, cookieToken.Token);
 
-        var started = await controller.DomainStart("https://conexy.ru/chat?x=1", CancellationToken.None);
-        Assert(started is RedirectResult, "an authenticated domain start redirects to the other domain");
-        var url = ((RedirectResult)started).Url!;
-        var match = Regex.Match(url, "code=([0-9a-f]{32})");
-        Assert(url.StartsWith("https://conexy.ru/api/auth/domain/consume?", StringComparison.Ordinal) && match.Success,
-            $"the redirect carries the one-time code to the product domain, got '{url}'");
-        var code = match.Groups[1].Value;
+        var prepared = PrepareDomain(tokens, users, service);
+        var started = await BeginDomain(tokens, users, service, sourceToken.Token, prepared.StartUrl);
+        Assert(started.Host == "www.conexy.ru" && started.AbsolutePath == "/api/auth/domain/consume",
+            "the valid flow returns to the original destination alias");
+        var consume = QueryHelpers.ParseQuery(started.Query);
+        var receiver = BuildController(tokens, users, service, started.Host, prepared.Cookie);
+        var consumed = await receiver.DomainConsume(consume["code"], consume["next"], CancellationToken.None);
+        Assert(consumed is LocalRedirectResult { Url: "/chat?x=1#notes" }, "the destination restores path, query and fragment");
+        Assert(receiver.Response.Headers.SetCookie.ToString().Contains(AuthCookieName + "=", StringComparison.Ordinal),
+            "the session cookie is set only after the browser-bound exchange");
+        Assert(tokens.IssuedVersion == 4, "the destination token inherits the exact source token version");
+        Assert(receiver.Response.Headers.CacheControl.ToString() == "no-store", "the exchange response is not cacheable");
+        Assert(receiver.Response.Headers["Referrer-Policy"].ToString() == "no-referrer", "the code is not forwarded as Referer");
 
-        var consumed = await controller.DomainConsume(code, "/chat?x=1", CancellationToken.None);
-        Assert(consumed is RedirectResult { Url: "/chat?x=1" }, "the receiving domain creates a session and lands back");
-        Assert(controller.Response.Headers.SetCookie.ToString().Contains(AuthCookieName + "=", StringComparison.Ordinal),
-            "the session cookie is set on the receiving domain");
-        Assert(controller.Response.Headers.CacheControl.ToString() == "no-store", "the exchange response is not cacheable");
-        Assert(controller.Response.Headers["Referrer-Policy"].ToString() == "no-referrer",
-            "the code cannot leak through Referer");
+        var replay = await receiver.DomainConsume(consume["code"], consume["next"], CancellationToken.None);
+        Assert(replay is LocalRedirectResult { Url: "/chat?x=1&sso=none#notes" },
+            "the code burns once and the failure flag goes before the fragment");
+    }
 
-        var replay = await controller.DomainConsume(code, "/chat?x=1", CancellationToken.None);
-        Assert(replay is RedirectResult { Url: "/chat?x=1&sso=none" }, "the domain code is one-time");
+    private static async Task DomainRevokedAsync()
+    {
+        var time = new ManualTime(new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero));
+        var user = new User { Id = Guid.NewGuid(), TokenVersion = 7 };
+        var sourceToken = new TokenResponse("source-cookie", DateTime.UtcNow.AddDays(1), 60);
+        var tokens = new FakeTokenService(sourceToken, user.Id, user.TokenVersion);
+        var users = new FakeUserRepository(user);
+        await using var context = CreateContext(NewDbName(), new InMemoryDatabaseRoot());
+        var service = CreateService(context, time);
+
+        var prepared = PrepareDomain(tokens, users, service);
+        var started = await BeginDomain(tokens, users, service, sourceToken.Token, prepared.StartUrl);
+        await users.BumpTokenVersionAsync(user.Id);
+        var consume = QueryHelpers.ParseQuery(started.Query);
+        var receiver = BuildController(tokens, users, service, started.Host, prepared.Cookie);
+        Assert(await receiver.DomainConsume(consume["code"], consume["next"], CancellationToken.None)
+            is LocalRedirectResult { Url: "/chat?x=1&sso=none#notes" }, "an in-flight handoff ends at sign-in after global revocation");
+        Assert(tokens.IssuedVersion is null && receiver.Response.Headers.SetCookie.Count == 0,
+            "revoked handoff creates no new token or cookie");
+    }
+
+    private static (Uri StartUrl, string Cookie) PrepareDomain(ITokenService tokens, IUserRepository users, IHandoffCodeService service)
+    {
+        var browser = BuildController(tokens, users, service, "www.conexy.ru");
+        browser.Request.Headers.Origin = "https://www.conexy.ru";
+        browser.Request.Headers["Sec-Fetch-Site"] = "same-origin";
+        var prepared = browser.DomainPrepare(new AuthController.DomainSsoPrepareRequest("conexyai.ru", "/chat?x=1#notes"));
+        Assert(prepared is OkObjectResult, "the destination prepares a same-origin transfer");
+        var value = ((OkObjectResult)prepared).Value!;
+        var startUrl = new Uri((string)value.GetType().GetProperty("url")!.GetValue(value)!);
+        var cookie = browser.Response.Headers.SetCookie.ToString();
+        Assert(cookie.StartsWith("__Host-conexy_domain_sso=", StringComparison.Ordinal)
+            && cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase)
+            && cookie.Contains("secure", StringComparison.OrdinalIgnoreCase)
+            && cookie.Contains("path=/", StringComparison.OrdinalIgnoreCase)
+            && cookie.Contains("samesite=lax", StringComparison.OrdinalIgnoreCase)
+            && !cookie.Contains("domain=", StringComparison.OrdinalIgnoreCase), "browser secret is HttpOnly and host-only");
+        var cookiePair = cookie.Split(';')[0];
+        Assert(!startUrl.Query.Contains(cookiePair.Split('=')[1], StringComparison.Ordinal),
+            "the raw destination secret is absent from navigation");
+        return (startUrl, cookiePair);
+    }
+
+    private static async Task<Uri> BeginDomain(ITokenService tokens, IUserRepository users,
+        IHandoffCodeService service, string token, Uri startUrl)
+    {
+        var source = BuildController(tokens, users, service, startUrl.Host, $"{AuthCookieName}={token}");
+        var query = QueryHelpers.ParseQuery(startUrl.Query);
+        var started = await source.DomainStart(query["to"], query["browser_challenge"], CancellationToken.None);
+        Assert(started is RedirectResult, "an authenticated source returns a one-time destination transfer");
+        return new Uri(((RedirectResult)started).Url!);
     }
 
     // ================================================================ helpers
@@ -363,12 +424,13 @@ internal static class HandoffCodeStoreTests
         new(new HandoffCodeRepository(context), new TestSecretProtector(), time, NullLogger<HandoffCodeService>.Instance);
 
     private static AuthController BuildController(
-        ITokenService tokens, IUserRepository users, IHandoffCodeService handoffs, string cookie)
+        ITokenService tokens, IUserRepository users, IHandoffCodeService handoffs, string host, string? cookie = null)
     {
         var http = new DefaultHttpContext();
         http.Request.Scheme = "https";
-        http.Request.Host = new HostString("conexyai.ru");
-        http.Request.Headers.Cookie = $"{AuthCookieName}={cookie}";
+        http.Request.Host = new HostString(host);
+        if (cookie is not null)
+            http.Request.Headers.Cookie = cookie;
 
         return new AuthController(
             tokens,
@@ -432,9 +494,15 @@ internal static class HandoffCodeStoreTests
         }
     }
 
-    private sealed class FakeTokenService(TokenResponse token, Guid userId) : ITokenService
+    private sealed class FakeTokenService(TokenResponse token, Guid userId, int sourceVersion) : ITokenService
     {
-        public TokenResponse CreateToken(Guid userId, bool isAdmin, int tokenVersion) => token;
+        public int? IssuedVersion { get; private set; }
+
+        public TokenResponse CreateToken(Guid userId, bool isAdmin, int tokenVersion)
+        {
+            IssuedVersion = tokenVersion;
+            return token;
+        }
 
         public TokenResponse CreateToken(User user) => token;
 
@@ -449,6 +517,7 @@ internal static class HandoffCodeStoreTests
                     new ClaimsPrincipal(new ClaimsIdentity(new[]
                     {
                         new Claim(ClaimTypes.NameIdentifier, userId.ToString()),
+                        new Claim(TokenRevocationValidator.TokenVersionClaim, sourceVersion.ToString(CultureInfo.InvariantCulture)),
                     }, "test")))
                 : null;
     }
@@ -482,10 +551,14 @@ internal static class HandoffCodeStoreTests
         public Task EnsureExistsAsync(Guid userId, CancellationToken ct = default) => throw new NotSupportedException();
 
         public Task<UserAuthState?> GetAuthStateAsync(Guid userId, CancellationToken ct = default) =>
-            throw new NotSupportedException();
+            Task.FromResult(user?.Id == userId ? new UserAuthState(user.TokenVersion, user.IsAdmin) : null);
 
-        public Task<bool> BumpTokenVersionAsync(Guid userId, CancellationToken ct = default) =>
-            throw new NotSupportedException();
+        public Task<bool> BumpTokenVersionAsync(Guid userId, CancellationToken ct = default)
+        {
+            if (user?.Id != userId) return Task.FromResult(false);
+            user.TokenVersion++;
+            return Task.FromResult(true);
+        }
 
         public Task<IReadOnlyList<Guid>> GetAdminUserIdsAsync(CancellationToken ct = default) =>
             throw new NotSupportedException();

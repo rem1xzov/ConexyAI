@@ -208,11 +208,8 @@ function githubErrorMessage(code: string | null, t: Translate): string {
   return t('errors.github_auth');
 }
 
-// DOMAIN_SSO: сессия одна на оба домена продукта. Cookie сессии нельзя сделать общей для разных
-// доменов (браузер не отдаёт её соседу), поэтому при отсутствии входа просим одноразовый код у
-// соседнего домена: он выдаёт его, только если там человек вошёл, и мы возвращаемся сюда уже с
-// сессией. Если и там входа нет, сосед отвечает `?sso=none` — тогда второй раз не стучимся, чтобы
-// не получить пинг-понг между доменами.
+// DOMAIN_SSO: cookies remain host-only. Prepare a browser-bound exchange on this origin before
+// asking the partner domain for a session, and use it only in the browser (not the Android shell).
 const PRODUCT_PARTNER_HOSTS: Record<string, string> = {
   'conexy.ru': 'conexyai.ru',
   'www.conexy.ru': 'conexyai.ru',
@@ -221,25 +218,42 @@ const PRODUCT_PARTNER_HOSTS: Record<string, string> = {
 };
 const SSO_ATTEMPT_KEY = 'conexy_sso_attempted';
 
-/** Sends the browser to the partner domain for a session handoff; false when it is not worth it. */
-function redirectForDomainSso(): boolean {
-  // DOMAIN_SSO_WEB_ONLY: это переход на соседний домен верхним уровнем. В Android-оболочке такие
-  // хосты не входят в allowNavigation, поэтому Capacitor открыл бы их в системном Chrome и
-  // «выбросил» пользователя из приложения. В приложении SSO не нужно: у него своя сессия.
-  if (isMobileApp()) return false;
+/** A failed/unsupported preparation falls through to regular sign-in instead of a dead-end page. */
+async function redirectForDomainSso(isCancelled: () => boolean): Promise<boolean> {
+  if (isMobileApp() || window.location.protocol !== 'https:' || isCancelled()) return false;
   const partner = PRODUCT_PARTNER_HOSTS[window.location.hostname.toLowerCase()];
   if (!partner) return false;
-  if (new URLSearchParams(window.location.search).get('sso') === 'none') return false;
   try {
     if (window.sessionStorage.getItem(SSO_ATTEMPT_KEY)) return false;
     window.sessionStorage.setItem(SSO_ATTEMPT_KEY, '1');
   } catch {
-    // Storage может быть запрещён (приватный режим): сервер всё равно не пустит в цикл — он
-    // отвечает `sso=none`, а на это мы больше не реагируем.
+    // When storage is unavailable, the server's sso=none result still prevents a loop.
   }
-  const target = encodeURIComponent(window.location.href);
-  window.location.href = `https://${partner}/api/auth/domain/start?to=${target}`;
-  return true;
+
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 5_000);
+  try {
+    const { pathname, search, hash } = window.location;
+    const response = await fetch('/api/auth/domain/prepare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller.signal,
+      body: JSON.stringify({ sourceHost: partner, next: pathname + search + hash }),
+    });
+    if (!response.ok || isCancelled()) return false;
+    const preparation = await response.json() as { url?: unknown };
+    if (typeof preparation.url !== 'string' || isCancelled()) return false;
+    const url = new URL(preparation.url);
+    if (url.origin !== `https://${partner}` || url.pathname !== '/api/auth/domain/start') return false;
+    window.location.replace(url.href);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }
 
 /**
@@ -354,7 +368,8 @@ export function useAuth() {
 
     // DOMAIN_SSO: соседний домен ответил «входа нет» — убираем пометку из адреса, чтобы она не
     // осела в закладке или в ссылке, которой человек поделится.
-    if (query.get('sso') === 'none') {
+    const suppressDomainSso = query.getAll('sso').includes('none');
+    if (suppressDomainSso) {
       query.delete('sso');
       const rest = query.toString();
       window.history.replaceState(
@@ -406,7 +421,8 @@ export function useAuth() {
           // DOMAIN_SSO: на этом домене входа нет — возможно, он есть на соседнем. Уходим на
           // переход за одноразовым кодом и возвращаемся сюда уже с сессией. Только для сайта:
           // в приложении это выбросило бы пользователя в Chrome (см. redirectForDomainSso).
-          if (!storedToken && redirectForDomainSso()) return;
+          if (!suppressDomainSso && !storedToken && await redirectForDomainSso(() => cancelled)) return;
+          if (cancelled) return;
           // MOBILE_SESSION_KEEP: в приложении есть свой запасной bearer-токен — продолжаем с ним.
           // Если он действительно отозван, первый же запрос с ним даст 401 и onUnauthorized
           // штатно завершит сессию с понятным сообщением.
