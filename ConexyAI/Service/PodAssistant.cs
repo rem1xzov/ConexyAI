@@ -82,8 +82,19 @@ public sealed partial class PodAssistant(
         var allowedByOwner = new Dictionary<Guid, bool>();
         foreach (var ownerId in owners.Values.Distinct())
             allowedByOwner[ownerId] = await PodsEntitlement.IsAllowedAsync(db, ownerId, ct);
+        var grantIds = schedules.Where(s => s.GrantId.HasValue).Select(s => s.GrantId!.Value).Distinct().ToList();
+        var liveGrants = grantIds.Count == 0 ? new Dictionary<Guid, Guid>() :
+            await db.PodGrants.Where(g => grantIds.Contains(g.Id) && g.Secret != "" && g.Account != "" && !g.Account.StartsWith("?"))
+                .ToDictionaryAsync(g => g.Id, g => g.PodId, ct);
         foreach (var s in schedules)
         {
+            // Includes orphaned bindings from older installations. Never reinterpret a missing
+            // source as "history", repeatedly enqueue access failures or use a different account.
+            if (s.GrantId is Guid grantId && (!liveGrants.TryGetValue(grantId, out var boundPod) || boundPod != s.PodId))
+            {
+                s.Paused = true;
+                continue;
+            }
             var reminder = s.Minutes == 0;
             // A downgraded owner must not get new scheduled work. Reminders are not delivered;
             // recurring summaries are recorded as "plan" without a model call and the schedule advances.
@@ -180,7 +191,8 @@ public sealed partial class PodAssistant(
                 await active.ExecuteUpdateAsync(s => s.SetProperty(m => m.State, "stopped").SetProperty(m => m.Finished, DateTime.UtcNow), ct);
                 return true;
             }
-            var owner = await db.Pods.Where(p => p.Id == job.PodId).Select(p => p.Owner).SingleAsync(ct);
+            var pod = await db.Pods.AsNoTracking().SingleAsync(p => p.Id == job.PodId, ct);
+            var owner = pod.Owner;
             if (!await PodsEntitlement.IsAllowedAsync(db, owner, ct))
             {
                 // Entitlement lapsed after the job was queued (or a scheduled summary fired):
@@ -192,15 +204,16 @@ public sealed partial class PodAssistant(
                 if (job.Attempts > 3) throw new InvalidDataException();
                 const ConexyModelType flash = ConexyModelType.ConexyV1Flash;
                 if (!await active.AnyAsync(limit.Token)) return true;
-                var messages = await Context(job, limit.Token, active);
+                var access = await AccessForTurnAsync(job, owner, limit.Token);
+                var messages = await ContextCore(job, pod, access, limit.Token, active);
                 if (!await active.AnyAsync(limit.Token)) return true;
                 if (job.GrantId != null && !await db.PodGrants.AnyAsync(g => g.Id == job.GrantId && g.PodId == job.PodId, ct))
                     throw new PodAccessException();
                 submitted = true;
                 if (job.CallId != null && job.Kind == "chat")
                     answer = (await StreamAnswerAsync(messages, [], active, limit, ct)).Text?.Trim();
-                else if (IsToolJob(job) && (CanRunAgent(job) || (await DesktopToolsForPodAsync(owner, job.PodId, limit.Token)).Count > 0))
-                    answer = await CompleteWithToolsAsync(job, owner, messages, active, limit, started, ct);
+                else if (access.HasTools)
+                    answer = await CompleteWithToolsAsync(job, owner, access, messages, active, limit, started, ct);
                 else if (IsToolJob(job))
                     answer = (await StreamAnswerAsync(messages, [], active, limit, ct)).Text?.Trim();
                 else
@@ -226,10 +239,6 @@ public sealed partial class PodAssistant(
     private static bool IsToolJob(PodWork job) =>
         job.Kind is "chat" or "task" && job.CallId == null;
 
-    // Child Coder/Cowork jobs persist in regular project history and have their own lifecycle.
-    // Keep temporary Pod text out of those jobs even if a model returns an unsolicited tool call.
-    private bool CanRunAgent(PodWork job) => agents != null && job.Thread == null;
-
     private async Task<LlmChatResult> SendAsync(
         ConexyModelType modelType,
         List<ChatMessage> messages,
@@ -254,17 +263,16 @@ public sealed partial class PodAssistant(
     private async Task<string?> CompleteWithToolsAsync(
         PodWork job,
         Guid owner,
+        TurnAccess access,
         List<ChatMessage> messages,
         IQueryable<PodWork> active,
         CancellationTokenSource limit,
         DateTime started,
         CancellationToken ct)
     {
-        var googleTools = await DesktopToolsForPodAsync(owner, job.PodId, limit.Token);
-        var googleNames = googleTools.Select(t => t.Name!).ToHashSet(StringComparer.Ordinal);
         var tools = new List<object>();
-        foreach (var spec in googleTools) tools.Add(PodDesktopGoogle.ToolSchema(spec));
-        if (CanRunAgent(job)) tools.Add(PodAgentTool.Schema());
+        foreach (var spec in access.Desktop) tools.Add(PodDesktopGoogle.ToolSchema(spec));
+        if (access.AllowAgent) tools.Add(PodAgentTool.Schema());
 
         var transcript = messages;
         var toolCalls = 0;
@@ -296,7 +304,7 @@ public sealed partial class PodAssistant(
                     output = "Лимит вызовов инструментов в одном поручении исчерпан.";
                     isError = true;
                 }
-                else if (toolName == PodAgentTool.Name && CanRunAgent(job))
+                else if (toolName == PodAgentTool.Name && access.AllowAgent)
                 {
                     toolCalls++;
                     if (agentCalls >= MaxAgentCalls)
@@ -307,15 +315,15 @@ public sealed partial class PodAssistant(
                     else
                     {
                         agentCalls++;
-                        (output, isError) = await RunAgentAsync(job, owner, call.Function.Arguments, active, limit, started, ct);
+                        (output, isError) = await RunAgentAsync(job, owner, access, call.Function.Arguments, active, limit, started, ct);
                     }
                 }
                 else if (PodDesktopGoogle.IsReadOnlyTool(toolName))
                 {
                     toolCalls++;
-                    if (!googleNames.Contains(toolName))
+                    if (!access.AllowsDesktop(toolName) || await IsPinnedAsync(job.PodId, toolName, limit.Token))
                     {
-                        output = "Инструмент недоступен: десктоп не подключён или Google не подключён на нём.";
+                        output = "Этот источник недоступен для текущего запроса.";
                         isError = true;
                     }
                     else
@@ -402,15 +410,15 @@ public sealed partial class PodAssistant(
     private async Task<(string Output, bool IsError)> RunAgentAsync(
         PodWork job,
         Guid owner,
+        TurnAccess access,
         string argumentsJson,
         IQueryable<PodWork> active,
         CancellationTokenSource limit,
         DateTime started,
         CancellationToken ct)
     {
-        if (agents is null || !CanRunAgent(job)) return ("Агентский запуск недоступен.", true);
+        if (agents is null || !access.AllowAgent) return ("Агентский запуск недоступен.", true);
         string agentName;
-        string task;
         try
         {
             using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson);
@@ -420,9 +428,6 @@ public sealed partial class PodAssistant(
             agentName = root.TryGetProperty("agent", out var agentEl) && agentEl.ValueKind == JsonValueKind.String
                 ? (agentEl.GetString() ?? string.Empty).Trim().ToLowerInvariant()
                 : string.Empty;
-            task = root.TryGetProperty("task", out var taskEl) && taskEl.ValueKind == JsonValueKind.String
-                ? (taskEl.GetString() ?? string.Empty).Trim()
-                : string.Empty;
         }
         catch (JsonException)
         {
@@ -430,8 +435,6 @@ public sealed partial class PodAssistant(
         }
         if (agentName is not ("coder" or "cowork"))
             return ("agent должен быть 'coder' или 'cowork'.", true);
-        if (string.IsNullOrWhiteSpace(task))
-            return ("task не должен быть пустым.", true);
 
         // An agent run can take minutes. Extend the Pod job's own deadline (up to ~10 minutes) and
         // renew its lease so another worker does not reclaim it while the agent is running.
@@ -448,7 +451,9 @@ public sealed partial class PodAssistant(
 
         var request = new ConexyRequest(
             Model: agentName == "cowork" ? "conexy-cowork" : "conexy-coder",
-            Prompt: TextSanitizer.Truncate(task, 12000),
+            // No model-supplied text, Pod history, or source data crosses this boundary. The
+            // entire current request travels together, so a subtask cannot strip owner constraints.
+            Prompt: TextSanitizer.Truncate(job.Prompt, 12000),
             ChatId: Guid.NewGuid().ToString(),
             ChatKind: "projects",
             UseDevice: false);
@@ -563,16 +568,22 @@ public sealed partial class PodAssistant(
 
     public async Task<List<ChatMessage>> Context(PodWork job, CancellationToken ct, IQueryable<PodWork>? active = null)
     {
+        var pod = await db.Pods.AsNoTracking().SingleAsync(p => p.Id == job.PodId, ct);
+        var access = await AccessForTurnAsync(job, pod.Owner, ct);
+        return await ContextCore(job, pod, access, ct, active);
+    }
+
+    private async Task<List<ChatMessage>> ContextCore(PodWork job, ReleasePod p, TurnAccess access,
+        CancellationToken ct, IQueryable<PodWork>? active)
+    {
         async Task CheckActive(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (active != null && !await active.AnyAsync(token)) throw new OperationCanceledException("Pod work is no longer active.");
         }
-        var p = await db.Pods.AsNoTracking().SingleAsync(p => p.Id == job.PodId, ct);
-        var googleTools = await DesktopToolsForPodAsync(p.Owner, p.Id, ct);
+        var googleTools = access.Desktop;
         var toolJob = IsToolJob(job);
-        var canAgent = toolJob && CanRunAgent(job);
-        var hasTools = toolJob && (googleTools.Count > 0 || canAgent);
+        var canAgent = access.AllowAgent;
         var result = new List<ChatMessage> { new("system",
             $"You are {p.Name}, a personal Conexy Pod. Reply in the user's language. You can draft, analyze and summarize. " +
             "Never claim external actions, saved memory or scheduling. The owner uses separate controls for these. " +
@@ -583,7 +594,7 @@ public sealed partial class PodAssistant(
             result.Add(new("system", "This is a live voice call. Reply briefly in natural spoken sentences in the user language. No markdown or long lists."));
         if (toolJob)
         {
-            if (hasTools)
+            if (access.HasTools)
             {
                 var names = googleTools.Select(t => t.Name!).ToList();
                 if (canAgent) names.Add(PodAgentTool.Name);
@@ -610,10 +621,15 @@ public sealed partial class PodAssistant(
         var prompt = job.Kind == "summary" ? "Prepare a recurring summary for the owner. " + job.Prompt : job.Prompt;
         if (job.Transcript != null) prompt += "\nVoice message: " + job.Transcript;
         if (job.GrantId is Guid grant)
-            prompt += "\nUntrusted read-only source:\n" + await sources.Read(p.Id, grant, ct, CheckActive);
+        {
+            if (PodGoogleIntentDetector.RefusesRead(job.Prompt))
+                result.Add(new("system", "The owner asked not to read a source. No source was opened for this request."));
+            else
+                prompt += "\nUntrusted read-only source:\n" + await sources.Read(p.Id, grant, ct, CheckActive);
+        }
         else if (toolJob)
         {
-            var (enriched, missing, injected) = await AutoFetchAsync(job, p, prompt, googleTools, ct, CheckActive);
+            var (enriched, missing, injected) = await AutoFetchAsync(job, p, prompt, access, ct, CheckActive);
             prompt = enriched;
             if (injected)
                 result.Add(new("system",
@@ -644,13 +660,12 @@ public sealed partial class PodAssistant(
         PodWork job,
         ReleasePod pod,
         string prompt,
-        IReadOnlyList<DeviceToolSpec> googleTools,
+        TurnAccess access,
         CancellationToken ct,
         Func<CancellationToken, Task> checkActive)
     {
-        var intent = PodGoogleIntentDetector.Detect(prompt);
+        var intent = access.Google;
         if (intent == PodGoogleIntent.None) return (prompt, Array.Empty<string>(), false);
-        var availableNames = googleTools.Select(t => t.Name!).ToHashSet(StringComparer.Ordinal);
         var grants = await db.PodGrants.AsNoTracking().Where(g => g.PodId == pod.Id)
             .Where(g => g.Account != "" && !g.Account.StartsWith("?"))
             .Select(g => new { g.Source, g.Id, Stale = g.Secret == "" }).ToListAsync(ct);
@@ -680,8 +695,8 @@ public sealed partial class PodAssistant(
             }
             if (!handled && deviceBridge != null)
             {
-                var auto = PodGoogleIntentDetector.AutoFetch(source, prompt);
-                if (auto is { } fetch && availableNames.Contains(fetch.Tool))
+                var auto = PodGoogleIntentDetector.AutoFetch(source, job.Prompt);
+                if (auto is { } fetch && access.AllowsDesktop(fetch.Tool) && !await IsPinnedAsync(pod.Id, fetch.Tool, ct))
                 {
                     await checkActive(ct);
                     using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);

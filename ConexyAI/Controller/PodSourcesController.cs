@@ -73,7 +73,12 @@ public class PodSourcesController(DbConexy db, PodSources sources, IDeviceToolBr
     public async Task<IActionResult> Revoke(Guid id, Guid key, CancellationToken ct)
     {
         if (await Gate(ct) is { } denied) return denied;
-        return await db.PodGrants.Where(g => g.Id == key && g.PodId == id && g.Pod.Owner == User.GetUserId())
-            .ExecuteDeleteAsync(ct) == 1 ? NoContent() : NotFound();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (await db.PodGrants.Where(g => g.Id == key && g.PodId == id && g.Pod.Owner == User.GetUserId())
+            .ExecuteDeleteAsync(ct) != 1) return NotFound();
+        await db.PodSchedules.Where(s => s.PodId == id && s.GrantId == key)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Paused, true), ct);
+        await tx.CommitAsync(ct);
+        return NoContent();
     }
 }

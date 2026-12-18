@@ -36,6 +36,14 @@ public static class PodDesktopGoogle
 
     public static bool IsReadOnlyTool(string? name) => name is not null && Allowed.Contains(name);
 
+    public static PodGoogleIntent SourceForTool(string? name) => name switch
+    {
+        GmailSearch or GmailRead => PodGoogleIntent.Mail,
+        CalendarEvents => PodGoogleIntent.Calendar,
+        DriveSearch or DriveRead => PodGoogleIntent.Docs,
+        _ => PodGoogleIntent.None
+    };
+
     /// <summary>The tools actually offered by the currently active desktop device, filtered to read-only Google.</summary>
     public static IReadOnlyList<DeviceToolSpec> Available(IDeviceToolBridge? bridge, Guid owner)
     {
@@ -83,37 +91,92 @@ public static class PodDesktopGoogle
 
 public static class PodGoogleIntentDetector
 {
-    // "почт" alone would match "почти", so the mail stems are explicit.
-    private static readonly string[] MailStems =
-        ["почту", "почты", "почте", "почта", "почтой", "почтов", "письм", "входящ", "mail", "gmail", "inbox", "email", "имейл", "емейл"];
-    private static readonly string[] CalendarStems =
-        ["календар", "встреч", "событ", "calendar", "meeting", "appointment"];
-    private static readonly string[] DocsStems =
-        ["документ", "docs", "drive", "google doc", "гугл док", "гугл-док", "таблиц", "презентац"];
+    // This is a conservative shortcut for first-party chat, not a classifier over model
+    // output/history. Accept a direct read or data question followed by its source. A source
+    // word elsewhere (a subject, a filename, a feature request, etc.) is not authorization.
+    private static Regex Rule(string pattern) => new(pattern,
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
 
-    // Mentioning an email draft or asking how Gmail works is not a request to read someone's
-    // inbox. This gate is for automatic reads; read-only sources can also be chosen explicitly.
-    private static readonly string[] ReadMailStems =
-        ["проверь", "проверить", "посмотр", "глян", "покаж", "показыв", "прочит", "читай",
-         "найди", "поищи", "пришл", "приходил", "получил", "получен", "ново", "новы", "непрочит",
-         "кто писал", "что в ", "что на ", "что у меня", "какие письма", "сколько писем",
-         "check", "read", "show", "search", "find", "list", "latest", "what's in", "what is in",
-         "did i get", "did i receive", "any new", "who emailed"];
-    private static readonly string[] NoAutoMail =
-        ["не провер", "не смотри", "не читай", "не открывай", "не заходи", "не используй", "не надо",
-         "не нужно", "без доступа", "don't ", "do not ", "without checking", "without reading",
-         "как подключ", "как настро", "как провер", "как мне провер", "how do i", "how to", "how can i"];
+    private static readonly Regex DoNotInfer = Rule(
+        @"\b(?:не|без|нельзя|никогда|запрещаю|необязательно|without|never|not|don['’]t|shouldn['’]t|instead of|" +
+        @"как (?:подключ|настро|провер)\w*|how to|how (?:do|can|should) i|setup|settings?|configuration|integration|" +
+        @"настройк\w*|подключени\w*|интеграци\w*|инструкци\w*|макет\w*|реализаци\w*|на ошибки|грамматик\w*|" +
+        @"mockup|component|implementation|tutorial|sdk|api)\b");
+    private static readonly Regex Lead = Rule(
+        @"^(?:(?:пожалуйста|please|можешь(?: ли ты)?|можете(?: ли вы)?|(?:can|could|would) you)[ ,]+){0,3}");
+    private static readonly Regex Read = Rule(
+        @"^(?:провер(?:ь(?:те)?|ить)|посмотр(?:и(?:те)?|еть)|глянь(?:те)?|покаж(?:и(?:те)?|и мне)|показать|" +
+        @"прочит(?:ай(?:те)?|ать)|читай(?:те)?|поищи(?:те)?|най(?:ди(?:те)?|ти)|откр(?:ой(?:те)?|ыть)|" +
+        @"поискать|check|read|show(?: me)?|open|list|search|find|summari[sz]e|look (?:at|in|through))\b[ ,]+");
+    private static readonly Regex Question = Rule(
+        @"^(?:(?:что (?:нового )?(?:у меня )?(?:на|в)|что (?:сегодня|завтра) (?:на|в)|" +
+        @"(?:есть|нет|были|пришли|приходили)(?: ли)?(?: у меня)?|какие(?: у меня)?|сколько(?: у меня)?|" +
+        @"когда (?:у меня|моя)|what(?:['’]s| is) (?:in|on)|what (?:is|are) my|do i have(?: any)?|" +
+        @"did i (?:get|receive)(?: any)?|are there(?: any)?|any)\s+)");
+    private static readonly Regex Mail = Rule(
+        @"^(?:(?:мо[юияйе]|моем|моей|мне|новы[ех]|новое|свежи[ех]|последни[ех]|непрочитанн(?:ые|ых)|" +
+        @"в|на|у|my|the|any|new|latest|recent|unread)\s+){0,5}" +
+        @"(?:почт[ауеы]|входящи[ех]|письм[ао]|писем|gmail|e-?mails?|inbox|mailbox|mail)\b");
+    private static readonly Regex Calendar = Rule(
+        @"^(?:(?:в|на|in|on|my|the|мо[ийеюя]|моем|моей|ближайшие|следующая|следующую|upcoming|next)\s+){0,5}" +
+        @"(?:(?:google\s+|гугл[- ])?(?:calendar|календар[ьеяю])|встреч(?:а|и|у)|meetings?|appointments?)\b");
+    private static readonly Regex Documents = Rule(
+        @"^(?:(?:на|в|in|on|my|the|мой|моем|моих|мою)\s+){0,4}" +
+        @"(?:(?:google|гугл)[- ](?:docs?|drive|documents?|диск[аеу]?|док(?:умент)?[ыах]*)|" +
+        @"(?:мои|мой|моих|мой подключенный|my|connected)\s+(?:документ(?:ы|ах)?|documents?)|" +
+        @"(?:файл(?:ы)?|документ(?:ы)?|files?|documents?)\s+(?:в|на|in|on)\s+(?:google|гугл)[- ](?:drive|docs|диск[ае]?))\b");
+    private static readonly Regex More = Rule(@"^\s*(?:и|and)\s+");
+    private static readonly Regex NamedOrPersonal = Rule(@"\b(?:gmail|google|гугл|my|мо[еийюя]|моем|моей|моих)\b");
+    private static readonly Regex DataTail = Rule(
+        @"^(?:[?!. ]*$|\s+(?:(?:на|за)\s+)?(?:сегодня|завтра|вчера|недел[юи]|последни[ейх]|утро|вечер|today|tomorrow|yesterday|this week|please|пожалуйста)\b)");
+    private static readonly Regex NoReadAction = Rule(
+        @"\b(?:не\s+(?:надо\s+|нужно\s+)?(?:смотр|чит|прове|откр|использ|заход|трога|ищи|поищ)\w*|" +
+        @"(?:без|without)\s+(?:доступа|чтения|проверки|opening|reading|checking|using)|" +
+        @"(?:do not|don['’]t|never)\s+(?:open|read|check|use|search|access|fetch|look))\b");
+
+    // A broad hint can *remove* delegation but can never *grant* connector access. This keeps
+    // an indirect/ambiguous request from taking a second, persistent path to Google.
+    private static readonly Regex PrivateSourceHint = Rule(
+        @"\b(?:gmail|google[- ](?:docs?|drive|calendar)|гугл[- ](?:диск\w*|док\w*|календар\w*)|" +
+        @"календар[ьеяю]|calendar|inbox|e-?mails?|mailbox|почт[ауеы]|входящи[ех]|письм[ао]|писем|" +
+        @"(?:my|мо[ийеяю]|моих|моем)\s+(?:документ\w*|встреч\w*|meetings?|documents?|mail))\b");
+
+    public static bool MayInvolveGoogle(string? text) => !string.IsNullOrWhiteSpace(text) && PrivateSourceHint.IsMatch(text);
+
+    public static bool RefusesRead(string? text) => !string.IsNullOrWhiteSpace(text) && NoReadAction.IsMatch(text);
 
     public static PodGoogleIntent Detect(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return PodGoogleIntent.None;
-        var lower = text.ToLowerInvariant();
+        var phrase = text.Trim().Replace('ё', 'е');
+        // A mixed prohibition/permission is ambiguous: prefer an explicit source selection
+        // or a new, unambiguous request rather than guessing which account to open.
+        if (DoNotInfer.IsMatch(phrase)) return PodGoogleIntent.None;
+        phrase = phrase[Lead.Match(phrase).Length..];
+        var head = Read.Match(phrase);
+        if (head.Success) phrase = phrase[head.Length..];
+        var question = Question.Match(phrase);
+        if (question.Success) phrase = phrase[question.Length..];
+        if (!head.Success && !question.Success) return PodGoogleIntent.None;
         var intent = PodGoogleIntent.None;
-        if (MailStems.Any(lower.Contains) && !NoAutoMail.Any(lower.Contains) &&
-            (ReadMailStems.Any(lower.Contains) || lower.Trim() is "почта" or "gmail" or "inbox"))
-            intent |= PodGoogleIntent.Mail;
-        if (CalendarStems.Any(lower.Contains)) intent |= PodGoogleIntent.Calendar;
-        if (DocsStems.Any(lower.Contains)) intent |= PodGoogleIntent.Docs;
+        for (var n = 0; n < 3; n++)
+        {
+            var match = Mail.Match(phrase);
+            var source = PodGoogleIntent.Mail;
+            if (!match.Success) { match = Calendar.Match(phrase); source = PodGoogleIntent.Calendar; }
+            if (!match.Success) { match = Documents.Match(phrase); source = PodGoogleIntent.Docs; }
+            if (!match.Success) break;
+            var tail = phrase[match.Length..];
+            var next = More.Match(tail);
+            // Do not turn "check email grammar" or "what meetings are useful for designers"
+            // into access to a personal account. Unqualified source names allow a bare command
+            // or conventional time range; broader queries need an explicit account reference.
+            if (!next.Success && !DataTail.IsMatch(tail) && !NamedOrPersonal.IsMatch(match.Value)) break;
+            intent |= source;
+            phrase = tail;
+            if (!next.Success) break;
+            phrase = phrase[next.Length..];
+        }
         return intent;
     }
 
@@ -179,6 +242,7 @@ public static class PodAgentTool
             description =
                 "Run a Conexy agent on the server and wait for its result. Use agent='coder' for coding, " +
                 "files, sandbox and project work; use agent='cowork' for research, documents and analysis. " +
+                "The server passes the complete current owner request, not Pod history or a model-written handoff. " +
                 "Call it when the owner explicitly asks for an agent or when the task clearly needs one. " +
                 "You may call it more than once, including different agents. Never claim an agent finished " +
                 "unless this tool returns a completed result.",
@@ -192,14 +256,9 @@ public static class PodAgentTool
                         type = "string",
                         @enum = new[] { "coder", "cowork" },
                         description = "coder — coding/files/sandbox; cowork — research/documents."
-                    },
-                    task = new
-                    {
-                        type = "string",
-                        description = "Self-contained task for the agent, including all context it needs."
                     }
                 },
-                required = new[] { "agent", "task" },
+                required = new[] { "agent" },
                 additionalProperties = false
             }
         }

@@ -293,6 +293,8 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
         {done}
       </div>
     );
+  const availableGrants = data.grants.filter(g => !g.needsReconnect && g.account && !g.account.startsWith('?'));
+  const missingSource = (id?: string) => !!id && !availableGrants.some(g => g.id === id);
   return (
     <div className="pod-controls__stack">
       <div className="pod-schedule-head">
@@ -335,6 +337,7 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
                 </div>
                 {s.paused && <span className="pod-badge">{l('paused')}</span>}
               </div>
+              {missingSource(s.grantId) && <small className="pod-hint">{l('scheduleSourceMissing')}</small>}
               <div className="pod-actions-row">
                 <button
                   type="button"
@@ -352,7 +355,7 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
                     type="button"
                     key={a}
                     className="pod-chip"
-                    disabled={busy || (a === 'now' && (s.paused || data.pod.backgroundPaused))}
+                    disabled={busy || ((a === 'now' || a === 'resume') && missingSource(s.grantId)) || (a === 'now' && (s.paused || data.pod.backgroundPaused))}
                     onClick={() => void act(() => http.post(url + '/schedules/' + s.id + '/' + a))}
                   >
                     {a === 'delete' ? (
@@ -393,7 +396,7 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
               zone,
               next: new Date(String(f.get('next'))).toISOString(),
               minutes: repeat ? Number(f.get('minutes')) : 0,
-              grantId: f.get('source') || null,
+              grantId: f.get('source') === 'history' ? null : f.get('source') || null,
             });
             applied();
             edit(undefined);
@@ -464,18 +467,17 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
                 required
               />
             </label>
-            {data.grants.some((g) => g.account && !g.account.startsWith('?')) && (
+            {(availableGrants.length > 0 || editing?.grantId) && (
               <label className="pod-field">
                 <span className="pod-field__label">{l('source')}</span>
-                <select name="source" defaultValue={editing?.grantId ?? ''}>
-                  <option value="">{l('history')}</option>
-                  {data.grants
-                    .filter((g) => !g.needsReconnect && g.account && !g.account.startsWith('?'))
-                    .map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.source} · {g.resource}
-                      </option>
-                    ))}
+                <select name="source" defaultValue={missingSource(editing?.grantId) ? '' : editing?.grantId ?? 'history'} required>
+                  {missingSource(editing?.grantId) && <option value="" disabled>{l('scheduleSourceMissing')}</option>}
+                  <option value="history">{l('history')}</option>
+                  {availableGrants.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.source} · {g.resource}
+                    </option>
+                  ))}
                 </select>
               </label>
             )}

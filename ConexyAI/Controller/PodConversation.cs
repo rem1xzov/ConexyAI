@@ -277,6 +277,9 @@ public partial class PodsController
         if (await Gate(ct) is { } denied) return denied;
         var row = db.PodSchedules.Where(s => s.PodId == id && s.Id == key && Mine.Any(p => p.Id == id));
         if (actionName == "now") row = row.Where(s => !s.Paused && !s.Pod.BackgroundPaused);
+        if (actionName is "now" or "resume")
+            row = row.Where(s => s.GrantId == null || db.PodGrants.Any(g => g.Id == s.GrantId && g.PodId == s.PodId &&
+                g.Account != "" && !g.Account.StartsWith("?") && g.Secret != ""));
         var count = actionName switch
         {
             "pause" or "resume" => await row.ExecuteUpdateAsync(s => s.SetProperty(x => x.Paused, actionName == "pause"), ct),

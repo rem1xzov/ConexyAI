@@ -145,8 +145,12 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
         try { response = await Exchange(new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh }, ct); }
         catch (InvalidRefreshGrantException)
         {
-            await db.PodGrants.Where(x => x.Id == id && x.PodId == podId && x.Secret == g.Secret)
-                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Secret, ""), ct);
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            if (await db.PodGrants.Where(x => x.Id == id && x.PodId == podId && x.Secret == g.Secret)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Secret, ""), ct) == 1)
+                await db.PodSchedules.Where(s => s.PodId == podId && s.GrantId == id)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.Paused, true), ct);
+            await tx.CommitAsync(ct);
             throw new PodAccessException();
         }
         return await Fetch(g, response.GetProperty("access_token").GetString()!, ct, checkActive);

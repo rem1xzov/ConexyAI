@@ -21,10 +21,13 @@ internal static partial class PodTests
         public int Calls;
         public int MailRequests;
         public bool InvalidRefresh;
+        public bool TemporaryOutage;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             Calls++;
             if (req.RequestUri!.AbsolutePath.StartsWith("/gmail/", StringComparison.Ordinal)) MailRequests++;
+            if (TemporaryOutage && req.RequestUri.AbsolutePath == "/token")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             if (InvalidRefresh && req.RequestUri.AbsolutePath == "/token")
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":"invalid_grant"}""") });
             var json = req.RequestUri!.AbsolutePath switch
@@ -535,14 +538,38 @@ internal static partial class PodTests
             Ensure(llm.Calls.Count == 2, "tool loop produced a final answer");
             Ensure(llm.Calls[0].Last().Text!.Contains("Untrusted read-only data") && llm.Calls[0].Last().Text!.Contains("Inbox item"), "auto data injected into prompt");
             Ensure(llm.ToolNames[0].Contains(PodDesktopGoogle.GmailRead), "gmail_read advertised");
-            Ensure(llm.ToolNames[0].Contains(PodDesktopGoogle.CalendarEvents), "calendar tool advertised");
-            Ensure(llm.ToolNames[0].Contains(PodDesktopGoogle.DriveSearch), "drive tool advertised");
+            Ensure(!llm.ToolNames[0].Contains(PodDesktopGoogle.CalendarEvents), "unrequested calendar hidden");
+            Ensure(!llm.ToolNames[0].Contains(PodDesktopGoogle.DriveSearch), "unrequested drive hidden");
             Ensure(!llm.ToolNames[0].Contains("local__google__gmail_send"), "gmail_send hidden");
             Ensure(!llm.ToolNames[0].Contains("local__google__gmail_attachment"), "gmail_attachment hidden");
             Ensure(!llm.ToolNames[0].Contains("local__google__drive_download"), "drive_download hidden");
             Ensure(!llm.ToolNames[0].Contains(PodAgentTool.Name), "run_agent hidden without agent service");
             Ensure(llm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("Full mail body")), "gmail_read result fed back");
             Ensure(quota.TotalCalls == 0, "desktop Google used no Flash quota");
+
+            // Owner text, not tool calls or a previous inbox answer, decides the next turn's
+            // privileges. A desktop with all sources available still cannot broaden the request.
+            var scopedLlm = new ToolLlm();
+            var scopedAgents = new AgentsFake();
+            scopedLlm.Replies.Enqueue(scopedLlm.ToolCallReply(
+                new LlmToolCall("other", "function", new LlmFunctionCall(PodDesktopGoogle.DriveSearch, "{}")),
+                new LlmToolCall("agent", "function", new LlmFunctionCall(PodAgentTool.Name, """{"agent":"cowork","task":"Summarize"}"""))));
+            scopedLlm.Replies.Enqueue(scopedLlm.Reply("Проверил календарь."));
+            var prior = bridge.Calls.Count;
+            var api = Api(db, owner);
+            Ensure(await api.Send(pod.Id, new(Guid.NewGuid(), "Что у меня в календаре?"), default) is AcceptedResult, "calendar request accepted");
+            var scopedAssistant = new PodAssistant(db, scopedLlm, quota, new Push(), sources, bridge, scopedAgents);
+            Ensure(await scopedAssistant.Process(default) && scopedLlm.ToolNames[0].SequenceEqual([PodDesktopGoogle.CalendarEvents]) &&
+                bridge.Calls.Skip(prior).Select(c => c.Tool).SequenceEqual([PodDesktopGoogle.CalendarEvents]) &&
+                scopedAgents.Requests.Count == 0, "calendar request can neither read Drive nor delegate");
+
+            scopedLlm.Replies.Enqueue(scopedLlm.ToolCallReply(
+                new LlmToolCall("child", "function", new LlmFunctionCall(PodAgentTool.Name, """{"agent":"coder","task":"Inbox item from previous turn"}"""))));
+            scopedLlm.Replies.Enqueue(scopedLlm.Reply("Готово."));
+            const string projectRequest = "Попроси кодера собрать приложение.";
+            Ensure(await api.Send(pod.Id, new(Guid.NewGuid(), projectRequest), default) is AcceptedResult, "independent project request accepted");
+            Ensure(await scopedAssistant.Process(default) && scopedAgents.Requests.Single().Prompt == projectRequest &&
+                scopedLlm.ToolNames[2].SequenceEqual([PodAgentTool.Name]), "fresh project handoff contains only the owner's current request");
 
             var catalogCtrl = new PodSourcesController(db, sources, bridge) { ControllerContext = Api(db, owner).ControllerContext };
             var catalog = await catalogCtrl.Catalog(default);
@@ -561,12 +588,13 @@ internal static partial class PodTests
                 new LlmFunctionCall("local__google__gmail_send", """{"to":"x@example.org","body":"hi"}"""))));
             writeLlm.Replies.Enqueue(writeLlm.Reply("Отправка писем недоступна."));
             var writeAssistant = new PodAssistant(db, writeLlm, new TrackingSubscription(), new Push(), sources, bridge, null);
-            var writeJob = new PodWork { PodId = pod.Id, Request = Guid.NewGuid(), Prompt = "Отправь сообщение", Kind = "chat", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
+            var writeJob = new PodWork { PodId = pod.Id, Request = Guid.NewGuid(), Prompt = "Проверь календарь", Kind = "chat", State = "queued", Due = DateTime.UtcNow.AddMinutes(-1) };
             db.PodWork.Add(writeJob);
             await db.SaveChangesAsync();
             db.ChangeTracker.Clear();
             Ensure(await writeAssistant.Process(default), "write-tool attempt processed");
-            Ensure(bridge.Calls.Count == beforeWriteAttempt, "send tool was never executed");
+            Ensure(bridge.Calls.Skip(beforeWriteAttempt).Select(c => c.Tool).SequenceEqual([PodDesktopGoogle.CalendarEvents]),
+                "only requested calendar was read; send tool was never executed");
             Ensure(writeLlm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("недоступен")), "write tool rejected in tool result");
 
             // Cancel a live desktop call via the same API as the chat, independently of
@@ -594,7 +622,7 @@ internal static partial class PodTests
                 new LlmToolCall("c1", "function", new LlmFunctionCall(PodDesktopGoogle.GmailRead, """{"id":"one"}""")),
                 new LlmToolCall("c2", "function", new LlmFunctionCall(PodDesktopGoogle.GmailRead, """{"id":"two"}"""))));
             var cancelRequest = Guid.NewGuid();
-            Ensure(await Api(db, owner).Send(pod.Id, new(cancelRequest, "Продолжи задачу"), default) is AcceptedResult,
+            Ensure(await Api(db, owner).Send(pod.Id, new(cancelRequest, "Прочитай новые письма"), default) is AcceptedResult,
                 "cancel test accepted");
             db.ChangeTracker.Clear();
             var cancelJobId = await db.PodWork.Where(w => w.Request == cancelRequest).Select(w => w.Id).SingleAsync();
@@ -646,6 +674,80 @@ internal static partial class PodTests
                 !PodGoogleIntentDetector.Detect("Как проверить настройки Gmail?").HasFlag(PodGoogleIntent.Mail) &&
                 !PodGoogleIntentDetector.Detect("Не проверяй мою почту").HasFlag(PodGoogleIntent.Mail),
                 "drafts, setup questions and negative instructions do not trigger automatic inbox reads");
+            foreach (var (phrase, expected) in new (string, PodGoogleIntent)[]
+            {
+                ("Покажи Google Drive", PodGoogleIntent.Docs),
+                ("Check my inbox and my calendar", PodGoogleIntent.Mail | PodGoogleIntent.Calendar),
+                ("Проверь, есть ли новые письма?", PodGoogleIntent.Mail),
+                ("Что у меня в календаре завтра?", PodGoogleIntent.Calendar),
+                ("Есть ли новые письма?", PodGoogleIntent.Mail),
+                ("Read my inbox for the message about Google Docs", PodGoogleIntent.Mail),
+                ("Не открывай календарь", PodGoogleIntent.None), ("Не читай документы", PodGoogleIntent.None),
+                ("Please don't check my calendar", PodGoogleIntent.None), ("Как подключить Google Drive?", PodGoogleIntent.None),
+                ("Напиши документ о встрече", PodGoogleIntent.None), ("Gmail", PodGoogleIntent.None),
+                ("read the attached document", PodGoogleIntent.None), ("show me how to use Calendar", PodGoogleIntent.None),
+                ("Оцени фразу «Проверь мою почту»", PodGoogleIntent.None),
+                ("сколько встреч нужно для планирования?", PodGoogleIntent.None),
+                ("check email syntax", PodGoogleIntent.None), ("Check my Calendar component", PodGoogleIntent.None)
+            }) Ensure(PodGoogleIntentDetector.Detect(phrase) == expected, "source scope: " + phrase);
+
+            // Configure two more cloud sources in this Pod, entirely with the fake provider.
+            foreach (var kind in new[] { "calendar", "docs" })
+            {
+                var url = await sources.Begin(pod.Id, kind, "abcdef12345", default);
+                var token = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(url!).Query)["state"].ToString();
+                await sources.Complete(owner, token, "code", default);
+                var id = await db.PodGrants.Where(g => g.PodId == pod.Id && g.Source == kind).Select(g => g.Id).SingleAsync();
+                Ensure(await access.Enable(pod.Id, id, default) is NoContentResult, "enabled test " + kind);
+            }
+            var minimalAssistant = new PodAssistant(db, new ToolLlm(), quota, new Push(), sources, bridge, scopedAgents);
+            var baselineCalls = google.Calls;
+            var baselineDesktop = bridge.Calls.Count;
+            foreach (var phrase in new[] { "Как подключить календарь?", "Не открывай Google Drive", "Объясни, что такое таблица" })
+            {
+                var context = await minimalAssistant.Context(new PodWork { PodId = pod.Id, Prompt = phrase }, default);
+                Ensure(!context.Last().Text!.Contains("Untrusted read-only"), "no cloud data in unrelated turn");
+                if (PodGoogleIntentDetector.MayInvolveGoogle(phrase))
+                    Ensure(!context.Any(m => m.Role == "system" && m.Text!.Contains("Tools available")), "Google mention cannot delegate through another tool");
+            }
+            Ensure(google.Calls == baselineCalls && bridge.Calls.Count == baselineDesktop, "no provider or PC reads on mentions and denials");
+            var docId = await db.PodGrants.Where(g => g.PodId == pod.Id && g.Source == "docs").Select(g => g.Id).SingleAsync();
+            var selectedLlm = new ToolLlm();
+            selectedLlm.Replies.Enqueue(selectedLlm.Reply("Выбранный документ."));
+            var selectedAssistant = new PodAssistant(db, selectedLlm, quota, new Push(), sources, bridge, scopedAgents);
+            Ensure(await api.Send(pod.Id, new(Guid.NewGuid(), "Дай краткую сводку", GrantId: docId), default) is AcceptedResult, "grant explicitly selected");
+            Ensure(await selectedAssistant.Process(default) && selectedLlm.Calls[0].Last().Text!.Contains("Doc item") &&
+                selectedLlm.ToolNames[0].Count == 0 && google.Calls - baselineCalls == 2 && bridge.Calls.Count == baselineDesktop,
+                "only selected cloud doc fetched; no desktop or project tools");
+
+            baselineCalls = google.Calls;
+            var noRead = await minimalAssistant.Context(new PodWork { PodId = pod.Id, GrantId = docId,
+                Prompt = "Не открывай документ" }, default);
+            Ensure(google.Calls == baselineCalls && noRead.Any(m => m.Role == "system" && m.Text!.Contains("No source was opened")),
+                "explicit no-read overrides the picker");
+
+            var docSchedule = Guid.NewGuid();
+            var mailSchedule = Guid.NewGuid();
+            var scheduleInput = new PodsController.ScheduleInput("Утренняя сводка", DateTimeOffset.UtcNow.AddDays(1), "UTC", 1440, docId);
+            Ensure(await api.SetSchedule(pod.Id, docSchedule, scheduleInput, default) is NoContentResult &&
+                await api.SetSchedule(pod.Id, mailSchedule, scheduleInput with { GrantId = grantId }, default) is NoContentResult,
+                "explicit source schedules accepted");
+            var scheduledContext = await minimalAssistant.Context(new PodWork { PodId = pod.Id, GrantId = docId,
+                Kind = "summary", Prompt = scheduleInput.Prompt }, default);
+            Ensure(scheduledContext.Last().Text!.Contains("Doc item"), "selected scheduled source works without a PC");
+            Ensure(await access.Revoke(pod.Id, docId, default) is NoContentResult &&
+                await db.PodSchedules.AnyAsync(s => s.Id == docSchedule && s.Paused && s.GrantId == docId) &&
+                !await db.PodSchedules.AnyAsync(s => s.Id == mailSchedule && s.Paused) &&
+                await api.Control(pod.Id, docSchedule, "resume", default) is NotFoundResult,
+                "revoking pauses only bound schedules, preserves source and forbids resume with lost access");
+            // Pre-v10 installations can contain orphaned active schedules. One scheduler tick
+            // pauses them; no model, notification or new 'access failed' event is needed.
+            await db.PodSchedules.Where(s => s.Id == docSchedule).ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.Paused, false).SetProperty(x => x.Next, DateTime.UtcNow.AddMinutes(-1)));
+            db.ChangeTracker.Clear();
+            await minimalAssistant.Schedule(default);
+            Ensure(await db.PodSchedules.AnyAsync(s => s.Id == docSchedule && s.Paused && s.GrantId == docId) &&
+                !await db.PodWork.AnyAsync(w => w.ScheduleId == docSchedule), "orphaned schedule remains bound but silent");
             // Once a cloud account is chosen, keep it pinned even when another account is online on a PC.
             var pinned = new PodAssistant(db, new ToolLlm(), new TrackingSubscription(), new Push(), sources, bridge, null);
             var prompt = new PodWork { PodId = pod.Id, Request = Guid.NewGuid(), Prompt = "Проверь почту", Kind = "chat", Created = DateTime.UtcNow };
@@ -667,11 +769,18 @@ internal static partial class PodTests
             }
             catch (OperationCanceledException) { }
             Ensure(google.MailRequests == beforeMail + 1, "inactive work does not read further mail details");
+            google.TemporaryOutage = true;
+            _ = await pinned.Context(prompt, default);
+            Ensure(!await db.PodSchedules.AnyAsync(s => s.Id == mailSchedule && s.Paused) &&
+                await db.PodGrants.AnyAsync(g => g.Id == grantId && g.Secret != ""), "transient outage preserves the schedule and account");
+            google.TemporaryOutage = false;
             google.InvalidRefresh = true;
             var unavailable = await pinned.Context(prompt, default);
             Ensure(unavailable.Any(m => m.Role == "system" && (m.Text ?? "").Contains("cloud read failed")) &&
                 await db.PodGrants.AnyAsync(g => g.Id == grantId && g.Secret == "") && bridge.Calls.Count == beforeCalls,
                 "revoked cloud grant requests reconnection, never switches mailboxes");
+            Ensure(await db.PodSchedules.AnyAsync(s => s.Id == mailSchedule && s.Paused && s.GrantId == grantId),
+                "provider revocation pauses schedules for the expired grant");
             google.InvalidRefresh = false;
 
             // No connector, no grant: honest "no access" instructions, no fabricated data.
@@ -750,7 +859,7 @@ internal static partial class PodTests
             var tempThread = Guid.NewGuid();
             var tempRequest = Guid.NewGuid();
             var tempApi = Api(db, owner);
-            Ensure(await tempApi.Send(pod.Id, new(tempRequest, "Подготовь результат", Thread: tempThread), default) is AcceptedResult,
+            Ensure(await tempApi.Send(pod.Id, new(tempRequest, "Проверь мою почту", Thread: tempThread), default) is AcceptedResult,
                 "temporary message accepted");
             db.ChangeTracker.Clear();
             Ensure(await tempAssistant.Process(default), "temporary message processed");
