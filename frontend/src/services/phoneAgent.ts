@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import http from '../api/client';
+import http, { type SessionBoundRequest } from '../api/client';
+import { userIdFromToken } from '../utils/authToken';
 import { getNativePlugin, listenForAppState } from '../utils/mobile';
 import {
   CallDedupe,
@@ -376,6 +377,7 @@ export async function requestPhonePermission(permission: string): Promise<string
     return state;
   } finally {
     void refreshPhonePermissions().then(() => registerPhone()).catch(() => undefined);
+    if (permission === 'notifications') wakePushRegistration();
   }
 }
 
@@ -388,6 +390,7 @@ export async function requestAllPhonePermissions(): Promise<PhonePermissions> {
     return permissions;
   } finally {
     void registerPhone();
+    wakePushRegistration();
   }
 }
 
@@ -411,53 +414,146 @@ export function cancelPhoneNotification(target: { actionId?: string; taskId?: st
 
 // ── авторизация и push-токен ──────────────────────────────────────────────────────────────────
 
-let pushToken: string | null = null;
-let registeredPushKey: string | null = null;
-let currentAuth: string | null = null;
+const PUSH_RETRY_DELAYS = [2_000, 8_000, 30_000];
+const PUSH_READ_INTERVAL_MS = 60_000;
+const PUSH_REGISTER_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const PUSH_HTTP_TIMEOUT_MS = 8_000;
 
-async function syncPushToken(): Promise<void> {
-  if (!pushToken || !currentAuth) return;
-  const key = `${currentAuth}\u0000${pushToken}`;
-  if (registeredPushKey === key) return;
+let pushToken: string | null = null;
+let pushTokenRevision = 0;
+let currentAuth: string | null = null;
+let registeredPush: { auth: string; token: string; at: number } | null = null;
+let lastPushReadAt: number | null = null;
+let pushSync: Promise<void> | null = null;
+let pushWrite: Promise<unknown> | null = null;
+let pushSyncAgain = false;
+let pushRetryTimer: number | null = null;
+let pushRetryAttempt = 0;
+
+function canSyncPush(): boolean {
+  return !!currentAuth && appActive && document.visibilityState !== 'hidden' && navigator.onLine !== false;
+}
+
+function stopPushRetries(): void {
+  if (pushRetryTimer !== null) window.clearTimeout(pushRetryTimer);
+  pushRetryTimer = null;
+  pushRetryAttempt = 0;
+}
+
+async function reconcilePushToken(native: PhoneAgentPlugin, auth: string, userId: string): Promise<boolean> {
+  const now = Date.now();
+  if (!pushToken || lastPushReadAt === null || now - lastPushReadAt >= PUSH_READ_INTERVAL_MS) {
+    // A native token rotation event may arrive while getPushToken is in flight. Its token wins.
+    const revision = pushTokenRevision;
+    try {
+      const { token } = await native.getPushToken();
+      if (revision === pushTokenRevision) {
+        if (!token) return false;
+        pushToken = token;
+        lastPushReadAt = Date.now();
+      }
+    } catch {
+      if (revision === pushTokenRevision) return false;
+    }
+  }
+
+  if (currentAuth !== auth || !canSyncPush()) return true;
+  const token = pushToken;
+  if (!token) return false;
+  if (registeredPush?.auth === auth && registeredPush.token === token
+      && now - registeredPush.at < PUSH_REGISTER_INTERVAL_MS) return true;
+
+  // If 401 recovery or a login switches users, the Axios interceptor must not replay
+  // this registration for the other account. Never log the exception (JWT and token).
+  const session: SessionBoundRequest = { expectedUserId: userId, timeout: PUSH_HTTP_TIMEOUT_MS };
   try {
-    await http.post('/mobile/push-token', { token: pushToken, platform: 'android' });
-    registeredPushKey = key;
-  } catch (error) {
-    console.warn('[phone] push-token registration failed', error);
+    pushWrite = http.post('/mobile/push-token', { token, platform: 'android' }, session);
+    await pushWrite;
+    if (currentAuth === auth && pushToken === token) registeredPush = { auth, token, at: Date.now() };
+    return true;
+  } catch {
+    return false;
+  } finally {
+    pushWrite = null;
   }
 }
 
+/** Push registration is independent of SignalR and the optional phone-agent switch. */
+function wakePushRegistration(resetAttempts = true): void {
+  if (resetAttempts) stopPushRetries();
+  const native = plugin();
+  const auth = currentAuth;
+  const userId = userIdFromToken(auth);
+  if (!native || !auth || !userId || !canSyncPush()) return;
+  if (pushSync) {
+    pushSyncAgain = true;
+    return;
+  }
+  pushSync = reconcilePushToken(native, auth, userId).then((success) => {
+    pushSync = null;
+    if (pushSyncAgain) {
+      pushSyncAgain = false;
+      wakePushRegistration(false);
+      return;
+    }
+    if (success) {
+      pushRetryAttempt = 0;
+      return;
+    }
+    if (!canSyncPush() || currentAuth !== auth) return;
+    const delay = PUSH_RETRY_DELAYS[pushRetryAttempt++];
+    if (delay === undefined) {
+      console.warn('[phone] FCM registration not ready; will retry on next app wake');
+      return;
+    }
+    pushRetryTimer = window.setTimeout(() => {
+      pushRetryTimer = null;
+      wakePushRegistration(false);
+    }, delay);
+  });
+}
+
 /**
- * Передаёт плагину JWT и адрес сервера (кнопки уведомления отвечают серверу сами); null — выход.
+ * Передаёт плагину JWT (кнопки уведомления отвечают серверу сами); null — выход.
  * Вызывать ПОСЛЕ setAuthToken: регистрация push-токена идёт через общий http-клиент.
  */
 export function setPhoneAuth(token: string | null): void {
   const native = plugin();
   if (!native) return;
+  if (token === null) {
+    registeredPush = null;
+    pushSyncAgain = false;
+    stopPushRetries();
+  } else if (token !== currentAuth && userIdFromToken(token) !== userIdFromToken(currentAuth)) {
+    // Re-read FCM in case the previous session had been idle during a rotation.
+    lastPushReadAt = null;
+  }
   currentAuth = token;
   void Promise.resolve(native.setAuth({ token })).catch(() => undefined);
-  if (token) void syncPushToken();
-  else registeredPushKey = null;
+  if (token) wakePushRegistration();
 }
 
-/** Выход из аккаунта: снять push-токен на сервере (пока JWT ещё действует) и обнулить auth плагина. */
+/** Выход: прекратить регистрацию и снять push-токен, пока JWT ещё действует. */
 export async function phoneAgentSignOut(token: string | null): Promise<void> {
-  const native = plugin();
-  if (!native) return;
-  try {
-    if (pushToken && token) {
-      await http.delete('/mobile/push-token', {
-        data: { token: pushToken },
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    }
-  } catch (error) {
-    console.warn('[phone] push-token removal failed', error);
-  }
-  registeredPushKey = null;
-  currentAuth = null;
+  if (!plugin()) return;
+  setPhoneAuth(null);
   patchState({ registered: false });
-  void Promise.resolve(native.setAuth({ token: null })).catch(() => undefined);
+  // Wait only on a POST already on the wire, not on a native lookup that can no longer register.
+  await pushWrite?.catch(() => undefined);
+  const userId = userIdFromToken(token);
+  const oldPushToken = pushToken;
+  if (!token || !userId || !oldPushToken || currentAuth) return;
+  try {
+    const session: SessionBoundRequest = {
+      data: { token: oldPushToken },
+      headers: { Authorization: `Bearer ${token}` },
+      expectedUserId: userId,
+      timeout: PUSH_HTTP_TIMEOUT_MS,
+    };
+    await http.delete('/mobile/push-token', session);
+  } catch {
+    console.warn('[phone] push-token removal failed');
+  }
 }
 
 // ── нажатие на уведомление ────────────────────────────────────────────────────────────────────
@@ -509,7 +605,10 @@ export function startPhoneAgent(): void {
   signalrService.onStateChange((state) => {
     if (state !== 'connected') activeTools.forEach((_, callId) => requestNativeCancel(callId));
   });
-  signalrService.onConnected(() => void registerPhone());
+  signalrService.onConnected(() => {
+    void registerPhone();
+    wakePushRegistration();
+  });
   signalrService.onStateChange((state) => {
     if (state !== 'connected') {
       lastForeground = null;
@@ -520,31 +619,33 @@ export function startPhoneAgent(): void {
   listen('permissionsChanged', ((data: { permissions?: PhonePermissions }) => {
     if (data?.permissions) patchState({ permissions: data.permissions });
     void registerPhone();
+    wakePushRegistration();
   }) as (data: never) => void);
 
   listen('pushToken', ((data: { token?: string | null }) => {
     if (data?.token) {
       pushToken = data.token;
-      void syncPushToken();
+      pushTokenRevision++;
+      lastPushReadAt = Date.now();
+      wakePushRegistration();
     }
   }) as (data: never) => void);
 
   listen('notificationOpened', ((data: PhoneNotificationTarget) => deliverOpen(data)) as (data: never) => void);
-
-  void native.getPushToken().then(({ token }) => {
-    if (token) {
-      pushToken = token;
-      void syncPushToken();
-    }
-  }, () => undefined);
 
   void native.getLaunchNotification().then((target) => deliverOpen(target), () => undefined);
 
   void listenForAppState((active) => {
     appActive = active;
     void reportForeground();
+    if (active) wakePushRegistration();
   });
-  document.addEventListener('visibilitychange', () => void reportForeground());
+  document.addEventListener('visibilitychange', () => {
+    void reportForeground();
+    if (document.visibilityState !== 'hidden') wakePushRegistration();
+  });
+  window.addEventListener('online', () => wakePushRegistration());
+  wakePushRegistration();
 
   void refreshPhonePermissions().catch(() => undefined);
   void native.info().then((info) => patchState({ info }), () => undefined);

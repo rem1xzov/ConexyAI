@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "test:push": "node --test tests/phone-push.test.mjs",
     "test:checkout": "node --test tests/payment-checkout.test.mjs",
     "mobile:sync": "cap sync android",
     "mobile:apk": "cd android && gradlew assembleDebug",
