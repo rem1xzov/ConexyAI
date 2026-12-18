@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SparkleGlyphIcon } from './MobileIcons';
-import type { ConexyModel, ReasoningEffort, SendOutcome, TaskAttachment } from '../types/api';import {
+import type { ConexyModel, ReasoningEffort, SendOutcome, TaskAttachment } from '../types/api';
+import {
   MAX_TOTAL_ATTACHMENT_BYTES,
   attachmentBytes,
   estimateRequestBytes,
@@ -68,17 +69,37 @@ function sleep(ms: number): Promise<void> {
 
 // ATTACHMENT_UPLOAD: добавлено 2026-09-27
 /**
- * Вложение в композере. От <see cref="TaskAttachment"/> отличается только локальным состоянием:
- * `loading` — файл ещё читается (его base64 не готов), `previewUrl` — мгновенное превью из object URL.
- * В запрос уходят только поля TaskAttachment (см. `toMessageAttachment`).
+ * Вложение в композере. Пока готовится base64, `previewFile` уже можно показать в миниатюре.
+ * Сам URL принадлежит отрисованной миниатюре, а в запрос уходят только поля TaskAttachment.
  */
 type DraftAttachment = TaskAttachment & {
   id: string;
   loading: boolean;
-  previewUrl?: string;
+  previewFile?: File;
   // ATTACHMENT_PROGRESS: доля прочитанного файла (0..1) — из неё рисуется ползунок загрузки.
   progress?: number;
 };
+
+function DraftAttachmentImage({ attachment }: { attachment: DraftAttachment }) {
+  const img = useRef<HTMLImageElement>(null);
+  const file = attachment.previewFile;
+  useLayoutEffect(() => {
+    if (!file || !img.current) return;
+    // The browser holds the Blob until this exact URL is revoked. Bind it to the displayed
+    // image, not the async send: a failed send can render its prepared bytes again.
+    const url = URL.createObjectURL(file);
+    img.current.src = url;
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return (
+    <img
+      ref={img}
+      src={file ? undefined : `data:${attachment.contentType};base64,${attachment.contentBase64}`}
+      alt={attachment.fileName}
+      className="inputbar-thumb__img"
+    />
+  );
+}
 
 interface InputBarProps {
   model: ConexyModel;
@@ -180,18 +201,52 @@ export function InputBar({
   const coarsePointer = useMediaQuery('(pointer: coarse)');
   const enterInsertsNewline = isMobile || coarsePointer;
   const [value, setValue] = useState('');
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  // Picker, paste and drop can all reserve files before React commits the next render.
+  const attachmentsRef = useRef<DraftAttachment[]>([]);
+  const uploadsRef = useRef(new Map<string, { bytes: number; controller: AbortController }>());
+  const nextAttachmentId = useRef(0);
+  const draftVersion = useRef(0);
+  const composerMounted = useRef(false);
+  const changeAttachments = useCallback((update: (current: DraftAttachment[]) => DraftAttachment[]) => {
+    const current = attachmentsRef.current;
+    const next = update(current);
+    if (current === next) return;
+    attachmentsRef.current = next;
+    setAttachments(next);
+  }, []);
+  const resetAttachments = useCallback(() => {
+    draftVersion.current++;
+    for (const upload of uploadsRef.current.values()) upload.controller.abort();
+    changeAttachments(() => []);
+  }, [changeAttachments]);
+  useLayoutEffect(() => {
+    composerMounted.current = true;
+    return () => {
+      composerMounted.current = false;
+      // React's development effect replay immediately mounts the same composer again.
+      queueMicrotask(() => {
+        if (composerMounted.current) return;
+        for (const upload of uploadsRef.current.values()) upload.controller.abort();
+      });
+    };
+  }, []);
+  function currentDraft(version: number) {
+    return composerMounted.current && draftVersion.current === version;
+  }
+
   // DRAFT_RESET: черновик не должен переезжать в другой чат.
   const lastResetKeyRef = useRef(resetKey);
-  useEffect(() => {
-    if (resetKey === undefined || lastResetKeyRef.current === resetKey) return;
+  useLayoutEffect(() => {
+    if (lastResetKeyRef.current === resetKey) return;
     lastResetKeyRef.current = resetKey;
     setValue('');
-    setAttachments([]);
+    resetAttachments();
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
       textareaRef.current.blur();
     }
-  }, [resetKey]);
+  }, [resetKey, resetAttachments]);
   // PROMPTS/FOLLOWUP: кнопки «Промпты» (Ctrl+P) и подсказки кладут текст в композер событием,
   // чтобы не протаскивать колбэки через всё дерево.
   useEffect(() => {
@@ -207,9 +262,6 @@ export function InputBar({
     window.addEventListener('conexy:insert-prompt', onInsertPrompt);
     return () => window.removeEventListener('conexy:insert-prompt', onInsertPrompt);
   }, []);
-  // ATTACHMENT_UPLOAD: черновик вложения несёт своё состояние. Файл появляется в списке сразу
-  // (с превью и спиннером), а base64 появляется позже — до этого отправлять нельзя.
-  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [isRecording, setIsRecording] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   // AGENT_SKILLS: добавлено 2026-10-18 — «+» → «Скиллы».
@@ -376,12 +428,12 @@ export function InputBar({
   valueRef.current = value;
   const editPrevRef = useRef<{ content: string; previous: string } | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editTarget) {
       editPrevRef.current = { content: editTarget.content, previous: valueRef.current };
       setValue(editTarget.content);
       // Правка — это только текст: черновик вложений сюда не переносится.
-      setAttachments([]);
+      resetAttachments();
       const frame = window.requestAnimationFrame(() => {
         const el = textareaRef.current;
         if (el) {
@@ -399,7 +451,7 @@ export function InputBar({
       setValue((current) => (current === prev.content ? prev.previous : current));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editTarget?.id]);
+  }, [editTarget?.id, resetAttachments]);
 
   // ATTACHMENT_SIZE_LIMIT: единый способ показать/убрать баннер над полем ввода.
   function showAttachError(message: string) {
@@ -440,11 +492,11 @@ export function InputBar({
     }
 
     // ATTACHMENT_ONLY_SEND: отправить можно и одно фото без текста — но не пустое сообщение.
-    const hasAttachments = attachments.length > 0;
-    if ((!prompt && !hasAttachments) || disabled) return;
+    const currentAttachments = attachmentsRef.current;
+    if ((!prompt && !currentAttachments.length) || disabled) return;
 
     // ATTACHMENT_UPLOAD: пока файлы читаются, отправлять нечего — в теле ушёл бы пустой base64.
-    if (uploading) {
+    if (currentAttachments.some((a) => a.loading)) {
       showAttachError(t('input.waitForUpload'));
       return;
     }
@@ -455,7 +507,7 @@ export function InputBar({
       return;
     }
 
-    const tooLarge = sizeError(attachments, prompt);
+    const tooLarge = sizeError(currentAttachments, prompt);
     if (tooLarge) {
       // Ничего не отправляем и ничего не очищаем — пользователь просто убирает часть файлов.
       showAttachError(tooLarge);
@@ -467,10 +519,18 @@ export function InputBar({
     // VOICE_SEND_RESET: отправка останавливает диктовку — иначе она продолжала слушать и заново
     // заполняла уже очищенное поле, а поздний финал нативного распознавателя затирал новый ввод.
     stopDictationForSend();
-    const pending = attachments;
+    const sentFrom = draftVersion.current;
+    // Keep only prepared bytes for a possible restore. The original File and its displayed
+    // object URL are no longer needed, and shouldn't wait for the request to settle.
+    const pending = currentAttachments.map(({ id, fileName, contentType, contentBase64 }) => ({
+      id, fileName, contentType, contentBase64, loading: false,
+    }));
+    const payload = pending.map(({ fileName, contentType, contentBase64 }) => ({
+      fileName, contentType, contentBase64,
+    }));
     triggerHaptic('light');
     setValue('');
-    setAttachments([]);
+    changeAttachments(() => []);
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
       // BLOCK1_KEYBOARD: после отправки сразу убираем фокус — клавиатура плавно уходит,
@@ -478,11 +538,16 @@ export function InputBar({
       textareaRef.current.blur();
     }
 
-    const outcome = await onSend(prompt, pending);
-    if (outcome && outcome.ok === false) {
+    let outcome: SendOutcome | void;
+    try {
+      outcome = await onSend(prompt, payload);
+    } catch {
+      outcome = { ok: false };
+    }
+    if (outcome && outcome.ok === false && currentDraft(sentFrom)) {
       // Keep whatever the user typed meanwhile; only an empty composer gets the text back.
       setValue((current) => (current.trim() ? current : prompt));
-      setAttachments((current) => (current.length ? current : pending));
+      changeAttachments((current) => (current.length ? current : pending));
       resizeTextarea();
       // WEB_DEVICE: пользователь сам отменил отправку («ПК не в сети» → «Отмена») — это не ошибка.
       if (outcome.reason === 'cancelled') return;
@@ -536,28 +601,32 @@ export function InputBar({
     // ATTACHMENT_SIZE_LIMIT (M24): файл, который не влезает в лимит сообщения, отклоняется ДО
     // чтения — а не после загрузки всего запроса на сервер.
     const oversized: string[] = [];
-    // ATTACHMENT_UPLOAD: снимок текущего списка нужен только для подсчёта объёма и лимита штук;
-    // добавление идёт через setAttachments, потому что чтение файла асинхронное и список успевает
-    // измениться (пользователь может убрать вложение, пока остальные ещё читаются).
-    let rawTotal = attachmentBytes(attachments);
-    let count = attachments.length;
+    const addedTo = draftVersion.current;
     // ATTACHMENT_SPINNER: порог видимости индикатора считается на ВСЮ пачку, а не на каждый файл —
     // иначе десять фотографий держали бы отправку полсекунды каждая.
     const batchStartedAt = performance.now();
 
     for (const file of Array.from(files)) {
+      if (!currentDraft(addedTo)) return;
       // BUGFIX_ATTACHMENTS: a refused file used to be dropped without a word, which reads as
       // "the picker ignores .docx in the agent tab". Report it instead of swallowing it.
       if (!skipMimeCheck && !isAllowedMime(file.type, file.name)) {
         rejected.push(file.name);
         continue;
       }
-      if (count >= MAX_ATTACHMENTS) {
+      const current = attachmentsRef.current;
+      if (current.length >= MAX_ATTACHMENTS) {
         setLimitHint(true);
         window.setTimeout(() => setLimitHint(false), 2500);
         break;
       }
-      if (rawTotal + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
+      // Count all still-running reads (even a recently removed one while its cancellation
+      // settles), and the larger of the encoded payload or original file kept for its preview.
+      const readingBytes = Array.from(uploadsRef.current.values()).reduce((sum, upload) => sum + upload.bytes, 0);
+      const readyBytes = current.reduce((sum, a) => a.loading ? sum : sum + Math.max(
+        attachmentBytes([a]), a.previewFile?.size ?? 0,
+      ), 0);
+      if (readingBytes + readyBytes + file.size > MAX_TOTAL_ATTACHMENT_BYTES) {
         oversized.push(file.name);
         continue;
       }
@@ -565,50 +634,56 @@ export function InputBar({
       // Сразу показываем вложение: у картинок — мгновенное превью из object URL, у остальных —
       // заглушка с именем. Так видно, что файл принят, ещё до чтения его содержимого.
       const draft: DraftAttachment = {
-        id: `${Date.now()}-${count}-${file.name}`,
+        id: String(++nextAttachmentId.current),
         fileName: file.name,
         contentType: file.type || 'application/octet-stream',
         contentBase64: '',
         loading: true,
-        previewUrl: file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined,
+        previewFile: file.type.startsWith('image/') ? file : undefined,
         progress: 0,
       };
-      count++;
-      rawTotal += file.size;
-      setAttachments((prev) => [...prev, draft]);
+      const controller = new AbortController();
+      uploadsRef.current.set(draft.id, { bytes: file.size, controller });
+      changeAttachments((prev) => [...prev, draft]);
 
       try {
         // ATTACHMENT_SPINNER: сначала даём браузеру нарисовать состояние загрузки, и только потом
         // читаем файл. Иначе на быстром чтении пользователь не видел никакого индикатора.
         await nextPaint();
+        if (!currentDraft(addedTo) || controller.signal.aborted) continue;
         const ready = await fileToAttachment(file, (fraction) => {
+          if (!currentDraft(addedTo) || controller.signal.aborted) return;
           // ATTACHMENT_PROGRESS: обновляем только само вложение; остальные могут уже быть готовы.
-          setAttachments((prev) =>
+          changeAttachments((prev) =>
             prev.map((a) => (a.id === draft.id ? { ...a, progress: fraction } : a)),
           );
-        });
+        }, controller.signal);
 
         // ATTACHMENT_SPINNER: индикатор должен быть виден, а не мигать: додерживаем пачку до
         // минимального времени показа.
         const elapsed = performance.now() - batchStartedAt;
         if (elapsed < MIN_ATTACHMENT_SPINNER_MS) await sleep(MIN_ATTACHMENT_SPINNER_MS - elapsed);
 
-        setAttachments((prev) =>
+        if (!currentDraft(addedTo) || controller.signal.aborted) continue;
+        changeAttachments((prev) =>
           prev.map((a) =>
             a.id === draft.id
-              ? { ...ready, id: draft.id, loading: false, previewUrl: draft.previewUrl, progress: 1 }
+              ? { ...ready, id: draft.id, loading: false, previewFile: draft.previewFile, progress: 1 }
               : a,
           ),
         );
       } catch (err) {
+        if (!currentDraft(addedTo) || controller.signal.aborted) continue;
         console.error('[Attachments] failed to read file', file.name, err);
         if (err instanceof UnsupportedImageError) unsupportedImages.push(err.fileName);
         else rejected.push(file.name);
-        setAttachments((prev) => prev.filter((a) => a.id !== draft.id));
-        if (draft.previewUrl) URL.revokeObjectURL(draft.previewUrl);
+        changeAttachments((prev) => prev.filter((a) => a.id !== draft.id));
+      } finally {
+        uploadsRef.current.delete(draft.id);
       }
     }
 
+    if (!currentDraft(addedTo)) return;
     setMenuOpen(false);
     const problems: string[] = [];
     if (rejected.length > 0) problems.push(t('input.unsupportedFiles', { names: rejected.join(', ') }));
@@ -631,13 +706,9 @@ export function InputBar({
   // пустой (или недописанный) base64, а пользователь видел бы непонятную ошибку сервера.
   const uploading = attachments.some((a) => a.loading);
 
-  /** Убирает вложение и освобождает превью-URL, если оно ещё было временным. */
   function removeAttachment(id: string) {
-    setAttachments((prev) => {
-      const target = prev.find((a) => a.id === id);
-      if (target?.loading && target.previewUrl) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((a) => a.id !== id);
-    });
+    uploadsRef.current.get(id)?.controller.abort();
+    changeAttachments((prev) => prev.filter((a) => a.id !== id));
   }
 
   // FILE_DROP (L11): файлы, брошенные на колонку чата, прикрепляются как выбранные через «+».
@@ -647,7 +718,7 @@ export function InputBar({
     lastDropNonceRef.current = externalFiles.nonce;
     if (disabled) return;
     void addFiles(externalFiles.files);
-    // addFiles reads the current attachments; only a new drop should trigger it.
+    // Only a new drop should trigger another read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalFiles]);
 
@@ -1468,11 +1539,7 @@ export function InputBar({
               <div key={a.id} className="inputbar-thumb">
                 <div className="inputbar-thumb__media">
                   {a.contentType.startsWith('image/') ? (
-                    <img
-                      src={a.previewUrl ?? `data:${a.contentType};base64,${a.contentBase64}`}
-                      alt={a.fileName}
-                      className="inputbar-thumb__img"
-                    />
+                    <DraftAttachmentImage attachment={a} />
                   ) : (
                     <div className="inputbar-thumb__file">📄</div>
                   )}

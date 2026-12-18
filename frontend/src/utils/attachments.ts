@@ -93,8 +93,10 @@ export function fileToAttachment(
   file: File,
   // ATTACHMENT_PROGRESS: доля прочитанного (0..1) — по ней композер рисует ползунок загрузки.
   onProgress?: (fraction: number) => void,
+  signal?: AbortSignal,
 ): Promise<TaskAttachment> {
-  return readFileAsDataUrl(file, onProgress).then((dataUrl) => {
+  return readFileAsDataUrl(file, onProgress, signal).then((dataUrl) => {
+    if (signal?.aborted) throw new DOMException('File reading aborted', 'AbortError');
     const comma = dataUrl.indexOf(',');
     const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
     onProgress?.(1);
@@ -218,17 +220,44 @@ function declaredMime(file: File): string {
   return EXT_TO_MIME[extensionOf(file.name)] ?? 'application/octet-stream';
 }
 
-function readFileAsDataUrl(file: File, onProgress?: (fraction: number) => void): Promise<string> {
+function readFileAsDataUrl(
+  file: File,
+  onProgress?: (fraction: number) => void,
+  signal?: AbortSignal,
+): Promise<string> {
   return new Promise((resolve, reject) => {
+    const abortError = () => new DOMException('File reading aborted', 'AbortError');
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
     const reader = new FileReader();
+    const abort = () => reader.abort();
+    const cleanup = () => signal?.removeEventListener('abort', abort);
     reader.onprogress = (e) => {
       if (onProgress && e.lengthComputable && e.total > 0) {
         onProgress(Math.min(1, e.loaded / e.total));
       }
     };
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = () => reject(reader.error ?? new Error('Failed to read file'));
-    reader.readAsDataURL(file);
+    reader.onload = () => {
+      cleanup();
+      resolve(reader.result as string);
+    };
+    reader.onerror = () => {
+      cleanup();
+      reject(reader.error ?? new Error('Failed to read file'));
+    };
+    reader.onabort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      reader.readAsDataURL(file);
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
   });
 }
 
