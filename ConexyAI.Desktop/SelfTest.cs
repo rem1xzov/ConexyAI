@@ -320,13 +320,16 @@ public static class SelfTest
             File.WriteAllText(Path.Combine(hookRoot, ".conexy", postScript), OperatingSystem.IsWindows()
                 ? "[Console]::In.ReadToEnd() | Out-Null; Get-Content -Raw .conexy/post-note.json\n"
                 : "cat >/dev/null; cat .conexy/post-note.json\n");
+            // On Unix these temporary scripts are regular (non-executable) files. Invoke sh
+            // explicitly instead of trusting an executable bit or masking the hook as a no-op.
+            var scriptPrefix = OperatingSystem.IsWindows() ? ".conexy/" : "sh .conexy/";
             var hookShell = OperatingSystem.IsWindows() ? "powershell" : "sh";
             File.WriteAllText(Path.Combine(hookRoot, ".conexy", "hooks.json"), System.Text.Json.JsonSerializer.Serialize(new
             {
                 hooks = new
                 {
-                    PreToolUse = new[] { new { matcher = "file_write", hooks = new[] { new { type = "command", command = ".conexy/" + preScript, shell = hookShell } } } },
-                    PostToolUse = new[] { new { matcher = "file_read", hooks = new[] { new { type = "command", command = ".conexy/" + postScript, shell = hookShell } } } },
+                    PreToolUse = new[] { new { matcher = "file_write", hooks = new[] { new { type = "command", command = scriptPrefix + preScript, shell = hookShell } } } },
+                    PostToolUse = new[] { new { matcher = "file_read", hooks = new[] { new { type = "command", command = scriptPrefix + postScript, shell = hookShell } } } },
                 },
             }));
             File.WriteAllText(Path.Combine(hookRoot, "data.txt"), "hook data\n");

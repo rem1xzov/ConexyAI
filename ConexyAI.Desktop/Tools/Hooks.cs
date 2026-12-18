@@ -177,11 +177,20 @@ public sealed class HookRunner
             using var process = new Process { StartInfo = psi };
             if (!process.Start())
                 return (false, null, null);
-            await process.StandardInput.WriteAsync(Payload(eventName, tool, argumentsJson));
-            process.StandardInput.Close();
-
+            // A hook need not consume stdin to make a decision. A closed input pipe is not a
+            // launch failure: always inspect stdout/stderr and the actual exit code. Drain output
+            // concurrently so a handler that emits diagnostics before reading cannot deadlock.
             var stdout = ReadCapped(process.StandardOutput);
             var stderr = ReadCapped(process.StandardError);
+            try
+            {
+                await process.StandardInput.WriteAsync(Payload(eventName, tool, argumentsJson).AsMemory(), cts.Token);
+            }
+            catch (IOException) { /* child closed stdin; use its decision below */ }
+            finally
+            {
+                try { process.StandardInput.Close(); } catch (IOException) { }
+            }
             await process.WaitForExitAsync(cts.Token);
             var output = (await stdout).Trim();
             var error = (await stderr).Trim();
@@ -337,7 +346,7 @@ public sealed class HookRunner
                 }
                 if (context is null && root.TryGetProperty("systemMessage", out var message))
                     context = message.GetString();
-                if (context is { Length: > 0 })
+                if (exitCode != 2 && context is { Length: > 0 })
                     return (false, null, context);
             }
             catch (JsonException)
