@@ -413,8 +413,16 @@ public sealed class PreviewMaintenanceService(PreviewService previews, ILogger<P
             {
                 // Initial sweep recovers orphans from previous backend processes; later sweeps work
                 // without anyone starting a new preview and retry ambiguous daemon failures.
-                try { await previews.SweepAsync(stoppingToken); }
-                catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+                using var pass = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                pass.CancelAfter(TimeSpan.FromSeconds(15));
+                try { await previews.SweepAsync(pass.Token); }
+                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+                {
+                    // The operation gate is also needed by interactive start/stop and deletion.
+                    // Retry next minute rather than making users wait on a long cleanup pass.
+                    logger.LogWarning("Preview maintenance reached its time budget; will retry.");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     logger.LogWarning(ex, "Preview maintenance failed; will retry.");
                 }

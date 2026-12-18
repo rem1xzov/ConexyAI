@@ -5564,7 +5564,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                         PreviewStopResult.Stopped => new ConexyToolResult(toolCall.Id, "Сервис остановлен.", false),
                         PreviewStopResult.CleanupPending => new ConexyToolResult(toolCall.Id,
                             "Превью отключено, но Docker пока не подтвердил остановку. Фоновая очистка повторит попытку.", true),
-                        _ => new ConexyToolResult(toolCall.Id, "Сервис не запущен.", false)
+                        _ => new ConexyToolResult(toolCall.Id, "Нет активного превью.", false)
                     };
                 }
 
