@@ -29,7 +29,7 @@ public sealed class ClientConfig
     /// <summary>PC_CONTROL: агент управляет мышью и клавиатурой без подтверждения каждого действия.</summary>
     public bool FullPcControl { get; set; }
 
-    /// <summary>WRITE_RESTRICTED_SANDBOX: bash/bg_start под write-restricted токеном (запись только в проект и temp).</summary>
+    /// <summary>WRITE_RESTRICTED_SANDBOX: не запускать shell-команды и bg_start без изоляции записи.</summary>
     public bool ShellSandbox { get; set; }
 
     /// <summary>

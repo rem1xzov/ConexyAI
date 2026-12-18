@@ -26,6 +26,7 @@ public sealed class PcTools : IDisposable
     private readonly ICommandApprover _approver;
     private readonly ShellTool _shell;
     private readonly AppConsentStore? _consent;
+    private readonly Func<bool> _loadShellSandbox;
     // HTTP_REDIRECTS: редиректы следуем вручную — иначе разрешённый хост (или localhost) пересылал бы запрос
     // с данными на любой другой хост без вопроса.
     private const int MaxRedirects = 5;
@@ -53,12 +54,14 @@ public sealed class PcTools : IDisposable
         }
     }
 
-    public PcTools(PathGuard guard, ICommandApprover approver, ShellTool shell, AppConsentStore? consent = null)
+    public PcTools(PathGuard guard, ICommandApprover approver, ShellTool shell, AppConsentStore? consent = null,
+        Func<bool>? loadShellSandbox = null)
     {
         _guard = guard;
         _approver = approver;
         _shell = shell;
         _consent = consent;
+        _loadShellSandbox = loadShellSandbox ?? ClientConfig.LoadShellSandbox;
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Dispose();
     }
 
@@ -73,6 +76,10 @@ public sealed class PcTools : IDisposable
     public async Task<ToolResult> BgStartAsync(ToolArgs args, CancellationToken ct)
     {
         var command = args.Required("command", "bg_start");
+        // This path only supports ordinary Process.Start. Approval is not permission to
+        // downgrade the user's explicit write-isolation setting.
+        if (_loadShellSandbox())
+            return ToolResult.Fail(RestrictedLaunch.UnavailableMessage);
         if (CommandPolicy.ForbiddenReason(command) is { } reason)
             return ToolResult.Fail(reason);
 
@@ -81,6 +88,9 @@ public sealed class PcTools : IDisposable
             return ToolResult.Fail($"Папка не найдена: {cwd}");
 
         await Require("Фоновый процесс", command, ct);
+        // The user can turn isolation on while a confirmation is open.
+        if (_loadShellSandbox())
+            return ToolResult.Fail(RestrictedLaunch.UnavailableMessage);
 
         var id = "bg" + Interlocked.Increment(ref _nextId);
         var psi = ShellTool.CreateShell(command, useCmd: false, wrapExitCode: false);
