@@ -502,3 +502,17 @@ SSE-транспортом (`/sse`: Atlassian, Asana, Square, Wix). Адреса
 Ограничение: git умеет не всё. Issues, pull request через API, Actions, ревью и code scanning —
 API-операции: без токена они недоступны, и агент говорит об этом прямо.
 
+
+
+## Production preview domain
+
+Preview hosts run application code supplied by users. Put `PREVIEW_DOMAIN` under a
+**different registrable domain** than both product hosts (not merely another subdomain of
+`conexyai.ru` or `conexy.ru`). Publish wildcard DNS and TLS for that domain, configure the
+preview reverse proxy to preserve the original preview host, and remove the old preview
+route after migration. Do not add preview origins to the product API's trusted CORS list.
+
+The gateway filters domain cookies and Clear-Site-Data from preview service responses; these
+filters do not prevent JavaScript on a same-site preview from setting parent-domain cookies
+or issuing same-site requests. If separate DNS and routing are not ready, turn previews off
+in production rather than relying on header filters for site isolation.

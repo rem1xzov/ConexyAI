@@ -66,6 +66,7 @@ internal static class AuthTests
         TestRegistry.Add("auth L12: JWT signing key guard refuses placeholders outside Development", SigningKeyGuardAsync);
         // SEC_MOBILE_PKCE: добавлено 2026-10-31
         TestRegistry.Add("auth SEC_MOBILE_PKCE: mobile handoff needs a confirmed POST and the S256 verifier (HTTP)", MobilePkceOverHttpAsync);
+        TestRegistry.Add("auth: GitHub web and mobile login state uses a host-bound cookie (HTTP)", GitHubStateOverHttpAsync);
     }
 
     // ---------------------------------------------------------------- SEC_MOBILE_PKCE
@@ -133,11 +134,45 @@ internal static class AuthTests
         Assert(await HandoffAsync(first.Code!, null) == HttpStatusCode.BadRequest, "a code without a verifier is useless");
         Assert(await HandoffAsync(first.Code!, verifier) == HttpStatusCode.BadRequest, "a failed attempt burns the code");
 
-        var second = await ConfirmAsync(null);
+        Assert((await ConfirmAsync(null)).Status == HttpStatusCode.Forbidden, "a cookie-authenticated POST needs an origin");
+        var second = await ConfirmAsync(client.BaseAddress!.GetLeftPart(UriPartial.Authority));
         Assert(await HandoffAsync(second.Code!, "wrong-verifier-wrong-verifier-wrong-verifier-1") == HttpStatusCode.BadRequest, "a wrong verifier is refused");
 
-        var third = await ConfirmAsync(null);
+        var third = await ConfirmAsync(client.BaseAddress!.GetLeftPart(UriPartial.Authority));
         Assert(await HandoffAsync(third.Code!, verifier) == HttpStatusCode.OK, "the right verifier exchanges the code");
+    }
+
+    private static async Task GitHubStateOverHttpAsync()
+    {
+        await using var host = await AuthHost.StartAsync();
+        using var client = new HttpClient(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false })
+        { BaseAddress = host.Client.BaseAddress };
+
+        using var web = await client.GetAsync("/api/auth/github/login");
+        var webState = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(web.Headers.Location!.Query)["state"].ToString();
+        var webCookie = web.Headers.GetValues("Set-Cookie").Single();
+        Assert(webCookie.StartsWith("__Host-conexy_github_oauth=" + webState + ";", StringComparison.Ordinal)
+            && webCookie.Contains("secure", StringComparison.OrdinalIgnoreCase)
+            && webCookie.Contains("path=/", StringComparison.OrdinalIgnoreCase)
+            && !webCookie.Contains("domain=", StringComparison.OrdinalIgnoreCase),
+            "production OAuth state must be stored in a Secure host-only cookie");
+
+        var challenge = new string('A', 43);
+        using var mobile = await client.GetAsync(
+            $"/api/auth/mobile?redirect=conexy.app://auth&code_challenge={challenge}&code_challenge_method=S256");
+        var mobileState = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(mobile.Headers.Location!.Query)["state"].ToString();
+        var mobileCookie = mobile.Headers.GetValues("Set-Cookie").Single();
+        var cookiePair = mobileCookie.Split(';')[0];
+        Assert(cookiePair == "__Host-conexy_github_oauth=" + mobileState + "." + challenge,
+            "mobile mode/challenge must be attached to its own state in the same host-only cookie");
+
+        using var callback = new HttpRequestMessage(HttpMethod.Get,
+            "/api/auth/github/callback?code=local-test-oauth-code&state=" + mobileState);
+        callback.Headers.Add("Cookie", cookiePair);
+        using var callbackResponse = await client.SendAsync(callback);
+        Assert(callbackResponse.StatusCode == HttpStatusCode.OK
+            && (await callbackResponse.Content.ReadAsStringAsync()).Contains("conexy.app://auth?code=", StringComparison.Ordinal),
+            "the matching mobile callback should still issue the handoff page");
     }
 
     // ---------------------------------------------------------------- H1
@@ -378,12 +413,36 @@ internal static class AuthTests
         var promoted = await ProbeAsync(token);
         Assert(promoted == (HttpStatusCode.OK, true), $"isAdmin must follow the DB without re-login, got {promoted}");
 
-        // Logout (the SPA sends only the cookie; here the bearer) revokes every token of the user.
+        Guid userId;
+        await using (var scope = host.App.Services.CreateAsyncScope())
+        {
+            var repo = scope.ServiceProvider.GetRequiredService<IUserRepository>();
+            userId = (await repo.GetByEmailAsync("http-m19@example.com"))!.Id;
+            var db = scope.ServiceProvider.GetRequiredService<DbConexy>();
+            await new MobilePushTokenRepository(db).UpsertAsync(userId, "push-device-1", "android");
+            await new MobilePushTokenRepository(db).UpsertAsync(userId, "push-device-2", "android");
+        }
+
+        // Cookie-only auth is allowed for our own browser, but must never depend on the cookie alone.
+        using (var logout = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout"))
+        {
+            logout.Headers.Add("Cookie", "__Host-conexy_auth=" + token);
+            Assert((await client.SendAsync(logout)).StatusCode == HttpStatusCode.Forbidden,
+                "cookie-only logout without Origin must fail closed");
+            Assert((await ProbeAsync(token)).Status == HttpStatusCode.OK, "a rejected logout must not revoke the session");
+        }
+        // Bearer-based logout continues to work for native clients and revokes push as well as sessions.
         using (var logout = new HttpRequestMessage(HttpMethod.Post, "/api/auth/logout"))
         {
             logout.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             var response = await client.SendAsync(logout);
             Assert(response.StatusCode == HttpStatusCode.OK, "logout must succeed");
+        }
+        await using (var scope = host.App.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DbConexy>();
+            Assert((await new MobilePushTokenRepository(db).ListTokensAsync(userId)).Count == 0,
+                "global logout must remove notification registrations on all the user's devices");
         }
 
         var afterLogout = await ProbeAsync(token);

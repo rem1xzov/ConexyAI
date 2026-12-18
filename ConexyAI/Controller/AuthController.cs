@@ -20,7 +20,8 @@ namespace ConexyAI.Controller;
 [Route("api/auth")]
 public class AuthController : ControllerBase
 {
-    private const string StateCookieName = "github_oauth_state";
+    private const string StateCookieName = "__Host-conexy_github_oauth";
+    private const string LocalStateCookieName = "conexy_local_github_oauth";
     // GITHUB_OAUTH: добавлено 2026-09-19
     // SEC_COOKIE_PREFIX: префикс __Host- запрещает браузеру принимать эту cookie с Domain=, без Secure или
     // с Path ≠ /. Иначе сервис пользователя на {id}.preview.conexyai.ru (его Set-Cookie проксируется как есть)
@@ -33,9 +34,6 @@ public class AuthController : ControllerBase
     // логин идёт в системном браузере, а сессия возвращается приложению одноразовым кодом:
     // браузер → conexy.app://auth?code=… → приложение меняет код на JWT.
     private const string MobileRedirectUri = "conexy.app://auth";
-    private const string MobileRedirectCookie = "conexy_mobile_redirect";
-    // SEC_MOBILE_PKCE: code_challenge переживает круг через GitHub в этой cookie.
-    private const string MobileChallengeCookie = "conexy_mobile_challenge";
     private const string MobileOutdatedMessage =
         "Эта версия приложения ConexyAI устарела. Обновите приложение до последней версии и войдите снова.";
     // HANDOFF_PERSIST: добавлено 2026-11-29 — коды обоих потоков (mobile handoff и DOMAIN_SSO)
@@ -149,18 +147,7 @@ public class AuthController : ControllerBase
             return await MobileConfirmPageAsync(session, codeChallenge!, ct);
         }
 
-        var shortLived = new CookieOptions
-        {
-            HttpOnly = true,
-            Secure = !_environment.IsDevelopment(),
-            SameSite = SameSiteMode.Lax,
-            IsEssential = true,
-            MaxAge = TimeSpan.FromMinutes(10)
-        };
-        Response.Cookies.Append(MobileRedirectCookie, MobileRedirectUri, shortLived);
-        Response.Cookies.Append(MobileChallengeCookie, codeChallenge!, shortLived);
-
-        return StartGitHubLogin();
+        return StartGitHubLogin(codeChallenge);
     }
 
     // SEC_MOBILE_PKCE: подтверждение «Войти в приложение как …». Cookie сессии SameSite=Lax на кросс-сайтовый
@@ -405,15 +392,18 @@ public class AuthController : ControllerBase
     // SEC_MOBILE_PKCE: форма подтверждения должна прийти с нашего же origin (браузеры шлют Origin на POST).
     private bool IsSameOriginRequest()
     {
-        var fetchSite = Request.Headers["Sec-Fetch-Site"].ToString();
-        if (fetchSite.Length > 0 && fetchSite != "same-origin")
+        if (Request.Headers["Sec-Fetch-Site"] is { Count: > 0 } fetchSite && fetchSite.ToString() != "same-origin")
             return false;
 
-        var origin = Request.Headers.Origin.ToString();
-        if (origin.Length == 0)
-            return true;
-        return Uri.TryCreate(origin, UriKind.Absolute, out var uri)
-               && string.Equals(uri.Authority, Request.Host.Value, StringComparison.OrdinalIgnoreCase);
+        // A cookie authenticates the user, not the page that initiated the request.
+        // Match the exact scheme, host, and effective port, not merely a sibling site.
+        if (!Uri.TryCreate(Request.Headers.Origin.ToString(), UriKind.Absolute, out var origin)
+            || origin.AbsolutePath != "/" || origin.Query.Length > 0 || origin.Fragment.Length > 0
+            || origin.UserInfo.Length > 0)
+            return false;
+        return Uri.TryCreate(Request.Scheme + "://" + Request.Host.Value, UriKind.Absolute, out var expected)
+            && string.Equals(expected.GetLeftPart(UriPartial.Authority), origin.GetLeftPart(UriPartial.Authority),
+                StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task<IActionResult> MobileConfirmPageAsync(ValidatedToken session, string codeChallenge, CancellationToken ct)
@@ -460,22 +450,34 @@ public class AuthController : ControllerBase
         };
     }
 
-    private IActionResult StartGitHubLogin()
+    private IActionResult StartGitHubLogin(string? challenge = null)
     {
         var state = GenerateState();
+        var (name, options) = GitHubStateCookie();
+        // Keep the mobile PKCE challenge and mode with the exact request state, never in independent
+        // cookies that an untrusted sibling host can set. Regular web login has no mobile suffix.
+        Response.Cookies.Append(name, challenge is null ? state : state + "." + challenge, options);
+        Response.Headers.CacheControl = "no-store";
+        return Redirect(_gitHubOAuthService.BuildLoginUrl(state));
+    }
 
-        // Short-lived, HttpOnly CSRF state bound to this browser session. SameSite=Lax still
-        // sends the cookie on the top-level GET redirect back from GitHub.
-        Response.Cookies.Append(StateCookieName, state, new CookieOptions
+    private (string Name, CookieOptions Options) GitHubStateCookie()
+    {
+        // Only plain-HTTP loopback development may use a non-prefixed cookie. Production never
+        // reads that name. __Host requires Secure, Path=/, and the complete absence of Domain.
+        var host = Request.Host.Host;
+        var localHttp = _environment.IsDevelopment() && !Request.IsHttps &&
+            (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+                (System.Net.IPAddress.TryParse(host.Trim('[', ']'), out var ip) && System.Net.IPAddress.IsLoopback(ip)));
+        return (localHttp ? LocalStateCookieName : StateCookieName, new CookieOptions
         {
             HttpOnly = true,
-            Secure = !_environment.IsDevelopment(),
+            Secure = !localHttp,
+            Path = "/",
             SameSite = SameSiteMode.Lax,
             IsEssential = true,
             MaxAge = TimeSpan.FromMinutes(10)
         });
-
-        return Redirect(_gitHubOAuthService.BuildLoginUrl(state));
     }
 
     // GITHUB_OAUTH: добавлено 2026-09-19
@@ -493,10 +495,8 @@ public class AuthController : ControllerBase
     {
         var frontendBase = FrontendBaseUrl();
 
-        // GITHUB_OAUTH: добавлено 2026-09-19 — debug logging.
-        _logger.LogInformation(
-            "GitHub callback hit: code prefix '{CodePrefix}', state present {StatePresent}, cookie present {CookiePresent}.",
-            CodePrefix(code), !string.IsNullOrWhiteSpace(state), !string.IsNullOrWhiteSpace(Request.Cookies[StateCookieName]));
+        Response.Headers.CacheControl = "no-store";
+        Response.Headers["Referrer-Policy"] = "no-referrer";
 
         if (string.IsNullOrWhiteSpace(code))
         {
@@ -504,7 +504,7 @@ public class AuthController : ControllerBase
             return RedirectToFrontendError(frontendBase, "missing_code");
         }
 
-        if (!ValidateState(state))
+        if (!ValidateState(state, out var mobileChallenge))
         {
             _logger.LogWarning("GitHub callback: state mismatch/absent, redirecting to error.");
             return RedirectToFrontendError(frontendBase, "state_mismatch");
@@ -521,15 +521,10 @@ public class AuthController : ControllerBase
             SetAuthCookie(token);
 
             // MOBILE_HANDOFF: вход начали из приложения — вернём сессию туда, а не на сайт.
-            if (Request.Cookies[MobileRedirectCookie] == MobileRedirectUri)
+            if (mobileChallenge is not null)
             {
-                var challenge = Request.Cookies[MobileChallengeCookie];
-                Response.Cookies.Delete(MobileRedirectCookie);
-                Response.Cookies.Delete(MobileChallengeCookie);
-                if (!IsValidCodeChallenge(challenge))
-                    return MobileMessagePage(StatusCodes.Status400BadRequest, MobileOutdatedMessage);
                 _logger.LogInformation("GitHub callback success: handing the session back to the app.");
-                return await MobileReturnAsync(token, challenge!, result.UserId, ct);
+                return await MobileReturnAsync(token, mobileChallenge, result.UserId, ct);
             }
 
             var redirectUrl = $"{frontendBase}/";
@@ -538,7 +533,7 @@ public class AuthController : ControllerBase
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "GitHub callback failed for code prefix '{CodePrefix}'.", CodePrefix(code));
+            _logger.LogError(ex, "GitHub callback failed.");
             // ERROR_REDACTION: 2026-09-24 (ревью L12) — раньше в URL уходил ex.Message, а в нём бывает
             // сырой ответ GitHub. Подробности только в логе, клиенту — стабильный код.
             return RedirectToFrontendError(frontendBase, "github_auth_failed");
@@ -782,11 +777,16 @@ public class AuthController : ControllerBase
             // The bearer already passed OnTokenValidated (signature + revocation check).
             userId = bearerUserId;
         }
-        else if (Request.Cookies[AuthCookieName] is { Length: > 0 } cookieToken
-                 && await ValidateCookieTokenAsync(cookieToken, ct) is { } validated
-                 && validated.Principal.TryGetUserId(out var cookieUserId))
+        else
         {
-            userId = cookieUserId;
+            if (!IsSameOriginRequest())
+                return StatusCode(StatusCodes.Status403Forbidden);
+            if (Request.Cookies[AuthCookieName] is { Length: > 0 } cookieToken
+                && await ValidateCookieTokenAsync(cookieToken, ct) is { } validated
+                && validated.Principal.TryGetUserId(out var cookieUserId))
+            {
+                userId = cookieUserId;
+            }
         }
 
         if (userId is { } id)
@@ -912,21 +912,24 @@ public class AuthController : ControllerBase
             .Replace('/', '_');
     }
 
-    /// <summary>First 8 characters of the code (or a marker), for debug logging only.</summary>
-    private static string CodePrefix(string? code) =>
-        string.IsNullOrWhiteSpace(code) ? "<empty>" : code[..Math.Min(8, code.Length)];
-
-    private bool ValidateState(string? state)
+    private bool ValidateState(string? state, out string? challenge)
     {
-        var expected = Request.Cookies[StateCookieName];
-        if (string.IsNullOrWhiteSpace(expected) || string.IsNullOrWhiteSpace(state))
-        {
+        challenge = null;
+        var (name, options) = GitHubStateCookie();
+        if (!IsValidCodeChallenge(state)
+            || Request.Cookies[name] is not { Length: > 0 } value)
             return false;
-        }
 
-        // Remove the cookie immediately: state is single-use.
-        Response.Cookies.Delete(StateCookieName);
-        return string.Equals(expected, state, StringComparison.Ordinal);
+        var parts = value.Split('.', 2);
+        if (!string.Equals(parts[0], state, StringComparison.Ordinal)
+            || (parts.Length == 2 && !IsValidCodeChallenge(parts[1])))
+            return false;
+
+        // Only a matching callback can consume the browser state.
+        options.MaxAge = null;
+        Response.Cookies.Delete(name, options);
+        challenge = parts.Length == 2 ? parts[1] : null;
+        return true;
     }
 
     private string FrontendBaseUrl()

@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using HeaderNames = Microsoft.Net.Http.Headers.HeaderNames;
+using SetCookieHeaderValue = Microsoft.Net.Http.Headers.SetCookieHeaderValue;
 
 namespace ConexyAI.Service;
 
@@ -132,7 +134,23 @@ public sealed partial class PreviewGatewayMiddleware
             context.Response.StatusCode = (int)response.StatusCode;
             foreach (var (key, values) in response.Headers.Concat(response.Content.Headers))
             {
-                if (HopByHop.Contains(key)) continue;
+                if (HopByHop.Contains(key) || key.Equals("Clear-Site-Data", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (key.Equals(HeaderNames.SetCookie, StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var value in values)
+                    {
+                        if (!SetCookieHeaderValue.TryParse(value, out var cookie) || cookie!.Domain.HasValue)
+                            continue;
+                        // Re-serialize the known cookie fields. Unknown attributes must not be forwarded
+                        // from a parser with potentially different interpretation than the browser.
+                        cookie.Extensions.Clear();
+                        context.Response.Headers.Append(HeaderNames.SetCookie, cookie.ToString());
+                    }
+                    continue;
+                }
+
                 context.Response.Headers[key] = values.ToArray();
             }
 

@@ -138,11 +138,18 @@ public class UserRepository : IUserRepository
         bool found;
         if (_context.Database.IsRelational())
         {
+            await using var tx = await _context.Database.BeginTransactionAsync(ct);
             // Один UPDATE ... SET "TokenVersion" = "TokenVersion" + 1: без гонки чтение-запись.
             var rows = await _context.Users
                 .Where(u => u.Id == userId)
                 .ExecuteUpdateAsync(s => s.SetProperty(u => u.TokenVersion, u => u.TokenVersion + 1), ct);
             found = rows > 0;
+            if (found)
+            {
+                // Global revocation also unlinks notifications from the logged-out devices.
+                await _context.MobilePushTokens.Where(t => t.UserId == userId).ExecuteDeleteAsync(ct);
+                await tx.CommitAsync(ct);
+            }
         }
         else
         {
@@ -156,6 +163,8 @@ public class UserRepository : IUserRepository
             if (found)
             {
                 user!.TokenVersion++;
+                _context.MobilePushTokens.RemoveRange(
+                    await _context.MobilePushTokens.Where(t => t.UserId == userId).ToListAsync(ct));
                 await _context.SaveChangesAsync(ct);
             }
         }
