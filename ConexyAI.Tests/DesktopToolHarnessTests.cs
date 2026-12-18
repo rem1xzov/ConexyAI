@@ -116,8 +116,9 @@ internal static class DesktopToolHarnessTests
         await h.Ok("run_tests", new { command = "echo tests-ok" }, o => o.Contains("tests-ok"));
         await h.Ok("get_diagnostics", new { command = "echo diag-ok" }, o => o.Contains("diag-ok"));
 
-        var ping = OperatingSystem.IsWindows() ? "ping -n 30 127.0.0.1" : "ping -c 30 127.0.0.1";
-        var started = await h.Ok("bg_start", new { command = ping, name = "pinger", wait_seconds = 1 });
+        // This lifecycle fixture only needs a long-lived process, not networking or ICMP.
+        var wait = OperatingSystem.IsWindows() ? "Start-Sleep -Seconds 30" : "sleep 30";
+        var started = await h.Ok("bg_start", new { command = wait, name = "sleeper", wait_seconds = 1 });
         var id = started.Split(' ', 2)[0].Replace("id=", "");
         await h.Ok("bg_logs", new { id, lines = 20 });
         await h.Ok("bg_stop", new { id });
