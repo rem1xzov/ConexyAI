@@ -36,7 +36,7 @@ function CommandConfirmCardBase({ events, onDecision }: CommandConfirmCardProps)
   const [copied, setCopied] = useState(false);
 
   const first = events[0];
-  const completed = events.find((e) => e.status === 'completed' || e.status === 'failed');
+  const completed = events.find((e) => e.status === 'completed' || e.status === 'failed' || e.status === 'unconfirmed');
   const rejected = events.find((e) => e.status === 'rejected');
 
   const isDangerous = events.some((e) => e.isDangerous);
@@ -54,13 +54,11 @@ function CommandConfirmCardBase({ events, onDecision }: CommandConfirmCardProps)
 
   // The authoritative outcome comes from the server; the local decision only fills the gap while
   // the command is in flight.
-  const status: 'pending_confirmation' | 'approved' | 'rejected' | 'completed' | 'failed' | 'error' =
+  const status: 'pending_confirmation' | 'approved' | 'rejected' | 'completed' | 'failed' | 'unconfirmed' | 'error' =
     rejected
       ? 'rejected'
       : completed
-        ? completed.status === 'failed'
-          ? 'failed'
-          : 'completed'
+        ? (completed.status === 'failed' || completed.status === 'unconfirmed' ? completed.status : 'completed')
         : decision === 'failed'
           ? 'error'
           : decision === 'approving'
@@ -70,10 +68,8 @@ function CommandConfirmCardBase({ events, onDecision }: CommandConfirmCardProps)
               : 'pending_confirmation';
 
   const statusLabel =
-    status === 'completed'
-      ? t('toolAction.completed')
-      : status === 'failed'
-        ? t('toolAction.failed')
+    status === 'completed' || status === 'failed' || status === 'unconfirmed'
+      ? t(`toolAction.${status}`)
         : status === 'rejected'
           ? t('cmdConfirm.denied')
           : status === 'approved'
@@ -87,6 +83,8 @@ function CommandConfirmCardBase({ events, onDecision }: CommandConfirmCardProps)
       <span className="chat-ok">✓</span>
     ) : status === 'rejected' || status === 'failed' ? (
       <span className="chat-danger">{status === 'rejected' ? '⊘' : '✕'}</span>
+    ) : status === 'unconfirmed' ? (
+      <span className="chat-warn">?</span>
     ) : status === 'error' ? (
       <span className="chat-danger">!</span>
     ) : status === 'approved' ? (
@@ -95,7 +93,7 @@ function CommandConfirmCardBase({ events, onDecision }: CommandConfirmCardProps)
       <span className="chat-warn animate-pulse">●</span>
     );
 
-  const settled = status === 'completed' || status === 'failed' || status === 'rejected';
+  const settled = status === 'completed' || status === 'failed' || status === 'rejected' || status === 'unconfirmed';
   const inFlight = status === 'approved';
   const canDecide =
     !settled && !inFlight && decision !== 'denying' && Boolean(actionId) && Boolean(onDecision);

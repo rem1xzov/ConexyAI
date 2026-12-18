@@ -26,7 +26,7 @@ export function toolPairKey(event: ToolActionEvent): string {
 }
 
 export function isTerminalToolStatus(status: TurnToolStatus): boolean {
-  return status === 'success' || status === 'error' || status === 'rejected';
+  return status === 'success' || status === 'error' || status === 'rejected' || status === 'unconfirmed';
 }
 
 function toolStatusFrom(event: ToolActionEvent): TurnToolStatus {
@@ -37,6 +37,8 @@ function toolStatusFrom(event: ToolActionEvent): TurnToolStatus {
       return 'error';
     case 'rejected':
       return 'rejected';
+    case 'unconfirmed':
+      return 'unconfirmed';
     case 'pending_confirmation':
       return 'pending_approval';
     default:
@@ -80,8 +82,8 @@ export function toolEventFromBlock(block: TurnToolBlock): ToolActionEvent {
           ? 'completed'
           : block.status === 'error'
             ? 'failed'
-            : block.status === 'rejected'
-              ? 'rejected'
+            : block.status === 'rejected' || block.status === 'unconfirmed'
+              ? block.status
               : 'started',
     summary: block.summary,
     description: block.description,

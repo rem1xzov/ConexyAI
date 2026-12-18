@@ -5207,8 +5207,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 var outcome = await _deviceBridge.ExecuteAsync(_job.UserId, taskId, localTool, toolCall.Function.Arguments, ct, _job.DeviceProjectId, _job.RemoteApprovals);
                 var localRejected = outcome.IsError && IsUserDecline(outcome.Output);
                 await SendToolActionAsync(taskId, localTool, localCommand,
-                    localRejected ? "rejected" : outcome.IsError ? "failed" : "completed",
-                    localRejected ? "Отклонено пользователем" : DeviceOutcomeSummary(outcome.Output, outcome.IsError, localTool),
+                    DeviceFeedStatus(outcome, localRejected),
+                    DeviceFeedSummary(outcome, localRejected),
                     DeviceFeedOutput(outcome.Output), ct, localPath);
                 if (outcome.IsError && IsDeviceOffline(outcome.Output))
                 {
@@ -5278,8 +5278,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     {
                         var rejected = outcome.IsError && IsUserDecline(outcome.Output);
                         await SendToolActionAsync(taskId, name, feedCommand,
-                            rejected ? "rejected" : outcome.IsError ? "failed" : "completed",
-                            rejected ? "Отклонено пользователем" : DeviceOutcomeSummary(outcome.Output, outcome.IsError, name),
+                            DeviceFeedStatus(outcome, rejected),
+                            DeviceFeedSummary(outcome, rejected),
                             DeviceFeedOutput(outcome.Output), ct, feedPath);
                     }
                     if (outcome.IsError && IsDeviceOffline(outcome.Output))
@@ -6406,8 +6406,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
             var args = JsonSerializer.Serialize(new { path, content_base64 = Convert.ToBase64String(bytes) });
             var written = await _deviceBridge.ExecuteAsync(_job.UserId, taskId, "file_write_bytes", args, ct, _job.DeviceProjectId, _job.RemoteApprovals);
             await SendToolActionAsync(taskId, "create_document", string.Empty,
-                written.IsError ? "failed" : "completed",
-                written.IsError ? DeviceOutcomeSummary(written.Output, true, "create_document") : "Готово",
+                DeviceFeedStatus(written),
+                DeviceFeedSummary(written),
                 written.IsError
                     ? DeviceFeedOutput(written.Output)
                     : $"Документ сохранён: {Path.GetFileName(path)} ({bytes.Length} байт)",
@@ -6424,8 +6424,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
             $"Читаю документ {Path.GetFileName(path)}…", null, ct, path);
         var read = await _deviceBridge.ExecuteAsync(_job.UserId, taskId, "file_read_bytes", JsonSerializer.Serialize(new { path }), ct, _job.DeviceProjectId, _job.RemoteApprovals);
         await SendToolActionAsync(taskId, "read_document_file", string.Empty,
-            read.IsError ? "failed" : "completed",
-            read.IsError ? DeviceOutcomeSummary(read.Output, true, "read_document_file") : "Готово",
+            DeviceFeedStatus(read),
+            DeviceFeedSummary(read),
             read.IsError ? DeviceFeedOutput(read.Output) : "Документ прочитан с ПК.",
             ct, path);
         if (read.IsError || !read.Output.StartsWith(DeviceToolBridge.FilePrefix, StringComparison.Ordinal))
@@ -7018,7 +7018,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
     // DEVICE_FEED: добавлено 2026-12-07 — в вебе вызов инструмента ПК был виден только плашкой
     // «Выполняю команду на ПК…»: ни команды, ни аргументов, ни вывода. Теперь каждый такой вызов
-    // присылает ToolAction (started → completed/failed/rejected), и лента рисует раскрываемую строку,
+    // присылает ToolAction (started → completed/failed/rejected/unconfirmed), и лента рисует раскрываемую строку,
     // как в DeepSeek Harness. Событие — только для показа: на результат инструмента оно не влияет.
     /// <summary>
     /// Короткая показываемая команда и путь для ToolAction. Сырые аргументы JSON в событие не попадают:
@@ -7146,11 +7146,19 @@ public class ConexyAgentRunner : IConexyAgentRunner
         }
     }
 
-    /// <summary>Короткая подпись результата: успех или первая непустая строка ошибки без секретов/путей.</summary>
-    private static string DeviceOutcomeSummary(string? output, bool isError, string tool)
+    private static string DeviceFeedStatus(DeviceToolOutcome outcome, bool rejected = false) =>
+        outcome.OutcomeUnconfirmed ? "unconfirmed" : rejected ? "rejected" : outcome.IsError ? "failed" : "completed";
+
+    /// <summary>Короткая подпись результата без секретов/путей.</summary>
+    private static string DeviceFeedSummary(DeviceToolOutcome outcome, bool rejected = false)
     {
-        if (!isError)
+        if (outcome.OutcomeUnconfirmed)
+            return "Итог действия не подтверждён";
+        if (rejected)
+            return "Отклонено пользователем";
+        if (!outcome.IsError)
             return "Готово";
+        var output = outcome.Output;
         var firstLine = string.Empty;
         if (!string.IsNullOrEmpty(output))
         {
@@ -7308,8 +7316,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
         if (screenWindow.Length > 0)
             screenFeedOutput = string.IsNullOrEmpty(screenFeedOutput) ? screenWindow : screenFeedOutput + "\n" + screenWindow;
         await SendToolActionAsync(taskId, tool, screenCommand,
-            screenRejected ? "rejected" : outcome.IsError ? "failed" : "completed",
-            screenRejected ? "Отклонено пользователем" : DeviceOutcomeSummary(outcome.Output, outcome.IsError, tool),
+            DeviceFeedStatus(outcome, screenRejected),
+            DeviceFeedSummary(outcome, screenRejected),
             screenFeedOutput, ct, screenPath);
 
         // COMPUTER_USE: состояние кадра после действия — основа защиты от циклов и учёта прогресса.
@@ -7554,7 +7562,11 @@ public class ConexyAgentRunner : IConexyAgentRunner
         await SendAgentStatusAsync(taskId, "executing", Phone.PhoneToolCatalog.Label(tool), ct: ct);
         var outcome = await _phoneBridge.ExecuteAsync(_job.UserId, taskId, tool, args, ct);
         if (outcome.OutcomeUnconfirmed && Phone.PhoneToolCatalog.MayHaveSideEffects(tool))
+        {
             _phoneActionUnconfirmed = true;
+            await SendToolActionAsync(taskId, tool, string.Empty, DeviceFeedStatus(outcome),
+                DeviceFeedSummary(outcome), null, ct);
+        }
         if (outcome.IsError && outcome.Output.StartsWith(Phone.PhoneToolBridge.OfflinePrefix, StringComparison.Ordinal))
         {
             _phoneOffline = true;

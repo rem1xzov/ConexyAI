@@ -51,7 +51,7 @@ export interface ToolActionEvent {
   toolName: string; // "str_replace_editor" | "bash" | "user"
   command: string;
   path: string; // empty for bash
-  status: 'started' | 'completed' | 'failed' | 'pending_confirmation' | 'rejected';
+  status: 'started' | 'completed' | 'failed' | 'pending_confirmation' | 'rejected' | 'unconfirmed';
   summary?: string;
   // BASH_DESCRIPTION: что делает команда простыми словами (модель обязана это заполнить).
   description?: string;

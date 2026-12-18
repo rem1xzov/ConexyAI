@@ -56,7 +56,7 @@ public class ToolActionEvent
     public required string ToolName { get; set; } // "str_replace_editor" | "bash" | "user"
     public required string Command { get; set; }
     public required string Path { get; set; }
-    public required string Status { get; set; } // "started" | "completed" | "failed" | "pending_confirmation" | "rejected"
+    public required string Status { get; set; } // "started" | "completed" | "failed" | "pending_confirmation" | "rejected" | "unconfirmed"
     public string? Summary { get; set; }
 
     // BASH_DESCRIPTION: человеческое описание шага ("Собираю проект"). Карточка подтверждения

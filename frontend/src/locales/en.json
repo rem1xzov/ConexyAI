@@ -1282,6 +1282,7 @@
     "completed": "Done",
     "failed": "Error",
     "rejected": "Rejected by user",
+    "unconfirmed": "Outcome unconfirmed",
     "pending": "Awaiting confirmation",
     "showOutput": "Show output",
     "hideOutput": "Hide output",

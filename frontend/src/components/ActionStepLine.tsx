@@ -32,7 +32,7 @@ export type ActionKind =
   | 'install'
   | 'screen';
 
-export type ActionState = 'running' | 'completed' | 'failed' | 'rejected';
+export type ActionState = 'running' | 'completed' | 'failed' | 'rejected' | 'unconfirmed';
 
 interface ActionStepLineProps {
   kind: ActionKind;
@@ -105,7 +105,7 @@ export const ActionStepLine = memo(function ActionStepLine({
       </span>
 
       <span className="oc-row__title">
-        <ToolStatusTitle active={running} activeText={label} doneText={doneLabel ?? label} />
+        <ToolStatusTitle active={running} activeText={label} doneText={state === 'unconfirmed' ? label : doneLabel ?? label} />
         {path &&
           (onOpenPath ? (
             <button
@@ -130,6 +130,10 @@ export const ActionStepLine = memo(function ActionStepLine({
         <span className="oc-row__tag">
           {t(state === 'failed' ? 'toolAction.failed' : 'toolAction.rejected')}
         </span>
+      )}
+
+      {state === 'unconfirmed' && (
+        <span className="oc-row__tag chat-warn">{t('toolAction.unconfirmed')}</span>
       )}
 
       {errorLine ? (

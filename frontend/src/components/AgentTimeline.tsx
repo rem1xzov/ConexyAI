@@ -54,6 +54,7 @@ function stateFrom(event: ToolActionEvent): ActionState {
   if (event.status === 'completed') return 'completed';
   if (event.status === 'failed') return 'failed';
   if (event.status === 'rejected') return 'rejected';
+  if (event.status === 'unconfirmed') return 'unconfirmed';
   return 'running';
 }
 
@@ -419,6 +420,7 @@ function ToolRunGroup({ blocks, renderRow, live }: ToolRunGroupProps) {
   }, [live, running]);
 
   const failed = !running && blocks.some((block) => block.status === 'error' || block.status === 'rejected');
+  const unconfirmed = blocks.some((block) => block.status === 'unconfirmed');
   const last = blocks[blocks.length - 1];
   // Пока идёт работа — последняя строка действия как живой статус; после — количество шагов.
   const meta = running
@@ -441,6 +443,8 @@ function ToolRunGroup({ blocks, renderRow, live }: ToolRunGroupProps) {
         {meta && <span className="tool-run__meta">{meta}</span>}
         {running ? (
           <Spinner width={14} />
+        ) : unconfirmed ? (
+          <span className="oc-row__tag chat-warn">{t('toolAction.unconfirmed')}</span>
         ) : failed ? (
           <span className="oc-row__tag">{t('toolAction.failed')}</span>
         ) : null}
@@ -478,6 +482,7 @@ function SubagentCall({ agent, blocks, renderBlocks }: SubagentCallProps) {
 
   const running = blocks.some((block) => !isTerminalToolStatus(block.status));
   const failed = !running && blocks.some((block) => block.status === 'error' || block.status === 'rejected');
+  const unconfirmed = blocks.some((block) => block.status === 'unconfirmed');
   const last = blocks[blocks.length - 1];
   // Пока агент работает — его текущее действие видно прямо в строке (как живой статус в opencode).
   const liveLabel = running && last ? describeAction(toolEventFromBlock(last), t).label : '';
@@ -500,6 +505,8 @@ function SubagentCall({ agent, blocks, renderBlocks }: SubagentCallProps) {
         {subtitle && <span className="subagent-call__brief">{subtitle}</span>}
         {running ? (
           <Spinner width={14} />
+        ) : unconfirmed ? (
+          <span className="oc-row__tag chat-warn">{t('toolAction.unconfirmed')}</span>
         ) : failed ? (
           <span className="oc-row__tag">{t('toolAction.failed')}</span>
         ) : (

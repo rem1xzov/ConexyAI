@@ -184,7 +184,7 @@ export interface TurnTextBlock {
   content: string;
 }
 
-export type TurnToolStatus = 'pending_approval' | 'running' | 'success' | 'error' | 'rejected';
+export type TurnToolStatus = 'pending_approval' | 'running' | 'success' | 'error' | 'rejected' | 'unconfirmed';
 
 export interface TurnToolBlock {
   id: string;
