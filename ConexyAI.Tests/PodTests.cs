@@ -38,9 +38,11 @@ internal static partial class PodTests
     internal sealed class Source : HttpMessageHandler
     {
         public int Version = 1;
+        public int Calls;
         public HttpStatusCode Status = HttpStatusCode.OK;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
+            Interlocked.Increment(ref Calls);
             await Task.Delay(60, ct);
             var path = req.RequestUri!.PathAndQuery;
             var json = path.Contains("/releases?") ?
@@ -159,6 +161,38 @@ internal static partial class PodTests
             await api.Schedule(id, true, 1, default);
             await jobs.Schedule(default);
             Check(!await Replica(), "pause");
+
+            push.IsConfigured = true;
+            source.Version++;
+            await db.PodRuns.ExecuteUpdateAsync(s => s.SetProperty(r => r.Created, DateTime.UtcNow.AddMinutes(-1)));
+            var changedKey = Guid.NewGuid();
+            Check(await api.Run(id, changedKey, default) is AcceptedResult && await Replica(), "release check before downgrade");
+            var pendingRun = await db.PodRuns.AsNoTracking().SingleAsync(r => r.PodId == id && r.Key == "m" + changedKey);
+            Check(pendingRun.Delivery == "pending", "eligible release check queued push");
+            await db.PodRuns.ExecuteUpdateAsync(s => s.SetProperty(r => r.Created, DateTime.UtcNow.AddMinutes(-1)));
+            var revokedKey = Guid.NewGuid();
+            Check(await api.Run(id, revokedKey, default) is AcceptedResult, "queued under paid plan");
+            var httpBeforeDowngrade = source.Calls;
+            var pushBeforeDowngrade = push.Calls;
+            await db.Users.Where(u => u.Id == owner).ExecuteUpdateAsync(s =>
+                s.SetProperty(u => u.SubscriptionExpiresAt, DateTime.UtcNow.AddMinutes(-1)));
+            await jobs.Deliver(default);
+            Check(await Replica(), "downgraded queued release run finalized");
+            Check(await db.PodRuns.AsNoTracking().AnyAsync(r => r.Key == "m" + revokedKey && r.State == "plan" && r.Delivery == "off"),
+                "no entitlement for previously queued release run");
+            Check(await db.PodRuns.AsNoTracking().AnyAsync(r => r.Id == pendingRun.Id && r.Delivery == "off"),
+                "no entitlement for previously queued push");
+            await db.Pods.Where(p => p.Id == id).ExecuteUpdateAsync(s =>
+                s.SetProperty(p => p.Next, DateTime.UtcNow.AddHours(-2)));
+            var runsBeforeSchedule = await db.PodRuns.CountAsync();
+            await jobs.Schedule(default);
+            Check(await db.PodRuns.CountAsync() == runsBeforeSchedule &&
+                await db.Pods.AnyAsync(p => p.Id == id && p.Next > DateTime.UtcNow),
+                "downgraded recurring release advances without enqueue");
+            Check(source.Calls == httpBeforeDowngrade && push.Calls == pushBeforeDowngrade,
+                "no GitHub read or push after downgrade");
+            await db.Users.Where(u => u.Id == owner).ExecuteUpdateAsync(s =>
+                s.SetProperty(u => u.SubscriptionExpiresAt, (DateTime?)null));
             // The modern ID round-trips via the same integer column and list API
             // that a second client uses; legacy profiles continue to use their IDs.
             const int customAvatar = 431;
@@ -529,6 +563,56 @@ internal static partial class PodTests
             Ensure(bridge.Calls.Count == beforeWriteAttempt, "send tool was never executed");
             Ensure(writeLlm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("недоступен")), "write tool rejected in tool result");
 
+            // Cancel a live desktop call via the same API as the chat, independently of
+            // the worker's context; the following tool in the same model batch must not start.
+            var cancelBridge = new Bridge();
+            cancelBridge.Tools.Add(Spec(PodDesktopGoogle.GmailRead));
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var observedCancellation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            cancelBridge.HandlerAsync = async (_, _, token) =>
+            {
+                started.TrySetResult();
+                using var observed = token.Register(() => { observedCancellation.TrySetResult(); });
+                try
+                {
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    throw new InvalidOperationException("test call completed without cancellation");
+                }
+                finally
+                {
+                    if (token.IsCancellationRequested) observedCancellation.TrySetResult();
+                }
+            };
+            var cancelLlm = new ToolLlm();
+            cancelLlm.Replies.Enqueue(cancelLlm.ToolCallReply(
+                new LlmToolCall("c1", "function", new LlmFunctionCall(PodDesktopGoogle.GmailRead, """{"id":"one"}""")),
+                new LlmToolCall("c2", "function", new LlmFunctionCall(PodDesktopGoogle.GmailRead, """{"id":"two"}"""))));
+            var cancelRequest = Guid.NewGuid();
+            Ensure(await Api(db, owner).Send(pod.Id, new(cancelRequest, "Продолжи задачу"), default) is AcceptedResult,
+                "cancel test accepted");
+            db.ChangeTracker.Clear();
+            var cancelJobId = await db.PodWork.Where(w => w.Request == cancelRequest).Select(w => w.Id).SingleAsync();
+            using var cancelTestLifetime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var cancelWorker = new PodAssistant(db, cancelLlm, new TrackingSubscription(), new Push(), sources, cancelBridge);
+            var processing = cancelWorker.Process(cancelTestLifetime.Token);
+            try
+            {
+                await started.Task.WaitAsync(cancelTestLifetime.Token);
+                await using var separate = new DbConexy(options);
+                Ensure(await Api(separate, owner).Cancel(pod.Id, cancelJobId, default) is NoContentResult,
+                    "live tool call canceled by API");
+                await observedCancellation.Task.WaitAsync(cancelTestLifetime.Token);
+                Ensure(await processing.WaitAsync(cancelTestLifetime.Token) && cancelBridge.Calls.Count == 1 &&
+                    cancelLlm.Calls.Count == 1 && await separate.PodWork.AnyAsync(w => w.Id == cancelJobId && w.State == "stopped"),
+                    "no next call, model turn, or completion after cancellation");
+            }
+            finally
+            {
+                await cancelTestLifetime.CancelAsync();
+                try { await processing; }
+                catch (OperationCanceledException) when (cancelTestLifetime.IsCancellationRequested) { }
+            }
+
             // A server-side PodGrant is auto-selected when the client sends no explicit GrantId.
             var beginUrl = await sources.Begin(pod.Id, "gmail", "", default);
             Ensure(beginUrl != null, "gmail OAuth begin");
@@ -613,6 +697,30 @@ internal static partial class PodTests
             Ensure(llm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("Coder result")), "coder result fed back to Pod model");
             Ensure(llm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("Cowork result")), "cowork result fed back to Pod model");
             Ensure(quota.TotalCalls == 0, "Pods quota untouched while agents use their own budgets");
+
+            // Temporary messages may still use existing read-only tools, but cannot create
+            // persistent Coder/Cowork history, even if a model returns an unavailable name.
+            var tempBridge = new Bridge();
+            tempBridge.Tools.Add(Spec(PodDesktopGoogle.GmailRead));
+            var tempAgents = new AgentsFake();
+            var tempLlm = new ToolLlm();
+            tempLlm.Replies.Enqueue(tempLlm.ToolCallReply(new LlmToolCall("t1", "function",
+                new LlmFunctionCall(PodAgentTool.Name, """{"agent":"coder","task":"temporary private details"}"""))));
+            tempLlm.Replies.Enqueue(tempLlm.Reply("Недоступно во временном чате."));
+            var tempAssistant = new PodAssistant(db, tempLlm, quota, new Push(), MakeSources(db, new Google()), tempBridge, tempAgents);
+            var tempThread = Guid.NewGuid();
+            var tempRequest = Guid.NewGuid();
+            var tempApi = Api(db, owner);
+            Ensure(await tempApi.Send(pod.Id, new(tempRequest, "Подготовь результат", Thread: tempThread), default) is AcceptedResult,
+                "temporary message accepted");
+            db.ChangeTracker.Clear();
+            Ensure(await tempAssistant.Process(default), "temporary message processed");
+            Ensure(tempLlm.ToolNames[0].SequenceEqual([PodDesktopGoogle.GmailRead]) &&
+                tempLlm.Calls[1].Any(m => m.Role == "tool" && (m.Text ?? "").Contains("недоступен")) &&
+                tempAgents.Requests.Count == 0,
+                "temporary text cannot start a persistent agent chat");
+            Ensure(await tempApi.ForgetThread(pod.Id, tempThread, default) is NoContentResult &&
+                !await db.PodWork.AnyAsync(w => w.Thread == tempThread), "temporary thread can still be removed");
 
             // Budget/plan refusals become concise tool errors; the Pod does not claim success.
             foreach (var (limitName, expected) in new[]
@@ -806,6 +914,7 @@ internal static partial class PodTests
         public List<DeviceToolSpec> Tools { get; } = new();
         public List<(string Tool, string Args, Guid TaskId)> Calls { get; } = new();
         public Func<string, string, DeviceToolOutcome>? Handler { get; set; }
+        public Func<string, string, CancellationToken, Task<DeviceToolOutcome>>? HandlerAsync { get; set; }
 
         public DeviceInfo? GetInfo(Guid userId) => null;
         public bool IsOnline(Guid userId) => Tools.Count > 0;
@@ -827,7 +936,8 @@ internal static partial class PodTests
             string? projectId = null, bool remoteApprovals = false)
         {
             Calls.Add((tool, argumentsJson, taskId));
-            return Task.FromResult(Handler?.Invoke(tool, argumentsJson) ?? new DeviceToolOutcome("ok", false));
+            return HandlerAsync?.Invoke(tool, argumentsJson, ct) ??
+                Task.FromResult(Handler?.Invoke(tool, argumentsJson) ?? new DeviceToolOutcome("ok", false));
         }
 
         public bool Complete(string connectionId, Guid callId, string output, bool isError) => false;

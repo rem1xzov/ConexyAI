@@ -64,6 +64,7 @@ public sealed partial class PodAssistant(
     private static readonly TimeSpan LeaseRenewInterval = TimeSpan.FromSeconds(25);
     private static readonly TimeSpan AutoGoogleTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan GoogleToolTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan ToolCancellationPollInterval = TimeSpan.FromSeconds(1);
 
     public async Task Schedule(CancellationToken ct)
     {
@@ -167,7 +168,8 @@ public sealed partial class PodAssistant(
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(DefaultJobTimeout);
         var started = DateTime.UtcNow;
-        var active = db.PodWork.Where(m => m.Id == job.Id && m.State == "running" && m.Claim == job.Claim);
+        var active = db.PodWork.Where(m => m.Id == job.Id && m.State == "running" && m.Claim == job.Claim &&
+            m.Lease > DateTime.UtcNow);
         string? answer = null;
         var state = "done";
         bool submitted = false;
@@ -189,14 +191,15 @@ public sealed partial class PodAssistant(
             {
                 if (job.Attempts > 3) throw new InvalidDataException();
                 const ConexyModelType flash = ConexyModelType.ConexyV1Flash;
+                if (!await active.AnyAsync(limit.Token)) return true;
                 var messages = await Context(job, limit.Token);
-                if (!await active.AnyAsync(ct)) return true;
+                if (!await active.AnyAsync(limit.Token)) return true;
                 if (job.GrantId != null && !await db.PodGrants.AnyAsync(g => g.Id == job.GrantId && g.PodId == job.PodId, ct))
                     throw new PodAccessException();
                 submitted = true;
                 if (job.CallId != null && job.Kind == "chat")
                     answer = (await StreamAnswerAsync(messages, [], active, limit, ct)).Text?.Trim();
-                else if (IsToolJob(job) && (agents != null || PodDesktopGoogle.Available(deviceBridge, owner).Count > 0))
+                else if (IsToolJob(job) && (CanRunAgent(job) || PodDesktopGoogle.Available(deviceBridge, owner).Count > 0))
                     answer = await CompleteWithToolsAsync(job, owner, messages, active, limit, started, ct);
                 else if (IsToolJob(job))
                     answer = (await StreamAnswerAsync(messages, [], active, limit, ct)).Text?.Trim();
@@ -222,6 +225,10 @@ public sealed partial class PodAssistant(
 
     private static bool IsToolJob(PodWork job) =>
         job.Kind is "chat" or "task" && job.CallId == null;
+
+    // Child Coder/Cowork jobs persist in regular project history and have their own lifecycle.
+    // Keep temporary Pod text out of those jobs even if a model returns an unsolicited tool call.
+    private bool CanRunAgent(PodWork job) => agents != null && job.Thread == null;
 
     private async Task<LlmChatResult> SendAsync(
         ConexyModelType modelType,
@@ -257,13 +264,22 @@ public sealed partial class PodAssistant(
         var googleNames = googleTools.Select(t => t.Name!).ToHashSet(StringComparer.Ordinal);
         var tools = new List<object>();
         foreach (var spec in googleTools) tools.Add(PodDesktopGoogle.ToolSchema(spec));
-        if (agents != null) tools.Add(PodAgentTool.Schema());
+        if (CanRunAgent(job)) tools.Add(PodAgentTool.Schema());
 
         var transcript = messages;
         var toolCalls = 0;
         var agentCalls = 0;
+
+        async Task EnsureActiveAsync()
+        {
+            limit.Token.ThrowIfCancellationRequested();
+            if (!await active.AnyAsync(limit.Token)) limit.Cancel();
+            limit.Token.ThrowIfCancellationRequested();
+        }
+
         for (var round = 0; round < MaxToolRounds; round++)
         {
+            await EnsureActiveAsync();
             var message = await StreamAnswerAsync(transcript, tools, active, limit, ct);
             if (message.ToolCalls is not { Count: > 0 })
                 return message.Text?.Trim();
@@ -271,6 +287,7 @@ public sealed partial class PodAssistant(
             transcript.Add(message); // assistant turn carrying tool_calls
             foreach (var call in message.ToolCalls)
             {
+                await EnsureActiveAsync();
                 var toolName = call.Function.Name?.Trim() ?? string.Empty;
                 string output;
                 bool isError;
@@ -279,7 +296,7 @@ public sealed partial class PodAssistant(
                     output = "Лимит вызовов инструментов в одном поручении исчерпан.";
                     isError = true;
                 }
-                else if (toolName == PodAgentTool.Name)
+                else if (toolName == PodAgentTool.Name && CanRunAgent(job))
                 {
                     toolCalls++;
                     if (agentCalls >= MaxAgentCalls)
@@ -303,7 +320,7 @@ public sealed partial class PodAssistant(
                     }
                     else
                     {
-                        (output, isError) = await ExecuteDesktopToolAsync(job, owner, toolName, call.Function.Arguments, ct);
+                        (output, isError) = await ExecuteDesktopToolAsync(job, owner, toolName, call.Function.Arguments, active, limit);
                     }
                 }
                 else
@@ -320,6 +337,7 @@ public sealed partial class PodAssistant(
         }
 
         // A model that kept requesting tools still gets one bounded turn to answer from what it has.
+        await EnsureActiveAsync();
         return (await StreamAnswerAsync(transcript, [], active, limit, ct)).Text?.Trim();
     }
 
@@ -328,7 +346,8 @@ public sealed partial class PodAssistant(
         Guid owner,
         string tool,
         string argumentsJson,
-        CancellationToken ct)
+        IQueryable<PodWork> active,
+        CancellationTokenSource limit)
     {
         if (deviceBridge is null) return ("Десктоп не подключён.", true);
         var args = string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson;
@@ -340,20 +359,43 @@ public sealed partial class PodAssistant(
         {
             return ("Некорректные аргументы инструмента.", true);
         }
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(GoogleToolTimeout);
+        // The overall deadline can extend after Coder/Cowork. Refresh the lease before
+        // each desktop call so the worker retains ownership until this bounded call ends.
+        if (!await RenewLeaseAsync(active, limit.Token)) limit.Cancel();
+        limit.Token.ThrowIfCancellationRequested();
+        using var callLifetime = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
+        callLifetime.CancelAfter(GoogleToolTimeout);
         try
         {
-            var outcome = await deviceBridge.ExecuteAsync(owner, job.Id, tool, args, cts.Token);
+            var pending = deviceBridge.ExecuteAsync(owner, job.Id, tool, args, callLifetime.Token);
+            while (!pending.IsCompleted)
+            {
+                if (await Task.WhenAny(pending, Task.Delay(ToolCancellationPollInterval, callLifetime.Token)) == pending)
+                    break;
+                if (callLifetime.IsCancellationRequested) break;
+                if (!await active.AnyAsync(callLifetime.Token))
+                {
+                    limit.Cancel();
+                    break;
+                }
+            }
+
+            var outcome = await pending.WaitAsync(callLifetime.Token);
+            limit.Token.ThrowIfCancellationRequested();
             return (outcome.Output, outcome.IsError);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!limit.IsCancellationRequested)
         {
             return ("Десктоп не ответил за отведённое время.", true);
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
+        catch (Exception ex) when (!limit.IsCancellationRequested)
         {
             return ($"Ошибка инструмента: {ex.GetType().Name}", true);
+        }
+        finally
+        {
+            // Disposing a linked CTS alone doesn't signal the bridge on a failed DB check.
+            await callLifetime.CancelAsync();
         }
     }
 
@@ -366,7 +408,7 @@ public sealed partial class PodAssistant(
         DateTime started,
         CancellationToken ct)
     {
-        if (agents is null) return ("Агентский запуск недоступен.", true);
+        if (agents is null || !CanRunAgent(job)) return ("Агентский запуск недоступен.", true);
         string agentName;
         string task;
         try
@@ -524,7 +566,7 @@ public sealed partial class PodAssistant(
         var p = await db.Pods.AsNoTracking().SingleAsync(p => p.Id == job.PodId, ct);
         var googleTools = PodDesktopGoogle.Available(deviceBridge, p.Owner);
         var toolJob = IsToolJob(job);
-        var canAgent = toolJob && agents != null;
+        var canAgent = toolJob && CanRunAgent(job);
         var hasTools = toolJob && (googleTools.Count > 0 || canAgent);
         var result = new List<ChatMessage> { new("system",
             $"You are {p.Name}, a personal Conexy Pod. Reply in the user's language. You can draft, analyze and summarize. " +
@@ -668,7 +710,13 @@ public sealed partial class PodAssistant(
             .Select(x => new { x.Id, x.PodId, x.Pod.Owner }).FirstOrDefaultAsync(ct);
         if (m == null) return;
         var row = db.PodWork.Where(x => x.Id == m.Id);
-        if (await row.Where(x => x.Delivery == "pending").ExecuteUpdateAsync(s => s.SetProperty(x => x.Delivery, "unknown"), ct) != 1) return;
+        var pending = row.Where(x => x.Delivery == "pending");
+        if (!push.IsConfigured || !await PodsEntitlement.IsAllowedAsync(db, m.Owner, ct))
+        {
+            await pending.ExecuteUpdateAsync(s => s.SetProperty(x => x.Delivery, "off"), ct);
+            return;
+        }
+        if (await pending.ExecuteUpdateAsync(s => s.SetProperty(x => x.Delivery, "unknown"), ct) != 1) return;
         var sent = await push.SendAsync(m.Owner, new Dictionary<string, string>
         {
             ["type"] = "completed",

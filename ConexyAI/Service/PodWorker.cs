@@ -43,9 +43,14 @@ public sealed class PodJobs(DbConexy db, PodGitHub github, IPushService push)
             AND NOT EXISTS (SELECT FROM "PodRuns" WHERE "PodId"=p."Id" AND "State"='queued')
             ORDER BY "Next" LIMIT 20 FOR UPDATE SKIP LOCKED
             """).ToListAsync(ct);
+        var allowedByOwner = new Dictionary<Guid, bool>();
         foreach (var pod in pods)
         {
-            db.PodRuns.Add(new PodRun { PodId = pod.Id, Key = "s" + pod.Next!.Value.Ticks });
+            if (!allowedByOwner.TryGetValue(pod.Owner, out var allowed))
+                allowedByOwner[pod.Owner] = allowed = await PodsEntitlement.IsAllowedAsync(db, pod.Owner, ct);
+            if (allowed)
+                db.PodRuns.Add(new PodRun { PodId = pod.Id, Key = "s" + pod.Next!.Value.Ticks });
+            // Skip this occurrence on downgrade without piling up old scheduled checks.
             pod.Next = NextCheck(DateTime.UtcNow, pod.Minutes);
         }
         await db.SaveChangesAsync(ct);
@@ -65,6 +70,15 @@ public sealed class PodJobs(DbConexy db, PodGitHub github, IPushService push)
             """).ToListAsync(ct)).SingleOrDefault();
         if (run == null) return false;
         var pod = await db.Pods.SingleAsync(p => p.Id == run.PodId, ct);
+        if (!await PodsEntitlement.IsAllowedAsync(db, pod.Owner, ct))
+        {
+            run.State = "plan";
+            run.Delivery = "off";
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return true;
+        }
+
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(TimeSpan.FromSeconds(25));
         run.Attempts++;
@@ -95,9 +109,15 @@ public sealed class PodJobs(DbConexy db, PodGitHub github, IPushService push)
             .Select(r => new { r.Id, r.Pod.Owner, r.PodId }).FirstOrDefaultAsync(ct);
         if (item == null) return;
         var row = db.PodRuns.Where(r => r.Id == item.Id);
+        var pending = row.Where(r => r.Delivery == "pending");
+        if (!push.IsConfigured || !await PodsEntitlement.IsAllowedAsync(db, item.Owner, ct))
+        {
+            await pending.ExecuteUpdateAsync(s => s.SetProperty(r => r.Delivery, "off"), ct);
+            return;
+        }
+
         // Claim before FCM. Never replay an ambiguous send after a crash.
-        if (await row.Where(r => r.Delivery == "pending")
-            .ExecuteUpdateAsync(s => s.SetProperty(r => r.Delivery, "unknown"), ct) != 1) return;
+        if (await pending.ExecuteUpdateAsync(s => s.SetProperty(r => r.Delivery, "unknown"), ct) != 1) return;
         var sent = await push.SendAsync(item.Owner, new Dictionary<string,string> {
             ["type"] = "completed", ["title"] = "Conexy Pods", ["body"] = "GitHub · Pods",
             ["taskId"] = $"pod:{item.PodId}:{item.Id}", ["podId"] = item.PodId.ToString()
