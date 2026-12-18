@@ -113,10 +113,10 @@ internal static class DeviceCancellationTests
         public IClientProxy All => throw new NotSupportedException();
         public IClientProxy AllExcept(IReadOnlyList<string> ids) => throw new NotSupportedException();
         public IClientProxy Client(string id) => new Proxy(this, "client:" + id);
-        IClientProxy IHubClients.Clients(IReadOnlyList<string> ids) => throw new NotSupportedException();
+        IClientProxy IHubClients<IClientProxy>.Clients(IReadOnlyList<string> ids) => throw new NotSupportedException();
         public IClientProxy Group(string name) => throw new NotSupportedException();
         public IClientProxy GroupExcept(string name, IReadOnlyList<string> ids) => throw new NotSupportedException();
-        IClientProxy IHubClients.Groups(IReadOnlyList<string> names) => throw new NotSupportedException();
+        IClientProxy IHubClients<IClientProxy>.Groups(IReadOnlyList<string> names) => throw new NotSupportedException();
         public IClientProxy User(string id) => new Proxy(this, "user:" + id);
         public IClientProxy Users(IReadOnlyList<string> ids) => throw new NotSupportedException();
     }
