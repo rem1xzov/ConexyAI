@@ -233,6 +233,17 @@ export async function getAdminPaymentsSummary(from: string, to: string): Promise
   return data;
 }
 
+export interface PaymentPushTestResult {
+  status: 'not_configured' | 'cooldown' | 'no_devices' | 'accepted' | 'not_accepted' | 'unknown';
+  registered: number;
+  accepted: number;
+}
+
+export async function sendAdminPaymentPushTest(): Promise<PaymentPushTestResult> {
+  const { data } = await http.post<PaymentPushTestResult>('/admin/payments/push-test', {}, { timeout: 22_000 });
+  return data;
+}
+
 // SUPPORT: добавлено 2026-09-19
 export async function createSupportTicket(): Promise<SupportTicket> {
   const { data } = await http.post<SupportTicket>('/support/tickets');

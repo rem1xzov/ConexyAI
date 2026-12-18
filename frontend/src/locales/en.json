@@ -802,6 +802,15 @@
       "to": "To",
       "quickToday": "Today",
       "quickYesterday": "Yesterday",
+      "push": {
+        "test": "Test payment push",
+        "not_configured": "Firebase is not configured on the server.",
+        "cooldown": "Wait 30 seconds between tests.",
+        "no_devices": "No phones are registered to this admin account. Open the Android app and check its notification permission.",
+        "accepted": "Firebase accepted the test for {{accepted}} of {{registered}} devices. Check the notification shade on your phone.",
+        "not_accepted": "Firebase did not accept any sends. Check the Firebase configuration and server logs.",
+        "unknown": "Firebase acceptance could not be confirmed. Check your phone and the server logs."
+      },
       "quickWeek": "This week",
       "total": "Total for the period",
       "count_one": "{{count}} payment",

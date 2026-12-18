@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getAdminPaymentsSummary } from '../api/conexyApi';
+import { getAdminPaymentsSummary, sendAdminPaymentPushTest } from '../api/conexyApi';
 import type { AdminPaymentSummary } from '../types/api';
 import { humanError } from '../utils/humanError';
 import { copyText } from '../utils/clipboard';
@@ -47,6 +47,8 @@ export function AdminPayments({ onToast }: AdminPaymentsProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [pushTesting, setPushTesting] = useState(false);
+  const [pushStatus, setPushStatus] = useState<string | null>(null);
 
   // Быстрые «вперёд/назад» по датам не должны показать ответ для предыдущего диапазона.
   const loadSeqRef = useRef(0);
@@ -116,9 +118,31 @@ export function AdminPayments({ onToast }: AdminPaymentsProps) {
     window.setTimeout(() => setCopied(false), 1500);
   }
 
+  async function testPaymentPush() {
+    setPushTesting(true);
+    setPushStatus(null);
+    try {
+      const result = await sendAdminPaymentPushTest();
+      setPushStatus(t(`admin.payments.push.${result.status}`, {
+        accepted: result.accepted, registered: result.registered,
+        defaultValue: t('admin.payments.push.unknown'),
+      }));
+    } catch (e) {
+      setPushStatus(humanError(e, t));
+    } finally {
+      setPushTesting(false);
+    }
+  }
+
   return (
     <div className="admin-payments">
       <AdminReceiptQueue />
+      <div>
+        <button className="admin-btn" type="button" disabled={pushTesting} onClick={() => void testPaymentPush()}>
+          {pushTesting ? t('common.loading') : t('admin.payments.push.test')}
+        </button>
+        {pushStatus && <p className="muted" role="status">{pushStatus}</p>}
+      </div>
       <h2 className="receipt-heading">{t('receipts.admin.summary')}</h2>
       <div className="admin-payments__filters">
         <label className="admin-payments__field">
