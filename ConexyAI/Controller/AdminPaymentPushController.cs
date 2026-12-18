@@ -27,7 +27,7 @@ public sealed class AdminPaymentPushController(
     public async Task<ActionResult<PushTestResult>> Send(CancellationToken ct)
     {
         if (!User.IsAdmin() || !User.TryGetUserId(out var admin) ||
-            !(await users.GetAdminUserIdsAsync(ct)).Contains(admin))
+            (await users.GetByIdAsync(admin, ct))?.IsAdmin != true)
             return Forbid();
 
         if (!push.IsConfigured)
