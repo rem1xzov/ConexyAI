@@ -339,12 +339,18 @@ public sealed partial class ShellTool
     private readonly PathGuard _guard;
     private readonly ICommandApprover _approver;
     private readonly Func<CancellationToken, Task<string?>>? _gitHubToken;
+    private readonly Func<bool> _loadShellSandbox;
 
     public ShellTool(PathGuard guard, ICommandApprover approver, Func<CancellationToken, Task<string?>>? gitHubToken = null)
+        : this(guard, approver, gitHubToken, ClientConfig.LoadShellSandbox) { }
+
+    internal ShellTool(PathGuard guard, ICommandApprover approver, Func<CancellationToken, Task<string?>>? gitHubToken,
+        Func<bool> loadShellSandbox)
     {
         _guard = guard;
         _approver = approver;
         _gitHubToken = gitHubToken;
+        _loadShellSandbox = loadShellSandbox;
     }
 
     // GIT_TOKEN_SCOPE: токен получает только команда, которая САМА начинается с git/gh. Раньше хватало «git»
@@ -445,6 +451,10 @@ public sealed partial class ShellTool
         if (!skipPolicy && CommandPolicy.ForbiddenReason(command) is { } reason)
             return ToolResult.Fail(reason);
 
+        var restrictWrites = _loadShellSandbox();
+        if (restrictWrites && !RestrictedLaunch.Available)
+            return ToolResult.Fail(RestrictedLaunch.UnavailableMessage);
+
         if (requireApproval && !CommandPolicy.IsReadOnly(command, _guard.Root, workingDirectory)
             && !await _approver.ApproveCommandAsync(command, description, workingDirectory, ct))
             return ToolResult.Fail("Пользователь отклонил выполнение команды. Не повторяй её; предложи другой путь или спроси, что делать.");
@@ -478,13 +488,11 @@ public sealed partial class ShellTool
             psi.Environment["GIT_CONFIG_VALUE_0"] = "AUTHORIZATION: basic " + basic;
         }
 
-        // WRITE_RESTRICTED_SANDBOX: опционально — команда под write-restricted токеном (пишет только в
-        // проект и выделенный temp). Не удалось применить — обычный запуск ниже.
-        if (!useCmd && ClientConfig.LoadShellSandbox() && RestrictedLaunch.Available)
+        // A user who enabled write isolation did not approve running without it.
+        if (restrictWrites)
         {
             var sandboxed = await RunSandboxedAsync(psi, command, timeoutSeconds, ghToken, ghBasic, ct);
-            if (sandboxed is not null)
-                return sandboxed;
+            return sandboxed ?? ToolResult.Fail(RestrictedLaunch.UnavailableMessage);
         }
 
         using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
@@ -548,7 +556,7 @@ public sealed partial class ShellTool
         return FormatOutput(command, text, ghToken, ghBasic, timedOut ? null : process.ExitCode, timeoutSeconds, partial);
     }
 
-    /// <summary>WRITE_RESTRICTED_SANDBOX: запуск под write-restricted токеном. null — песочницу применить не удалось (fallback к обычному запуску).</summary>
+    /// <summary>Returns null when a write-restricted launch could not be established.</summary>
     private async Task<ToolResult?> RunSandboxedAsync(ProcessStartInfo psi, string command, int timeoutSeconds,
         string? ghToken, string? ghBasic, CancellationToken ct)
     {

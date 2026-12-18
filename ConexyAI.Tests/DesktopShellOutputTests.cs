@@ -11,6 +11,8 @@ internal static class DesktopShellOutputTests
     {
         TestRegistry.Add("desktop shell: drains both pipes on exit without hanging on inherited pipes", Run);
         TestRegistry.Add("desktop shell: credentials are masked before returning or clipping output", Redaction);
+        TestRegistry.Add("desktop shell: explicit write isolation fails closed when unavailable", RestrictedShellFailsClosed,
+            () => RestrictedLaunch.Available ? "requires unavailable write isolation" : null);
     }
 
     private static Task Redaction()
@@ -45,6 +47,27 @@ internal static class DesktopShellOutputTests
     {
         public Task<bool> ApproveAsync(string command, string workingDirectory, CancellationToken ct) =>
             Task.FromResult(true);
+    }
+
+    private static async Task RestrictedShellFailsClosed()
+    {
+        var root = Directory.CreateTempSubdirectory("conexy-shell-isolation-");
+        try
+        {
+            var requestedCredential = false;
+            var shell = new ShellTool(new PathGuard(root.FullName), new FixtureApprover(),
+                _ => { requestedCredential = true; return Task.FromResult<string?>(null); }, () => true);
+            foreach (var tool in new[] { "terminal_exec", "bash", "cmd_exec" })
+            {
+                var result = await shell.RunAsync(ToolArgs.Parse("""{"command":"git status"}"""), tool, CancellationToken.None);
+                TestRegistry.Assert(result.IsError && result.Output == RestrictedLaunch.UnavailableMessage,
+                    $"{tool} must not fall back to running with normal permissions");
+            }
+            var approved = await shell.RunApprovedAsync("git status", 2, CancellationToken.None);
+            TestRegistry.Assert(!requestedCredential && approved.IsError && approved.Output == RestrictedLaunch.UnavailableMessage,
+                "even a pre-approved shell command must not request credentials or run without its required isolation");
+        }
+        finally { root.Delete(true); }
     }
 
     private static async Task Run()
