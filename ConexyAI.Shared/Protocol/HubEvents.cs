@@ -27,6 +27,10 @@ public static class HubEvents
     public const string AgentTeam = "AgentTeam";
     /// <summary>server-to-client event; payload: BuildProblemsEvent; clients: web; scopeId: yes.</summary>
     public const string BuildProblems = "BuildProblems";
+    /// <summary>server-to-client event; payload: Guid callId; clients: desktop; scopeId: no.</summary>
+    public const string CancelDeviceTool = "CancelDeviceTool";
+    /// <summary>server-to-client event; payload: Guid callId; clients: phone; scopeId: no.</summary>
+    public const string CancelPhoneTool = "CancelPhoneTool";
     /// <summary>server-to-client event; payload: (Guid requestId, bool approved); clients: desktop; scopeId: no.</summary>
     public const string DeviceApprovalResult = "DeviceApprovalResult";
     /// <summary>server-to-client event; payload: (Guid requestId, string? answer); clients: desktop; scopeId: no.</summary>
@@ -39,6 +43,8 @@ public static class HubEvents
     public const string OnCompleted = "OnCompleted";
     /// <summary>server-to-client event; payload: string; clients: web, desktop; scopeId: yes.</summary>
     public const string OnContentToken = "OnContentToken";
+    /// <summary>server-to-client event; payload: object { callId, taskId, device, state }; clients: web, phone; scopeId: no.</summary>
+    public const string OnDeviceCallState = "OnDeviceCallState";
     /// <summary>server-to-client event; payload: anonymous { taskId, files: [{ path, status, diff }], truncated }; clients: web; scopeId: yes.</summary>
     public const string OnDeviceDiff = "OnDeviceDiff";
     /// <summary>server-to-client event; payload: anonymous { requestId, taskId, question, options }; clients: web; scopeId: yes.</summary>

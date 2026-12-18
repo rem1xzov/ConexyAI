@@ -79,20 +79,19 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
         }
     }
 
-    private sealed record Pending(string ConnectionId, TaskCompletionSource<DeviceToolOutcome> Completion);
-
     private readonly IHubContext<ConexyHub> _hub;
     private readonly ILogger<PhoneToolBridge> _logger;
     private readonly Func<string, TimeSpan> _timeoutFor;
     private readonly ConcurrentDictionary<Guid, PhoneSet> _phones = new();
     private readonly ConcurrentDictionary<Guid, List<TaskCompletionSource>> _waiters = new();
-    private readonly ConcurrentDictionary<Guid, Pending> _pending = new();
+    private readonly DeviceCallTracker _calls;
     private long _sequence;
 
     public PhoneToolBridge(IHubContext<ConexyHub> hub, ILogger<PhoneToolBridge> logger, Func<string, TimeSpan>? timeoutFor = null)
     {
         _hub = hub;
         _logger = logger;
+        _calls = new DeviceCallTracker(hub, logger, "phone", HubEvents.CancelPhoneTool);
         _timeoutFor = timeoutFor ?? PhoneToolCatalog.TimeoutFor;
     }
 
@@ -209,11 +208,7 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
             }
         }
 
-        foreach (var (callId, pending) in _pending)
-        {
-            if (pending.ConnectionId == connectionId && _pending.TryRemove(callId, out _))
-                pending.Completion.TrySetResult(new DeviceToolOutcome(OfflineMessage, true));
-        }
+        _calls.Disconnected(connectionId, OfflineMessage);
     }
 
     public async Task<DeviceToolOutcome> ExecuteAsync(
@@ -221,6 +216,10 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
     {
         if (!PhoneToolCatalog.TryNormalizeArguments(tool, argumentsJson, out var arguments, out var argError))
             return new DeviceToolOutcome(argError ?? "Некорректные аргументы.", true);
+
+        var mayMutate = PhoneToolCatalog.MayHaveSideEffects(tool);
+        if (mayMutate && _calls.IsFenced(userId, taskId))
+            return DeviceCallTracker.Unknown();
 
         // Соединение могло моргнуть: несколько секунд ждём повторной регистрации.
         var phone0 = Active(userId);
@@ -232,43 +231,27 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
         if (phone0 is not { } phone)
             return new DeviceToolOutcome(OfflineMessage, true);
 
-        var callId = Guid.NewGuid();
-        var completion = new TaskCompletionSource<DeviceToolOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[callId] = new Pending(phone.ConnectionId, completion);
         var timeoutSpan = _timeoutFor(tool);
-
-        try
-        {
-            await _hub.Clients.Client(phone.ConnectionId).SendAsync(HubEvents.PhoneTool, new
+        return await _calls.RunAsync(userId, taskId, phone.ConnectionId, mayMutate, timeoutSpan,
+            $"Телефон не ответил за {timeoutSpan.TotalMinutes:0} мин. Сообщи пользователю.",
+            (callId, token) => _hub.Clients.Client(phone.ConnectionId).SendAsync(HubEvents.PhoneTool, new
             {
                 callId = callId.ToString(),
                 taskId = taskId.ToString(),
                 tool,
                 arguments,
-            }, ct);
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(timeoutSpan);
-            await using var registration = timeout.Token.Register(() => completion.TrySetCanceled(timeout.Token));
-            return await completion.Task;
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return new DeviceToolOutcome(
-                $"Телефон не ответил за {timeoutSpan.TotalMinutes:0} мин. Сообщи пользователю и не повторяй вызов без его просьбы.", true);
-        }
-        finally
-        {
-            _pending.TryRemove(callId, out _);
-        }
+            }, token), ct);
     }
 
     public bool Complete(string connectionId, Guid callId, string output, bool isError)
     {
-        if (!_pending.TryGetValue(callId, out var pending) || pending.ConnectionId != connectionId)
-            return false;
-
         output ??= string.Empty;
+        // Old Android builds report their local timer as a normal error. The underlying OS work
+        // may still be running, so do not treat that message as a definitive result.
+        if (isError && (output.StartsWith(DeviceCallTracker.UnknownPrefix, StringComparison.Ordinal)
+            || output.StartsWith("Таймаут: инструмент ", StringComparison.Ordinal)
+            || output.StartsWith("Тайм-аут: инструмент ", StringComparison.Ordinal)))
+            return _calls.Complete(connectionId, callId, DeviceCallTracker.Unknown());
         if (output.StartsWith(DeviceToolBridge.ImagePrefix, StringComparison.Ordinal))
         {
             if (output.Length > MaxImageChars)
@@ -280,7 +263,7 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
         else if (output.Length > MaxOutputChars)
             output = output[..MaxOutputChars] + "\n[... вывод обрезан сервером ...]";
 
-        return pending.Completion.TrySetResult(new DeviceToolOutcome(output, isError));
+        return _calls.Complete(connectionId, callId, new DeviceToolOutcome(output, isError));
     }
 
     /// <summary>Клиенту не доверяем: короткие строки без управляющих символов, только известные разрешения и состояния.</summary>

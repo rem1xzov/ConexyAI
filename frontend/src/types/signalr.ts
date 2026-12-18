@@ -154,6 +154,7 @@ export interface SignalrCallbacks {
   // ORCHESTRA: состав команды агентов (пришёл один раз в начале работы оркестра).
   onAgentTeam?: (payload: AgentTeamPayload, scopeId?: string) => void;
   onFileCreated?: (payload: FileCreatedPayload, scopeId?: string) => void;
+  onDeviceCallState?: (payload: DeviceCallStatePayload) => void;
   onToolAction?: (event: ToolActionEvent, scopeId?: string) => void;
   onTodoUpdate?: (payload: TodoUpdatePayload, scopeId?: string) => void;
   onCompleted?: (payload: TaskCompletedPayload, scopeId?: string) => void;
@@ -191,6 +192,13 @@ export interface WorkspaceAddResultPayload {
 }
 
 // WEB_DEVICE: добавлено 2026-10-18 — вопрос агента, заданный с ПК, отвечается из веба.
+export interface DeviceCallStatePayload {
+  callId: string;
+  taskId: string;
+  device: 'desktop' | 'phone';
+  state: 'unknown' | 'completed' | 'failed';
+}
+
 export interface DeviceQuestionPayload {
   requestId: string;
   taskId: string;

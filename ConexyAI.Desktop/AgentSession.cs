@@ -175,8 +175,35 @@ public sealed class AgentSession : IAsyncDisposable
             _callAgents[callId] = (agentId, role);
             return Task.CompletedTask;
         });
-        hub.On<Guid, Guid, string, string>(HubEvents.ExecuteTool, (callId, taskId, tool, args) =>
-            InScope(() => { _ = Task.Run(() => OnExecuteToolAsync(callId, taskId, tool, args)); }));
+        var activeCalls = new System.Collections.Concurrent.ConcurrentDictionary<Guid, CancellationTokenSource>();
+        hub.On<Guid, Guid, string, string>(HubEvents.ExecuteTool, (callId, taskId, tool, args) => InScope(() =>
+        {
+            // Reserve synchronously in the hub receive loop: Stop can arrive before Task.Run starts.
+            var call = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            if (!activeCalls.TryAdd(callId, call)) { call.Dispose(); return; }
+            var connectionId = hub.ConnectionId;
+            _ = Task.Run(async () =>
+            {
+                try { await OnExecuteToolAsync(callId, taskId, tool, args, call.Token, connectionId); }
+                finally
+                {
+                    activeCalls.TryRemove(callId, out _);
+                    call.Dispose();
+                }
+            });
+        }));
+        hub.On<Guid>(HubEvents.CancelDeviceTool, callId =>
+        {
+            if (activeCalls.TryGetValue(callId, out var call)) _ = CancelCallAsync(call);
+            return Task.CompletedTask;
+        });
+        Task CancelDisconnectedCalls()
+        {
+            foreach (var call in activeCalls.Values) _ = CancelCallAsync(call);
+            return Task.CompletedTask;
+        }
+        hub.Reconnecting += _ => CancelDisconnectedCalls();
+        hub.Closed += _ => CancelDisconnectedCalls();
         // Последний аргумент событий группы — id группы (scopeId); он нам не нужен.
         hub.On<string, string?>(HubEvents.OnContentToken, (delta, _) => InScope(() =>
         {
@@ -918,8 +945,23 @@ public sealed class AgentSession : IAsyncDisposable
         return line.Length == 0 ? null : line;
     }
 
-    private async Task OnExecuteToolAsync(Guid callId, Guid taskId, string tool, string argumentsJson)
+    private static async Task CancelCallAsync(CancellationTokenSource call)
     {
+        try { await call.CancelAsync(); }
+        catch (ObjectDisposedException) { } // The call finished concurrently with Stop.
+        catch (AggregateException) { } // The token is still cancelled even if a callback failed.
+    }
+
+    private async Task OnExecuteToolAsync(Guid callId, Guid taskId, string tool, string argumentsJson, CancellationToken callToken, string? connectionId)
+    {
+        if (callToken.IsCancellationRequested)
+        {
+            _callRemote.TryRemove(callId, out _);
+            _callProjects.TryRemove(callId, out _);
+            _callAgents.TryRemove(callId, out _);
+            await SendResultAsync(callId, ToolResult.Fail("Вызов отменён до запуска."), remote: true, connectionId: connectionId);
+            return;
+        }
         // STEP_BUDGET_RENEW: --max-turns задаёт окно, а не потолок. Когда окно заканчивается,
         // инструменты выдаются снова (и так до завершения задачи). Единственные реальные стопы —
         // токен-бюджет сервера, явный Ctrl+C и фатальные ошибки.
@@ -947,7 +989,7 @@ public sealed class AgentSession : IAsyncDisposable
             _callRemote.TryRemove(callId, out _);
             _callProjects.TryRemove(callId, out _);
             _callAgents.TryRemove(callId, out _);
-            await SendResultAsync(callId, await TelegramLoginToolAsync(tool, argumentsJson), remote: true);
+            await SendResultAsync(callId, await TelegramLoginToolAsync(tool, argumentsJson), remote: true, connectionId: connectionId);
             return;
         }
 
@@ -1011,9 +1053,15 @@ public sealed class AgentSession : IAsyncDisposable
             else
             {
                 ToolCallContext.Current = new ToolCallInfo(taskId, remote, runner.Root) { Agent = agent };
-                var token = remote ? _lifetime.Token : _turnCts?.Token ?? CancellationToken.None;
-                result = await runner.RunAsync(tool, argumentsJson, token);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                    callToken, remote ? CancellationToken.None : _turnCts?.Token ?? CancellationToken.None);
+                linked.Token.ThrowIfCancellationRequested();
+                result = await runner.RunAsync(tool, argumentsJson, linked.Token);
             }
+        }
+        catch (OperationCanceledException) when (callToken.IsCancellationRequested || _turnCts?.IsCancellationRequested == true)
+        {
+            result = ToolResult.Fail("Инструмент завершился по отмене. Уже внесённые изменения могут сохраниться.");
         }
         catch (Exception ex)
         {
@@ -1030,7 +1078,7 @@ public sealed class AgentSession : IAsyncDisposable
             if (_device.Daemon && tool is not ("project_rules" or "turn_diff"))
                 _device.Log($"  → {(result.IsError ? "ошибка" : "ok")}: {FirstLine(result.Output)}");
             Event?.Invoke(new AgentTool(tool, "completed", FirstLine(result.Output), result.IsError));
-            await SendResultAsync(callId, result, remote: true);
+            await SendResultAsync(callId, result, remote: true, connectionId: connectionId);
             return;
         }
 
@@ -1043,7 +1091,7 @@ public sealed class AgentSession : IAsyncDisposable
                 : result;
         if (Headless)
         {
-            await SendResultAsync(callId, result);
+            await SendResultAsync(callId, result, connectionId: connectionId);
             return;
         }
         if (agent is { } worker)
@@ -1062,7 +1110,7 @@ public sealed class AgentSession : IAsyncDisposable
             Ui.Busy();
         }
 
-        await SendResultAsync(callId, result);
+        await SendResultAsync(callId, result, connectionId: connectionId);
     }
 
     private static string FirstLine(string text)
@@ -1079,14 +1127,16 @@ public sealed class AgentSession : IAsyncDisposable
     private static string ShortArguments(string argumentsJson) =>
         argumentsJson.Length <= 300 ? argumentsJson : argumentsJson[..300] + "…";
 
-    private async Task SendResultAsync(Guid callId, ToolResult result, bool remote = false)
+    private async Task SendResultAsync(Guid callId, ToolResult result, bool remote = false, string? connectionId = null)
     {
         // Результат не должен теряться при кратком разрыве: ждём переподключения и повторяем.
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                await _hub.InvokeAsync(HubMethods.ToolResult, callId, result.Output, result.IsError);
+                if (connectionId is not null && _hub.ConnectionId != connectionId) return;
+                // false is a terminal rejection (expired/foreign call), not a transport retry.
+                await _hub.InvokeAsync<bool>(HubMethods.ToolResult, callId, result.Output, result.IsError);
                 return;
             }
             catch (Exception) when (attempt < 10)

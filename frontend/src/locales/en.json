@@ -1733,6 +1733,11 @@
     "error": "The git operation failed."
   },
   "device": {
+    "call": {
+      "unknown": "The device action may still have run. Check its result before retrying.",
+      "completed": "The device later confirmed that the action completed.",
+      "failed": "The device later reported an error. Check the result before retrying."
+    },
     "target": "Run on",
     "sandbox": "Sandbox",
     "myPc": "My PC",

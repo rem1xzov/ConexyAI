@@ -498,6 +498,7 @@ final class PhoneToolsFiles {
                 return ToolResult.err("Запись в системную/корневую папку запрещена");
             }
             File parent = file.getParentFile();
+            PhoneToolCancellation.checkpoint();
             if (parent != null && !parent.exists() && !parent.mkdirs()) {
                 return ToolResult.err("Не удалось создать папку: " + parent.getPath());
             }
@@ -507,6 +508,7 @@ final class PhoneToolsFiles {
                 return ToolResult.err("Файл получится больше " + PhoneFmt.size(WRITE_FILE_MAX_BYTES)
                         + " — такой объём через phone_file_write не пишется");
             }
+            PhoneToolCancellation.checkpoint();
             try (OutputStream out = new FileOutputStream(file, append)) {
                 out.write(bytes);
             }
@@ -530,6 +532,7 @@ final class PhoneToolsFiles {
             if (dir.exists()) {
                 return ToolResult.err("По этому пути уже есть файл: " + dir.getPath());
             }
+            PhoneToolCancellation.checkpoint();
             if (!dir.mkdirs()) {
                 return ToolResult.err("Не удалось создать папку: " + dir.getPath());
             }
@@ -575,10 +578,12 @@ final class PhoneToolsFiles {
                 return ToolResult.err("Нельзя копировать/перемещать папку внутрь самой себя");
             }
             File parent = dst.getParentFile();
+            PhoneToolCancellation.checkpoint();
             if (parent != null && !parent.exists() && !parent.mkdirs()) {
                 return ToolResult.err("Не удалось создать папку: " + parent.getPath());
             }
             if (move) {
+                PhoneToolCancellation.checkpoint();
                 if (src.renameTo(dst)) {
                     return ToolResult.ok("Перемещено: " + src.getPath() + " → " + dst.getPath());
                 }
@@ -594,6 +599,7 @@ final class PhoneToolsFiles {
     }
 
     private static void copyRecursive(File src, File dst, int[] count, int depth, long[] bytes) throws IOException {
+        PhoneToolCancellation.checkpoint();
         if (depth > 30) {
             throw new IOException("Слишком глубокая вложенность");
         }
@@ -620,6 +626,7 @@ final class PhoneToolsFiles {
                 if (bytes[0] > COPY_MAX_BYTES) {
                     throw new IOException("Слишком большой объём копирования (больше 4 ГБ)");
                 }
+                PhoneToolCancellation.checkpoint();
                 out.write(buffer, 0, n);
             }
         }
@@ -669,6 +676,7 @@ final class PhoneToolsFiles {
                 }
             }
         }
+        PhoneToolCancellation.checkpoint();
         boolean ok = file.delete();
         if (ok) {
             count[0]++;

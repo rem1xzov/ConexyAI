@@ -161,6 +161,13 @@ public static class PhoneToolCatalog
 
     public static IReadOnlyList<PhoneToolSpec> All => Specs;
 
+    // Several tools are intentionally class R for approval UI but still change device state.
+    // Unknown/future tools are conservatively treated as capable of changing state.
+    internal static bool MayHaveSideEffects(string tool) => tool is not
+        ("phone_device_info" or "phone_permissions" or "phone_apps_list" or "phone_battery_report"
+        or "phone_storage_report" or "phone_screen_read" or "phone_screenshot" or "phone_gallery_list"
+        or "phone_image_view" or "phone_file_list" or "phone_file_read" or "phone_file_search");
+
     public static bool IsPhoneTool(string? name) =>
         name is not null && name.StartsWith(Prefix, StringComparison.Ordinal) && ByName.ContainsKey(name);
 

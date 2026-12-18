@@ -10,7 +10,10 @@ namespace ConexyAI.Service.Device;
 // он уходит на подключённое устройство владельца, а результат возвращается через хаб.
 
 /// <summary>Результат инструмента, выполненного на устройстве.</summary>
-public sealed record DeviceToolOutcome(string Output, bool IsError);
+public sealed record DeviceToolOutcome(string Output, bool IsError)
+{
+    public bool OutcomeUnconfirmed { get; init; }
+}
 
 /// <summary>Сведения о подключённом устройстве — для промпта агента.</summary>
 /// <param name="HasGit">
@@ -166,18 +169,17 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
     public const int MaxProjects = 50;
     private const int MaxProjectNameChars = 100;
 
-    private sealed record Pending(string ConnectionId, TaskCompletionSource<DeviceToolOutcome> Completion);
-
     private readonly IHubContext<ConexyHub> _hub;
     private readonly ILogger<DeviceToolBridge> _logger;
     private readonly ConcurrentDictionary<Guid, DeviceSet> _devices = new();
     private long _sequence;
-    private readonly ConcurrentDictionary<Guid, Pending> _pending = new();
+    private readonly DeviceCallTracker _calls;
 
     public DeviceToolBridge(IHubContext<ConexyHub> hub, ILogger<DeviceToolBridge> logger)
     {
         _hub = hub;
         _logger = logger;
+        _calls = new DeviceCallTracker(hub, logger, "desktop", HubEvents.CancelDeviceTool);
     }
 
     public bool IsOnline(Guid userId) => Active(userId) is not null;
@@ -424,12 +426,8 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
             }
         }
 
-        foreach (var (callId, pending) in _pending)
-        {
-            if (pending.ConnectionId == connectionId && _pending.TryRemove(callId, out _))
-                pending.Completion.TrySetResult(new DeviceToolOutcome(
-                    "Связь с ПК оборвалась до завершения инструмента. НЕ повторяй вызов — сообщи пользователю и остановись.", true));
-        }
+        _calls.Disconnected(connectionId,
+            "Связь с ПК оборвалась до завершения инструмента. НЕ повторяй вызов — сообщи пользователю и остановись.");
     }
 
     // DESKTOP_PRESENCE: заменено 2026-11-29. Раньше ExecuteAsync опрашивал реестр каждые 250 мс и сдавался
@@ -523,48 +521,31 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
         Guid userId, Guid taskId, string tool, string argumentsJson, CancellationToken ct,
         string? projectId = null, bool remoteApprovals = false)
     {
-        // ПК мог переподключиться после обрыва — ждём его присутствия событием (см. WaitForDeviceAsync).
-        // Выход из ожидания — только ct: переподключение дольше старых 5 секунд теперь не роняет задачу.
+        // A command/script or an unknown local MCP tool may mutate even if it is named like a test/read.
+        var mayMutate = tool is not ("file_read" or "file_read_bytes" or "grep" or "glob" or "repo_map"
+            or "project_rules" or "turn_diff" or "computer_screen" or "page_screenshot" or "screen_capture");
+        if (mayMutate && _calls.IsFenced(userId, taskId))
+            return DeviceCallTracker.Unknown();
         var device = await WaitForDeviceAsync(userId, ct);
+        var target = _hub.Clients.Client(device.ConnectionId);
 
-        var callId = Guid.NewGuid();
-        var completion = new TaskCompletionSource<DeviceToolOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pending[callId] = new Pending(device.ConnectionId, completion);
-
-        try
-        {
-            // ORCHESTRA: чей это вызов (помощника) — отдельным событием ДО ExecuteTool (порядок в одном подключении
-            // сохраняется), а не пятым аргументом: старые клиенты с 4-аргументным обработчиком не сломаются.
-            if (AgentExecutionContext.Current is { } agent && agent.Id != AgentIdentity.Lead.Id)
-                await _hub.Clients.Client(device.ConnectionId).SendAsync(HubEvents.ToolAgent, callId, agent.Id, agent.Role, ct);
-            // WEB_DEVICE: добавлено 2026-10-18 — тем же приёмом: в каком проекте ПК выполнять и что подтверждения
-            // этого вызова идут через веб.
-            if (!string.IsNullOrWhiteSpace(projectId))
-                await _hub.Clients.Client(device.ConnectionId).SendAsync(HubEvents.ToolProject, callId, projectId, ct);
-            if (remoteApprovals)
-                await _hub.Clients.Client(device.ConnectionId).SendAsync(HubEvents.ToolRemote, callId, ct);
-            await _hub.Clients.Client(device.ConnectionId).SendAsync(HubEvents.ExecuteTool, callId, taskId, tool, argumentsJson, ct);
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(CallTimeout);
-            await using var registration = timeout.Token.Register(() => completion.TrySetCanceled(timeout.Token));
-            return await completion.Task;
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            return new DeviceToolOutcome($"Устройство не ответило за {CallTimeout.TotalMinutes:0} мин.", true);
-        }
-        finally
-        {
-            _pending.TryRemove(callId, out _);
-        }
+        return await _calls.RunAsync(userId, taskId, device.ConnectionId, mayMutate, CallTimeout,
+            $"Устройство не ответило за {CallTimeout.TotalMinutes:0} мин.",
+            (callId, token) => target.SendAsync(HubEvents.ExecuteTool, callId, taskId, tool, argumentsJson, token),
+            ct, async (callId, token) =>
+            {
+                // Metadata stays in separate ordered messages: old four-argument desktop handlers keep working.
+                if (AgentExecutionContext.Current is { } agent && agent.Id != AgentIdentity.Lead.Id)
+                    await target.SendAsync(HubEvents.ToolAgent, callId, agent.Id, agent.Role, token);
+                if (!string.IsNullOrWhiteSpace(projectId))
+                    await target.SendAsync(HubEvents.ToolProject, callId, projectId, token);
+                if (remoteApprovals)
+                    await target.SendAsync(HubEvents.ToolRemote, callId, token);
+            });
     }
 
     public bool Complete(string connectionId, Guid callId, string output, bool isError)
     {
-        if (!_pending.TryGetValue(callId, out var pending) || pending.ConnectionId != connectionId)
-            return false;
-
         if (output.StartsWith(ImagePrefix, StringComparison.Ordinal))
         {
             if (output.Length > MaxImageChars)
@@ -579,6 +560,6 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
         else if (output.Length > MaxOutputChars)
             output = output[..MaxOutputChars] + "\n[... вывод обрезан сервером ...]";
 
-        return pending.Completion.TrySetResult(new DeviceToolOutcome(output, isError));
+        return _calls.Complete(connectionId, callId, new DeviceToolOutcome(output, isError));
     }
 }

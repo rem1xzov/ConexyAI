@@ -86,13 +86,20 @@ export function errorToOutcome(error: unknown): PhoneToolOutcome {
   return { output: message ? `Ошибка инструмента телефона: ${message}` : 'Ошибка инструмента телефона', isError: true };
 }
 
-/** Ждёт `promise`, но не дольше `ms`: по таймауту возвращает результат-ошибку вместо зависания. */
-export function withTimeout(promise: Promise<PhoneToolOutcome>, ms: number, tool: string): Promise<PhoneToolOutcome> {
+export const DEVICE_OUTCOME_UNKNOWN = 'DEVICE_OUTCOME_UNKNOWN:';
+
+/** A UI deadline does not cancel the underlying work; the caller retains its promise for a late result. */
+export function withTimeout(
+  promise: Promise<PhoneToolOutcome>, ms: number, tool: string, onTimeout?: () => void,
+): Promise<PhoneToolOutcome> {
   return new Promise((resolve) => {
-    const timer = setTimeout(
-      () => resolve({ output: `Таймаут: инструмент ${tool || 'phone'} не ответил за ${Math.round(ms / 1000)} с`, isError: true }),
-      ms,
-    );
+    const timer = setTimeout(() => {
+      onTimeout?.();
+      resolve({
+        output: `${DEVICE_OUTCOME_UNKNOWN} ${tool || 'phone'} не подтвердил результат за ${Math.round(ms / 1000)} с`,
+        isError: true,
+      });
+    }, ms);
     promise.then(
       (value) => {
         clearTimeout(timer);

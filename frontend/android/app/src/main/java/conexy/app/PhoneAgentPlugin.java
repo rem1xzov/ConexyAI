@@ -27,6 +27,10 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -77,6 +81,7 @@ public class PhoneAgentPlugin extends Plugin {
         return thread;
     });
     private final Map<PluginCall, Pending> pending = new ConcurrentHashMap<>();
+    private final Map<String, AtomicBoolean> activeTools = new ConcurrentHashMap<>();
     private PhonePermissionRequester requester;
     private JSObject launchNotification;
     private String lastPermissions;
@@ -132,6 +137,8 @@ public class PhoneAgentPlugin extends Plugin {
         if (ref != null && ref.get() == this) {
             live = null;
         }
+        // A started platform action is never reported as undone on Activity teardown.
+        for (AtomicBoolean signal : activeTools.values()) signal.set(true);
         // Activity учиттожена: все незавершённые вызовы закрываем ошибкой, а не оставляем висеть.
         for (Pending item : new ArrayList<>(pending.values())) {
             try {
@@ -142,6 +149,7 @@ public class PhoneAgentPlugin extends Plugin {
         }
         pending.clear();
         timer.shutdownNow();
+        executor.shutdown();
         super.handleOnDestroy();
     }
 
@@ -279,23 +287,61 @@ public class PhoneAgentPlugin extends Plugin {
             requestPermissionTool(call, args);
             return;
         }
-        arm(call, TOOL_TIMEOUT_MS, () -> resolveTool(call, ToolResult.err("Тайм-аут: инструмент " + tool
-                + " не ответил за " + (TOOL_TIMEOUT_MS / 1000) + " с (приложение закрыто или операция зависла)")));
+        String callId = normalizeCallId(call.getString("callId"));
+        AtomicBoolean signal = new AtomicBoolean();
+        if (callId != null && activeTools.putIfAbsent(callId, signal) != null) {
+            resolveTool(call, ToolResult.err("DEVICE_OUTCOME_UNKNOWN: этот вызов уже выполняется"));
+            return;
+        }
+
+        // New clients hold the execution promise for the real terminal result. Their JS timer can
+        // report 'unknown' and request Stop without pretending that work on the phone has ended.
+        arm(call, TOOL_TIMEOUT_MS, () -> {
+            signal.set(true);
+            if (callId == null) resolveTool(call, ToolResult.err("DEVICE_OUTCOME_UNKNOWN: истекло ожидание результата"));
+        });
         try {
             executor.execute(() -> {
                 ToolResult result;
                 try {
+                    PhoneToolCancellation.enter(signal);
+                    PhoneToolCancellation.checkpoint();
                     result = dispatch(tool, args);
+                } catch (CancellationException error) {
+                    result = ToolResult.err("Вызов завершён по отмене. Уже внесённые изменения могут сохраниться.");
                 } catch (Throwable error) {
                     Log.w(TAG, "Сбой инструмента " + tool + ": " + error.getClass().getSimpleName());
                     result = ToolResult.err("Внутренняя ошибка инструмента " + tool + ": " + error.getClass().getSimpleName()
                             + (error.getMessage() == null ? "" : " — " + error.getMessage()));
+                } finally {
+                    PhoneToolCancellation.leave();
+                    if (callId != null) activeTools.remove(callId, signal);
                 }
                 resolveTool(call, result == null ? ToolResult.err("Инструмент " + tool + " не вернул результат") : result);
             });
         } catch (RejectedExecutionException error) {
+            if (callId != null) activeTools.remove(callId, signal);
             resolveTool(call, ToolResult.err("Приложение закрывается, инструмент не запущен"));
         }
+    }
+
+    private static String normalizeCallId(String raw) {
+        if (raw == null || raw.length() != 36) return null;
+        try {
+            String canonical = UUID.fromString(raw).toString();
+            return canonical.equals(raw.toLowerCase(Locale.ROOT)) ? canonical : null;
+        } catch (IllegalArgumentException error) {
+            return null;
+        }
+    }
+
+    @PluginMethod
+    public void cancelTool(PluginCall call) {
+        if (!OriginGuard.check(this, call)) return;
+        String id = normalizeCallId(call.getString("callId"));
+        AtomicBoolean signal = id == null ? null : activeTools.get(id);
+        if (signal != null) signal.set(true);
+        call.resolve(new JSObject().put("accepted", signal != null));
     }
 
     private ToolResult dispatch(String tool, JSONObject args) {

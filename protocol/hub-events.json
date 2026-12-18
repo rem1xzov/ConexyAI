@@ -12,6 +12,49 @@
   },
   "entries": [
     {
+      "name": "CancelDeviceTool",
+      "kind": "event",
+      "direction": "server-to-client",
+      "clients": [
+        "desktop"
+      ],
+      "scopeId": false,
+      "payload": {
+        "csharp": "Guid callId",
+        "typescript": "string"
+      },
+      "notes": "Best-effort cancellation to the original connection only; does not assert rollback."
+    },
+    {
+      "name": "CancelPhoneTool",
+      "kind": "event",
+      "direction": "server-to-client",
+      "clients": [
+        "phone"
+      ],
+      "scopeId": false,
+      "payload": {
+        "csharp": "Guid callId",
+        "typescript": "string"
+      },
+      "notes": "Best-effort cancellation to the original connection only; does not assert rollback."
+    },
+    {
+      "name": "OnDeviceCallState",
+      "kind": "event",
+      "direction": "server-to-client",
+      "clients": [
+        "web",
+        "phone"
+      ],
+      "scopeId": false,
+      "payload": {
+        "csharp": "object { callId, taskId, device, state }",
+        "typescript": "DeviceCallStatePayload"
+      },
+      "notes": "Owner-only notice for unknown or late-confirmed device work, including after the task group is left."
+    },
+    {
       "name": "AddWorkspace",
       "direction": "server-to-client",
       "kind": "event",

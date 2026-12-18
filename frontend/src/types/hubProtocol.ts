@@ -3,7 +3,7 @@
 //   Do not edit manually: update the manifest and run the generator.
 // </auto-generated>
 
-import type { AgentCursorPayload, AgentStatusPayload, AgentTeamPayload, BuildProblemsPayload, DeviceDiffPayload, DeviceQuestionPayload, FileCreatedPayload, PendingActionPayload, SearchStatusPayload, SupportMessagePayload, TaskCompletedPayload, TerminalOutputPayload, TodoUpdatePayload, ToolActionEvent, WorkspaceAddResultPayload } from './signalr';
+import type { AgentCursorPayload, AgentStatusPayload, AgentTeamPayload, BuildProblemsPayload, DeviceCallStatePayload, DeviceDiffPayload, DeviceQuestionPayload, FileCreatedPayload, PendingActionPayload, SearchStatusPayload, SupportMessagePayload, TaskCompletedPayload, TerminalOutputPayload, TodoUpdatePayload, ToolActionEvent, WorkspaceAddResultPayload } from './signalr';
 
 /** SignalR hub route the frontend connects to (mapped by the server in Program.cs). */
 export const HUB_PATH = '/hubs/conexy';
@@ -14,12 +14,15 @@ export const HubEvents = {
   AgentCursor: 'AgentCursor',
   AgentTeam: 'AgentTeam',
   BuildProblems: 'BuildProblems',
+  CancelDeviceTool: 'CancelDeviceTool',
+  CancelPhoneTool: 'CancelPhoneTool',
   DeviceApprovalResult: 'DeviceApprovalResult',
   DeviceQuestionAnswer: 'DeviceQuestionAnswer',
   ExecuteTool: 'ExecuteTool',
   OnAgentStatus: 'OnAgentStatus',
   OnCompleted: 'OnCompleted',
   OnContentToken: 'OnContentToken',
+  OnDeviceCallState: 'OnDeviceCallState',
   OnDeviceDiff: 'OnDeviceDiff',
   OnDeviceQuestion: 'OnDeviceQuestion',
   OnError: 'OnError',
@@ -91,12 +94,15 @@ export interface HubEventPayloads {
   AgentCursor: AgentCursorPayload;
   AgentTeam: AgentTeamPayload;
   BuildProblems: BuildProblemsPayload;
+  CancelDeviceTool: string;
+  CancelPhoneTool: string;
   DeviceApprovalResult: unknown;
   DeviceQuestionAnswer: unknown;
   ExecuteTool: unknown;
   OnAgentStatus: AgentStatusPayload;
   OnCompleted: TaskCompletedPayload;
   OnContentToken: string;
+  OnDeviceCallState: DeviceCallStatePayload;
   OnDeviceDiff: DeviceDiffPayload;
   OnDeviceQuestion: DeviceQuestionPayload;
   OnError: string;

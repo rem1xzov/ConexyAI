@@ -7490,6 +7490,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
     // PHONE_AGENT: запуск инструмента phone_* на телефоне: ждём подключения, спрашиваем подтверждение для
     // C/D, выполняем, картинку (скриншот, фото) кладём в контекст модели.
     private bool _phoneOffline;
+    private bool _phoneActionUnconfirmed;
 
     private async Task<ConexyToolResult> HandlePhoneToolAsync(
         Guid taskId, Guid chatId, LlmToolCall toolCall, List<ChatMessage> batchImages, IClientProxy group, CancellationToken ct)
@@ -7497,6 +7498,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
         var tool = toolCall.Function.Name;
         if (!IsToolAllowed(tool) || _phoneBridge is null)
             return new ConexyToolResult(toolCall.Id, $"{tool} доступен только когда подключён телефон пользователя.", true);
+        if (_phoneActionUnconfirmed && Phone.PhoneToolCatalog.MayHaveSideEffects(tool))
+            return new ConexyToolResult(toolCall.Id, DeviceCallTracker.UnknownMessage, true);
         if (_phoneOffline)
             return new ConexyToolResult(toolCall.Id,
                 $"Инструмент '{tool}' не выполнен: связь с телефоном потеряна. Не вызывай инструменты телефона и не повторяй попытки — " +
@@ -7544,6 +7547,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
         await SendAgentStatusAsync(taskId, "executing", Phone.PhoneToolCatalog.Label(tool), ct: ct);
         var outcome = await _phoneBridge.ExecuteAsync(_job.UserId, taskId, tool, args, ct);
+        if (outcome.OutcomeUnconfirmed && Phone.PhoneToolCatalog.MayHaveSideEffects(tool))
+            _phoneActionUnconfirmed = true;
         if (outcome.IsError && outcome.Output.StartsWith(Phone.PhoneToolBridge.OfflinePrefix, StringComparison.Ordinal))
         {
             _phoneOffline = true;

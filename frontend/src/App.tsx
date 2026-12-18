@@ -1856,6 +1856,11 @@ export default function App() {
     onStopped: (taskId, scopeId) => {
       finishFromServer(taskId || scopeId, 'stopped', {});
     },
+    onDeviceCallState: (payload) => {
+      if (!payload || !['unknown', 'completed', 'failed'].includes(payload.state)) return;
+      const translate = liveRef.current.t;
+      showToast(translate(`device.call.${payload.state}`));
+    },
     onSearchStatus: (payload, scopeId) => {
       const ctx = resolveTurn(scopeId);
       if (!ctx) return dropEvent(HubEvents.SearchStatus, scopeId);
@@ -1969,6 +1974,7 @@ export default function App() {
       onCompleted: (payload, scopeId) => ev().onCompleted?.(payload, scopeId),
       onError: (error, scopeId) => ev().onError?.(error, scopeId),
       onStopped: (taskId, scopeId) => ev().onStopped?.(taskId, scopeId),
+      onDeviceCallState: (payload) => ev().onDeviceCallState?.(payload),
       onSearchStatus: (payload, scopeId) => ev().onSearchStatus?.(payload, scopeId),
       onProblems: (payload, scopeId) => ev().onProblems?.(payload, scopeId),
       onPendingActionCreated: (payload, scopeId) => ev().onPendingActionCreated?.(payload, scopeId),

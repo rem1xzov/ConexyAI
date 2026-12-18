@@ -126,6 +126,7 @@ class SignalrService {
   // PHONE_AGENT: подписчики на инструменты телефона и на каждое (пере)подключение хаба. Живут вне
   // колбэков connect(): их ставит не App, а services/phoneAgent.ts, и disconnect() их не трогает.
   private phoneToolHandlers = new Set<(payload: unknown) => void>();
+  private phoneToolCancelHandlers = new Set<(callId: string) => void>();
   private connectedListeners = new Set<() => void>();
 
   async connect(token: string, callbacks: SignalrCallbacks): Promise<void> {
@@ -438,6 +439,15 @@ class SignalrService {
     return () => this.phoneToolHandlers.delete(cb);
   }
 
+  onPhoneToolCancel(cb: (callId: string) => void): () => void {
+    this.phoneToolCancelHandlers.add(cb);
+    return () => this.phoneToolCancelHandlers.delete(cb);
+  }
+
+  get connectionId(): string | null {
+    return this.connection?.connectionId ?? null;
+  }
+
   /** PHONE_AGENT: вызывается после каждого успешного (пере)подключения хаба (и сразу, если уже подключён). */
   onConnected(cb: () => void): () => void {
     this.connectedListeners.add(cb);
@@ -527,6 +537,8 @@ class SignalrService {
     this.connection.on(HubEvents.OnWorkspaceAddResult, (payload: WorkspaceAddResultPayload) => this.callbacks.onWorkspaceAddResult?.(payload));
     // PHONE_AGENT: инструмент телефона. Разбор и ответ — в services/phoneAgent.ts.
     this.connection.on(HubEvents.PhoneTool, (payload: unknown) => this.phoneToolHandlers.forEach((h) => h(payload)));
+    this.connection.on(HubEvents.CancelPhoneTool, (callId: string) => this.phoneToolCancelHandlers.forEach((h) => h(callId)));
+    this.connection.on(HubEvents.OnDeviceCallState, (payload) => this.callbacks.onDeviceCallState?.(payload));
     // SUPPORT: добавлено 2026-09-19
     this.connection.on(HubEvents.OnSupportMessageReceived, (payload: SupportMessagePayload) => {
       this.callbacks.onSupportMessageReceived?.(payload);

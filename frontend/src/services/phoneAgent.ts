@@ -3,11 +3,11 @@ import http from '../api/client';
 import { getNativePlugin, listenForAppState } from '../utils/mobile';
 import {
   CallDedupe,
+  DEVICE_OUTCOME_UNKNOWN,
   errorToOutcome,
   normalizeToolOutcome,
   parsePhoneToolCall,
   withTimeout,
-  type PhoneToolCall,
   type PhoneToolOutcome,
 } from '../utils/phoneTool';
 import { HubMethods } from '../types/hubProtocol';
@@ -64,7 +64,8 @@ interface ListenerHandle {
 }
 
 interface PhoneAgentPlugin {
-  execute: (options: { tool: string; args: string }) => Promise<{ output: string; isError: boolean }>;
+  execute: (options: { tool: string; args: string; callId?: string }) => Promise<{ output: string; isError: boolean }>;
+  cancelTool?: (options: { callId: string }) => Promise<{ accepted: boolean }>;
   info: () => Promise<PhoneInfo>;
   permissions: () => Promise<{ permissions: PhonePermissions }>;
   requestPermission: (options: { permission: string }) => Promise<{ state: string }>;
@@ -219,48 +220,75 @@ export function usePhoneAgentState(): PhoneAgentSnapshot {
 // ── выполнение инструментов ───────────────────────────────────────────────────────────────────
 
 const dedupe = new CallDedupe();
+const activeTools = new Map<string, { started: boolean; cancelRequested: boolean }>();
+const LATE_TOOL_RESULT_MS = 150_000;
 
-async function sendResult(callId: string, outcome: PhoneToolOutcome): Promise<void> {
-  // Результат обязателен: ответ не усекаем (IMAGE_BASE64 бывает огромным) и повторяем отправку,
-  // пока хаб переподключается, — иначе серверный агент завис бы до собственного таймаута.
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      await signalrService.invokeHub<boolean>(HubMethods.PhoneToolResult, callId, outcome.output, outcome.isError);
-      return;
-    } catch (error) {
-      lastError = error;
-      await new Promise((resolve) => window.setTimeout(resolve, 1000 * (attempt + 1)));
-    }
+function requestNativeCancel(callId: string): void {
+  const active = activeTools.get(callId);
+  if (!active || active.cancelRequested) return;
+  active.cancelRequested = true;
+  const native = plugin();
+  if (active.started && native?.cancelTool) {
+    // Older APKs ignore or reject the new method. Neither response proves that work was undone.
+    void Promise.resolve().then(() => native.cancelTool?.({ callId })).catch(() => undefined);
   }
-  console.warn('[phone] PhoneToolResult failed', callId, lastError);
 }
 
-async function runTool(call: PhoneToolCall): Promise<PhoneToolOutcome> {
-  const native = plugin();
-  if (!native) return { output: 'Плагин телефона недоступен в этой версии приложения', isError: true };
-  if (!enabled) return { output: 'Агент телефона выключен в настройках приложения', isError: true };
-  const timeout = INTERACTIVE_TOOLS.has(call.tool) ? INTERACTIVE_TOOL_TIMEOUT_MS : TOOL_TIMEOUT_MS;
-  const execution = native.execute({ tool: call.tool, args: call.args }).then(normalizeToolOutcome);
-  return withTimeout(execution, timeout, call.tool);
+async function sendResult(callId: string, connectionId: string, outcome: PhoneToolOutcome): Promise<boolean> {
+  // A fresh SignalR session is not the authenticated connection that received this call.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (signalrService.connectionId !== connectionId) return false;
+    try {
+      return await signalrService.invokeIfConnected<boolean>(
+        HubMethods.PhoneToolResult, callId, outcome.output, outcome.isError,
+      );
+    } catch {
+      await new Promise((resolve) => window.setTimeout(resolve, 750 * (attempt + 1)));
+    }
+  }
+  return false;
 }
 
 async function handlePhoneTool(raw: unknown): Promise<void> {
   const call = parsePhoneToolCall(raw);
-  if (!call) {
-    console.warn('[phone] PhoneTool without callId ignored', raw);
+  const connectionId = signalrService.connectionId;
+  if (!call || !connectionId || !dedupe.claim(call.callId)) return;
+  const native = plugin();
+  if (!native || !enabled) {
+    await sendResult(call.callId, connectionId, {
+      output: native ? 'Агент телефона выключен в настройках приложения' : 'Плагин телефона недоступен в этой версии приложения',
+      isError: true,
+    });
     return;
   }
-  // Один callId — один ответ: повторная доставка события после реконнекта игнорируется.
-  if (!dedupe.claim(call.callId)) return;
 
-  let outcome: PhoneToolOutcome;
+  const active = { started: false, cancelRequested: false };
+  activeTools.set(call.callId, active);
+  const execution = Promise.resolve().then(() => {
+    if (active.cancelRequested || !enabled) {
+      return { output: 'Вызов отменён до запуска.', isError: true };
+    }
+    active.started = true;
+    return native.execute({ tool: call.tool, args: call.args, callId: call.callId }).then(normalizeToolOutcome);
+  }).catch((error: unknown) => {
+    // A native/IPC rejection after dispatch doesn't establish that the action never ran.
+    return active.started
+      ? { output: DEVICE_OUTCOME_UNKNOWN, isError: true }
+      : errorToOutcome(error);
+  });
+
   try {
-    outcome = await runTool(call);
-  } catch (error) {
-    outcome = errorToOutcome(error);
+    const timeout = INTERACTIVE_TOOLS.has(call.tool) ? INTERACTIVE_TOOL_TIMEOUT_MS : TOOL_TIMEOUT_MS;
+    const first = await withTimeout(execution, timeout, call.tool, () => requestNativeCancel(call.callId));
+    if (!await sendResult(call.callId, connectionId, first)) return;
+    if (first.isError && first.output.startsWith(DEVICE_OUTCOME_UNKNOWN)) {
+      const late = await withTimeout(execution, LATE_TOOL_RESULT_MS, call.tool);
+      if (!(late.isError && late.output.startsWith(DEVICE_OUTCOME_UNKNOWN)))
+        await sendResult(call.callId, connectionId, late);
+    }
+  } finally {
+    activeTools.delete(call.callId);
   }
-  await sendResult(call.callId, outcome);
 }
 
 // ── регистрация на сервере ────────────────────────────────────────────────────────────────────
@@ -477,6 +505,10 @@ export function startPhoneAgent(): void {
   };
 
   signalrService.onPhoneTool((payload) => void handlePhoneTool(payload));
+  signalrService.onPhoneToolCancel(requestNativeCancel);
+  signalrService.onStateChange((state) => {
+    if (state !== 'connected') activeTools.forEach((_, callId) => requestNativeCancel(callId));
+  });
   signalrService.onConnected(() => void registerPhone());
   signalrService.onStateChange((state) => {
     if (state !== 'connected') {
