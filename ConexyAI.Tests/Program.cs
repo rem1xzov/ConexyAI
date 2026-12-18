@@ -1700,7 +1700,7 @@ async Task TestCoworkToolsAndNoCodeAuditAsync()
         Assert(!llm.AdvertisedTools.Contains("bash") && !llm.AdvertisedTools.Contains("terminal_exec") &&
                !llm.AdvertisedTools.Contains("github_action") && !llm.AdvertisedTools.Contains("take_screenshot"),
             $"Cowork must not be offered code tools, got [{string.Join(", ", llm.AdvertisedTools)}]");
-        Assert(llm.AdvertisedTools.Contains("str_replace_editor") && llm.AdvertisedTools.Contains("web_search") &&
+        Assert(llm.AdvertisedTools.Contains("edit") && !llm.AdvertisedTools.Contains("str_replace_editor") && llm.AdvertisedTools.Contains("web_search") &&
                llm.AdvertisedTools.Contains("search_documents"),
             "Cowork must be offered documents, the knowledge base and the web");
         Assert(llm.AuditCalls == 0, "the code auditor must not review a Cowork report");

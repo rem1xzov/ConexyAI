@@ -2144,7 +2144,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 : "Обдумываю следующий шаг...";
             await SendAgentStatusAsync(taskId, "thinking", thinkingLabel, ct: ct);
 
-            var llmTurn = await RunModelTurnAsync(taskId, messages, ct, disableTools: finalAnswerForced);
+            // Do not leak a prospective "all good" answer (or persist it on cancellation) while
+            // verification disproves it. Tool events, thinking, and the next green turn still stream.
+            var llmTurn = await RunModelTurnAsync(taskId, messages, ct, disableTools: finalAnswerForced,
+                withholdAnswer: buildHealth.IsRed);
             // HARNESS_ALIASES: модель говорит именами harness (read/write/edit) — переводим в внутренние
             // до всех стражей, диспетчера и UI.
             var responseMessage = NormalizeToolCalls(llmTurn.Message);
@@ -2165,7 +2168,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
             // пустым или будет состоять только из вызовов, ответом станет он. Служебную DSML-разметку
             // вызовов не сохраняем — она не текст ответа.
             var strippedTurnText = StripToolMarkup(answerText);
-            if (!string.IsNullOrWhiteSpace(strippedTurnText))
+            if (!buildHealth.IsRed && !string.IsNullOrWhiteSpace(strippedTurnText))
                 lastAssistantText = strippedTurnText;
             if (noToolCalls && answerText.Length > 0)
             {
@@ -2253,7 +2256,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 // гейтов: гейт может отправить ход на доработку, но написанный ответ пользователь уже
                 // видел в потоке — он не должен исчезнуть из итогового ответа.
                 var finalText = strippedTurnText;
-                if (!string.IsNullOrWhiteSpace(finalText))
+                if (!buildHealth.IsRed && !string.IsNullOrWhiteSpace(finalText))
                     turnAnswer = finalText;
 
                 // LENGTH_CONTINUE: обрыв по лимиту вывода — не финал. Догенерируем продолжение тем же
@@ -2350,9 +2353,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 // rounds. After that its answer stands, with an explicit "still failing" note below:
                 // an unbounded gate is indistinguishable from a hang, and throwing the answer away
                 // (the old behaviour at the iteration cap) loses the work the user was waiting for.
-                if (buildHealth.IsRed && selfCorrections < _maxSelfCorrectionAttempts)
+                if (buildHealth.IsRed && step < stepLimit && selfCorrections < _maxSelfCorrectionAttempts)
                 {
                     selfCorrections++;
+                    if (finalAnswerForced)
+                    {
+                        finalAnswerForced = false;
+                        loopGuard.ResetForRepair();
+                    }
                     _logger.LogInformation(
                         "Agent self-correction: build still red ({Checks}); sending back {Attempt}/{Max} task={TaskId}",
                         buildHealth.FailingChecks, selfCorrections, _maxSelfCorrectionAttempts, taskId);
@@ -2537,7 +2545,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 // NO_EDIT_GATE: ход закрывается без единой правки, хотя просили изменить код или ответ хвастается правками.
                 if ((_profile.AuditsCode || job.AttachmentsNote is not null) && changedFiles.Count == 0
                     && step < stepLimit && !finalAnswerForced
-                    && noEditNudges < MaxNoEditNudges
+                    && !buildHealth.IsRed && noEditNudges < MaxNoEditNudges
                     && (IsGiveUp(finalText) || !HasHonestFailure(finalText))
                     && (LooksLikeEditDemand(job.Prompt) || ClaimsEdits(finalText) || job.AttachmentsNote is not null))
                 {
@@ -2619,10 +2627,16 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
                 // TOOL_INTEGRITY: машинная (не модельная) приписка о том, что реально вызывалось.
                 // Считается по ИТОГОВОМУ ответу: сохранённый черновик тоже может заявлять «push прошёл».
+                if (buildHealth.IsRed)
+                {
+                    answer = verificationNote!;
+                    verificationNote = null;
+                    answerAlreadyStreamed = false;
+                }
                 var answerIntegrityNote = BuildToolIntegrityNote(executedToolCounts, toolFailureCounts, answer, _localGitCalls, _localGitFailures);
                 // TOKEN_SOFT_LIMIT: если по ходу прогона лимит был превышен, сообщаем об этом припиской —
                 // но задача уже доведена до конца (прогон не обрывался).
-                var naturalTokenNote = tokenBudgetExceeded ? TokenLimitNote(remainingTokens, runTokens, poolResetsAt) : null;
+                var naturalTokenNote = tokenBudgetExceeded ? BudgetNote() : null;
                 // PLAN_FINISH_GATE: бюджет доработок исчерпан, а план всё ещё не выполнен — говорим об этом
                 // пользователю прямо, а не выдаём незавершённую работу за готовую.
                 var planIncompleteNote = unfinishedPlan.Count > 0
@@ -2647,7 +2661,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     : null;
                 // NO_EDIT_GATE: бюджет доработок исчерпан, а правок так и нет — говорим прямо, чтобы
                 // «готово» в ответе не выдавалось за сделанную работу.
-                var noEditNote = _profile.AuditsCode && changedFiles.Count == 0 && !HasHonestFailure(answer)
+                var noEditNote = !buildHealth.IsRed && _profile.AuditsCode && changedFiles.Count == 0 && !HasHonestFailure(answer)
                                  && (LooksLikeEditDemand(job.Prompt) || ClaimsEdits(answer))
                     ? "Проверено системой: за прогон ни один файл не изменён — правок в проекте нет, несмотря на текст выше."
                     : null;
@@ -2661,10 +2675,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     incompleteWorkNote, unverifiedClaimNote, runNotCheckedNote, noEditNote, completionNote,
                 };
 
-                await SendAgentStatusAsync(taskId, "idle", "Готово", ct: ct);
+                await SendAgentStatusAsync(taskId, "idle", buildHealth.IsRed ? "Проверка не пройдена" : "Готово", ct: ct);
                 if (!answerAlreadyStreamed && answer.Length > 0)
                 {
-                    await group.SendAsync(HubEvents.OnContentToken, answer, ct);
+                    await StreamNoteAsync(group, string.Empty, answer, ct);
                 }
 
                 foreach (var turnNote in turnNotes)
@@ -2936,8 +2950,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     // READ_PROGRESS: проверять надо ДО Record — он сам добавляет объект в _targets.
                     var newReadTarget = isReadCall && loopGuard.IsNewReadTarget(toolName, toolCall.Function.Arguments);
                     loopGuard.Record(toolName, toolCall.Function.Arguments, result.Output, result.IsError);
-                    completionGuard.Record(
-                        toolName, toolCall.Function.Arguments, result.Output, result.IsError, result.CommandExecuted);
+                    // A real, unmasked failing check already has its own evidence, recovery budget
+                    // and verdict in BuildHealth. Keep unrelated tool failures and repeat detection.
+                    var managedFailure = result.IsError && result.CommandExecuted &&
+                        (toolName is "run_tests" or "get_diagnostics" ||
+                         (toolName is "bash" or "terminal_exec" &&
+                          VerificationCommands.Classify(ReadCommandArgument(toolCall)) is { ExitCodeMasked: false }));
+                    completionGuard.Record(toolName, toolCall.Function.Arguments, result.Output, result.IsError,
+                        result.CommandExecuted, failureManagedByVerification: managedFailure);
                     // REPEAT_REMINDER: один и тот же вызов с каноничными аргументами; подсказка — после батча.
                     if (repeatReminder.Record(toolName, toolCall.Function.Arguments) is { } repeatHint)
                         repeatHints.Add(repeatHint);
@@ -3276,9 +3296,11 @@ public class ConexyAgentRunner : IConexyAgentRunner
         // BUDGET_WRAPUP: предел шагов/бюджет ошибок — это не повод обрывать прогон без ответа.
         // Делаем один финальный ход БЕЗ инструментов, чтобы модель подвела итог; затем отдаём
         // Change Summary (ТОЛЬКО изменённые файлы), иначе пользователь видел «агент сломался» и ни diff'а.
+        string BudgetNote() => buildHealth.IsRed ? "Лимит токенов тарифа исчерпан."
+            : TokenLimitNote(remainingTokens, runTokens, poolResetsAt);
         var budgetStopped = !tokenBudgetExceeded && (toolBudgetExhausted || completedSteps >= stepLimit);
         string? budgetWrapText = null;
-        if (budgetStopped && !ct.IsCancellationRequested)
+        if (budgetStopped && !buildHealth.IsRed && !ct.IsCancellationRequested)
         {
             try
             {
@@ -3313,9 +3335,15 @@ public class ConexyAgentRunner : IConexyAgentRunner
                                   : StripToolMarkup(_streamedOutput.ToString().Trim()));
         // P2_DEFINITION_OF_DONE: и на аварийном завершении приписка о проверке строится системой.
         var stillFailing = VerificationNote();
+        if (buildHealth.IsRed)
+        {
+            accumulated = stillFailing!;
+            stillFailing = null;
+            await StreamNoteAsync(group, string.Empty, accumulated, ct);
+        }
         // TOKEN_SOFT_LIMIT: изменено 2026-10-06 — прогон больше НЕ обрывается на лимите, поэтому
         // приписка сообщает, что задача всё же доведена до конца.
-        var tokenLimitNote = tokenBudgetExceeded ? TokenLimitNote(remainingTokens, runTokens, poolResetsAt) : null;
+        var tokenLimitNote = tokenBudgetExceeded ? BudgetNote() : null;
         var stopIntegrityNote = BuildToolIntegrityNote(executedToolCounts, toolFailureCounts, accumulated, _localGitCalls, _localGitFailures);
         // COMPLETION_GUARD: прогон оборван пределом шагов или бюджетом ошибок, а улики остались —
         // приписка не даёт выдать это за подтверждённый результат.
@@ -3686,7 +3714,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
     {
         // Красная проверка — всегда: она не должна потеряться, даже если файлы не менялись.
         if (health.IsRed)
-            return health.BuildStillFailingNote(attempts);
+            return health.BuildStillFailingNote(attempts, changedFiles);
 
         if (!enforce || changedFiles == 0)
             return null;
@@ -6731,7 +6759,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
         CancellationToken ct,
         bool disableTools = false,
         bool streamToClient = true,
-        LlmRoute? route = null)
+        LlmRoute? route = null,
+        bool withholdAnswer = false)
     {
         using var deadlineCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadlineCts.CancelAfter(ModelTurnDeadline);
@@ -6767,7 +6796,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         try
         {
             return await StreamAgentTurnAsync(taskId, messages, deadlineCts.Token,
-                streamToClient: streamToClient, disableTools: disableTools, route: route);
+                streamToClient: streamToClient, disableTools: disableTools, route: route, withholdAnswer: withholdAnswer);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && deadlineCts.IsCancellationRequested)
         {
@@ -6804,7 +6833,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
         // LOOP_GUARD: ход без инструментов — модель не может снова уйти в цикл и обязана ответить текстом.
         bool disableTools = false,
         // LOCAL_WORKER: необязательный маршрут — локальная модель помощника вместо облачной.
-        LlmRoute? route = null)
+        LlmRoute? route = null,
+        bool withholdAnswer = false)
     {
         var group = _hubContext.Clients.Group($"task_{taskId}");
         var content = new StringBuilder();
@@ -6866,9 +6896,11 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 {
                     content.Append(delta.Content);
                     // PARTIAL_TURN_PERSIST: keeps the worker able to persist a stopped turn.
-                    _streamedOutput.Append(delta.Content);
-                    // Forwarded as it arrives: no aggregation, no buffering.
-                    if (streamToClient) await group.SendAsync(HubEvents.OnContentToken, delta.Content, ct);
+                    if (!withholdAnswer)
+                    {
+                        _streamedOutput.Append(delta.Content);
+                        if (streamToClient) await group.SendAsync(HubEvents.OnContentToken, delta.Content, ct);
+                    }
                 }
 
                 if (delta.ToolCalls is { Count: > 0 })
@@ -9157,10 +9189,9 @@ public sealed class BuildHealth
     }
 
     /// <summary>The note appended to the final answer when the run ends while still red.</summary>
-    public string BuildStillFailingNote(int attempts)
+    public string BuildStillFailingNote(int attempts, int changedFiles)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("---");
         sb.AppendLine($"**Проверка не пройдена.** Эти команды всё ещё завершаются с ошибкой (попыток самоисправления: {attempts}):");
         foreach (var failure in _failing.Values)
         {
@@ -9170,7 +9201,9 @@ public sealed class BuildHealth
                 sb.Append($" — `{InlineCode(error)}`");
             sb.AppendLine();
         }
-        sb.Append("Изменения сохранены в рабочей области как есть. Исправьте ошибку вручную или попросите меня продолжить.");
+        sb.Append(changedFiles == 0
+            ? "Агент не зарегистрировал ни одной правки файлов за этот запуск."
+            : $"Файлы с зарегистрированными изменениями: {changedFiles}. Результат не прошёл проверку.");
         return sb.ToString();
     }
 

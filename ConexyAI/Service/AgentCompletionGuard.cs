@@ -60,7 +60,9 @@ public sealed class AgentCompletionGuard
     /// <param name="output">Вывод инструмента.</param>
     /// <param name="isError">Инструмент/команда вернули ошибку.</param>
     /// <param name="commandExecuted">Команда действительно выполнилась (а не была отклонена до запуска).</param>
-    public void Record(string tool, string arguments, string output, bool isError, bool commandExecuted)
+    /// <param name="failureManagedByVerification">A dedicated check already owns the repair loop for this failure.</param>
+    public void Record(string tool, string arguments, string output, bool isError, bool commandExecuted,
+        bool failureManagedByVerification = false)
     {
         var normalized = AgentLoopGuard.NormalizeOutput(output);
         var call = new CompletedCall(
@@ -75,7 +77,8 @@ public sealed class AgentCompletionGuard
         // инструмента ничего не доказывает — сборка остаётся упавшей, даже если потом прочитали файл.
         if (call.Failed)
         {
-            _pendingFailures[tool] = call;
+            if (!failureManagedByVerification)
+                _pendingFailures[tool] = call;
         }
         else
         {

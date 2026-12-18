@@ -50,6 +50,7 @@ internal static class AgentCapabilityTests
         TestRegistry.Add("agent chats: search_user_chats on PostgreSQL (ILIKE, Cyrillic case, literal wildcards)", ChatSearchOnPostgresAsync, PostgresSkipReason);
         TestRegistry.Add("agent self-correction: build/test commands are recognised, masked exit codes are read from the output", VerificationCommandsAsync);
         TestRegistry.Add("agent self-correction: a red build is sent back, then the run ends honestly", SelfCorrectionBudgetAsync);
+        TestRegistry.Add("agent self-correction: the step cap publishes the same failed check without extra model calls", RedAtStepCapAsync);
         TestRegistry.Add("agent self-correction: a later green build clears the gate", SelfCorrectionClearsWhenGreenAsync);
         // LENGTH_CONTINUE / USER_QUESTIONS: добавлено 2026-12-15.
         TestRegistry.Add("agent length: a turn cut by the output limit is continued, the artifact closes", LengthContinuationAsync);
@@ -700,16 +701,17 @@ internal static class AgentCapabilityTests
 
             var result = await runner.RunLoopAsync(job, context, Guard());
 
-            Assert(llm.Requests.Count == 5, $"one tool turn + two push-backs + the final turn, was {llm.Requests.Count}");
-            var pushBack = llm.Requests[2].Last();
-            Assert(pushBack.Role == "system" && (pushBack.Text ?? "").Contains("[Self-Correction 1/2]") && pushBack.Text!.Contains("error CS1002") &&
-                   pushBack.Text.Contains("dotnet build") && pushBack.Text.Contains("edit"),
-                $"the push-back quotes the failing command and its output, got '{pushBack.Text}'");
-            Assert((llm.Requests[3].Last().Text ?? "").Contains("[Self-Correction 2/2]"), "the second push-back is numbered");
-            Assert(result.Contains("Готово, всё собрано.") && result.Contains("Проверка не пройдена") && result.Contains("error CS1002"),
-                $"after the budget the answer stays, with what is still failing, got '{result}'");
-            Assert(hub.Sent.Any(m => m.Method == HubEvents.OnContentToken && (m.Args[0] as string ?? "").Contains("Проверка не пройдена")),
-                "the note is streamed to the chat too");
+            Assert(llm.Requests.Count == 4, $"a tool turn, a rejected answer and exactly two repair turns, was {llm.Requests.Count}");
+            var pushBack = llm.Requests[2].Single(m => m.Role == "system" && (m.Text ?? "").StartsWith("[Self-Correction 1/2]"));
+            Assert(pushBack.Text!.Contains("error CS1002") && pushBack.Text.Contains("dotnet build") && pushBack.Text.Contains("edit"),
+                $"the repair turn includes the failing command, its output and edit guidance, got '{pushBack.Text}'");
+            Assert(llm.Requests[3].Count(m => m.Role == "system" && (m.Text ?? "").StartsWith("[Self-Correction 2/2]")) == 1,
+                "the second repair turn is numbered");
+            Assert(result.StartsWith("**Проверка не пройдена.**") && !result.Contains("Готово") &&
+                   result.Contains("error CS1002") && result.Contains("dotnet build") && result.Contains("ни одной правки"),
+                $"the system verdict, not an unverified claim, leads the final answer: '{result}'");
+            var live = string.Concat(hub.Sent.Where(m => m.Method == HubEvents.OnContentToken).Select(m => (string)m.Args[0]!));
+            Assert(live == result && runner.PartialOutput == result, "live tokens and the persisted answer must agree");
             Assert(llm.Requests[1].Count(m => m.Role == "system" && (m.Text ?? "").Contains("[Plan Required]")) == 1,
                 "a red build without a plan gets one todo_write reminder");
             Assert(bash.Commands.Count == 1, "the command ran once — the gate only talks to the model");
@@ -718,6 +720,26 @@ internal static class AgentCapabilityTests
         {
             DeleteDir(root);
         }
+    }
+
+    private static async Task RedAtStepCapAsync()
+    {
+        var root = CreateTempRoot();
+        try
+        {
+            var bash = new ScriptedBashService(_ => new BashToolResult
+            { Success = false, ExitCode = 1, Output = "Program.cs: error CS1002: ; expected" });
+            var llm = new ScriptLlm(Turn(Call("b", "bash", """{"description":"Build project","command":"dotnet build"}""")),
+                Text("Готово, всё собрано."));
+            var hub = new RecordingHubContext();
+            var (runner, job, context) = CreateRunner(root, llm, hub, bash: bash, maxIterations: 1);
+            var result = await runner.RunLoopAsync(job, context, Guard());
+            var live = string.Concat(hub.Sent.Where(m => m.Method == HubEvents.OnContentToken).Select(m => (string)m.Args[0]!));
+            Assert(result.StartsWith("**Проверка не пройдена.**") && result.Contains("error CS1002") && live == result,
+                $"at the iteration limit the verified failure must lead in the live and final answer, got '{result}'");
+            Assert(llm.Requests.Count == 1, "do not call the model for another unsupported success claim");
+        }
+        finally { DeleteDir(root); }
     }
 
     private static async Task SelfCorrectionClearsWhenGreenAsync()
@@ -734,16 +756,21 @@ internal static class AgentCapabilityTests
                 Text("Готово."),
                 Turn(Call("call_2", "bash", "{\"description\":\"Run the command\",\"command\":\"cd frontend && npm run build\"}")),
                 Text("Готово, сборка зелёная."));
-            var (runner, job, context) = CreateRunner(root, llm, new RecordingHubContext(), bash: bash);
+            var hub = new RecordingHubContext();
+            var (runner, job, context) = CreateRunner(root, llm, hub, bash: bash);
 
             var result = await runner.RunLoopAsync(job, context, Guard());
 
             Assert(llm.Requests.Count == 5, $"build → push-back → rebuild → final, was {llm.Requests.Count}");
             // NO_EDIT_GATE: «Готово» без единого изменённого файла — ещё один возврат (бюджет 1).
-            Assert((llm.Requests[^1].Last().Text ?? "").Contains("[No Edit]"),
+            Assert(llm.Requests[^1].Count(m => m.Role == "system" && (m.Text ?? "").StartsWith("[No Edit]")) == 1,
                 "a final claim with zero changed files is sent back before the run ends");
             Assert(llm.Requests[^1].Count(m => (m.Text ?? "").Contains("[Self-Correction")) == 1, "exactly one push-back");
             Assert(result.Contains("сборка зелёная") && !result.Contains("Проверка не пройдена"), $"a green rebuild ends the run normally, got '{result}'");
+
+            Assert(hub.Sent.Any(m => m.Method == HubEvents.OnContentToken && (m.Args[0] as string) == "Готово, сборка зелёная.")
+                && !hub.Sent.Any(m => m.Method == HubEvents.OnContentToken && (m.Args[0] as string) == "Готово."),
+                "green rebuild streams normally; rejected red turn never reaches the client");
 
             // A command that never ran (sandbox down) says nothing about the code.
             var down = new ScriptedBashService(_ => new BashToolResult { Success = false, ExitCode = -1, Output = "Sandbox unavailable", ErrorType = "sandbox_unavailable" });
@@ -762,6 +789,12 @@ internal static class AgentCapabilityTests
 
     // P2_DEFINITION_OF_DONE: файлы изменены, но ни одной проверки не запускалось — система один раз
     // отправляет на доработку, затем честно приписывает «не проверено» и не пишет «Готово».
+    // Per-turn runtime metadata is appended after a guard; require a fresh guard message
+    // since the last assistant response rather than matching an older nudge in the history.
+    private static ChatMessage? FreshGuard(List<ChatMessage> request, string prefix) =>
+        request.Skip(request.FindLastIndex(m => m.Role == "assistant") + 1)
+            .SingleOrDefault(m => m.Role == "system" && (m.Text ?? "").StartsWith(prefix, StringComparison.Ordinal));
+
     private static async Task DefinitionOfDoneAsync()
     {
         var root = CreateTempRoot();
@@ -776,9 +809,8 @@ internal static class AgentCapabilityTests
             var result = await runner.RunLoopAsync(job, context, Guard());
 
             Assert(llm.Requests.Count == 3, $"tool turn + one push-back + final, was {llm.Requests.Count}");
-            var pushBack = llm.Requests[2].Last();
-            Assert(pushBack.Role == "system" && (pushBack.Text ?? "").Contains("[Definition of Done]"),
-                $"finishing without a verification must be sent back, got '{pushBack.Text}'");
+            Assert(FreshGuard(llm.Requests[2], "[Definition of Done]") is not null,
+                "finishing without a verification must be sent back");
             Assert(result.Contains("Изменения не проверены"),
                 $"the answer carries the system 'not verified' note, got '{result}'");
         }
@@ -871,9 +903,9 @@ internal static class AgentCapabilityTests
             var result = await runner.RunLoopAsync(job, context, Guard());
 
             Assert(llm.Requests.Count == 3, $"two false claims get two push-backs, then the honest turn, was {llm.Requests.Count}");
-            Assert((llm.Requests[1].Last().Text ?? "").Contains("[Anti-Lie]"),
+            Assert(FreshGuard(llm.Requests[1], "[Anti-Lie]") is not null,
                 "a first false claim must be sent back");
-            Assert((llm.Requests[2].Last().Text ?? "").Contains("[Anti-Lie]"),
+            Assert(FreshGuard(llm.Requests[2], "[Anti-Lie]") is not null,
                 "a second false claim must be sent back too");
             Assert(result.Contains("Не выполнял никакой GitHub-операции"), $"the honest final answer stands, got '{result}'");
         }
@@ -899,9 +931,9 @@ internal static class AgentCapabilityTests
 
             Assert(llm.Requests.Count == 3, $"an incomplete answer must be sent back once, requests={llm.Requests.Count}");
             // NO_EDIT_GATE: «Готово: всё подключил и создал» без единого файла — второй возврат.
-            Assert((llm.Requests[2].Last().Text ?? "").Contains("[No Edit]"),
+            Assert(FreshGuard(llm.Requests[2], "[No Edit]") is not null,
                 "a claim of done without any file change is sent back");
-            Assert((llm.Requests[1].Last().Text ?? "").Contains("[Incomplete Work]"),
+            Assert(FreshGuard(llm.Requests[1], "[Incomplete Work]") is not null,
                 "the gate must ask the model to finish the work");
             Assert(result.Contains("всё подключил"), $"the finished answer stands, got '{result}'");
         }
@@ -945,7 +977,7 @@ internal static class AgentCapabilityTests
             await runner.RunLoopAsync(job, context, Guard());
 
             Assert(llm.Requests.Count >= 2, $"a 'tools disabled' answer must be sent back, requests={llm.Requests.Count}");
-            Assert((llm.Requests[1].Last().Text ?? "").Contains("[Incomplete Work]"),
+            Assert(FreshGuard(llm.Requests[1], "[Tools]")?.Text is { } retry && retry.Contains("Продолжай") && retry.Contains("инструмент"),
                 "the gate must ask the model to switch tools and finish, not accept the fake blocker");
         }
         finally
@@ -998,7 +1030,8 @@ internal static class AgentCapabilityTests
             var bareLlm = new ScriptLlm(Text("ok"));
             var (bare, bareJob, bareContext) = CreateRunner(root, bareLlm, new RecordingHubContext());
             await bare.RunLoopAsync(bareJob, bareContext, Guard());
-            Assert(bareLlm.Requests[0].Count == 2 && bareLlm.Requests[0][1].Role == "user", "no rule files, no extra message");
+            Assert(bareLlm.Requests[0][1].Role == "user" && !bareLlm.Requests[0].Any(m => m.Role == "system" && (m.Text ?? "").StartsWith("[Правила проекта]")),
+                "no rule files, no injected project rules before the user or later in the turn");
         }
         finally
         {
