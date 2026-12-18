@@ -1,13 +1,45 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using ConexyAI.Desktop.Tools;
 
 internal static class DesktopShellOutputTests
 {
     [ModuleInitializer]
-    internal static void Register() =>
+    internal static void Register()
+    {
         TestRegistry.Add("desktop shell: drains both pipes on exit without hanging on inherited pipes", Run);
+        TestRegistry.Add("desktop shell: credentials are masked before returning or clipping output", Redaction);
+    }
+
+    private static Task Redaction()
+    {
+        // Test the shared result path with synthetic data; no real token/provider or shell invocation.
+        const string fixture = "fixture-secret-only-for-unit-test";
+        var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes("x-access-token:" + fixture));
+        const int split = 7;
+        var colored = basic[..split] + "\u001b[33m" + basic[split..] + "\u001b[0m";
+        var output = $"stdout={fixture}\r\nstderr=Authorization: Basic {basic}\r\ncolored: {colored}";
+        foreach (var code in new int?[] { 0, 7, null })
+        {
+            var result = ShellTool.FormatOutput("git status", output, fixture, basic, code, timeoutSeconds: 2);
+            TestRegistry.Assert(!result.Output.Contains(fixture) && !result.Output.Contains(basic)
+                && result.Output.StartsWith("stdout=***\nstderr=Authorization: Basic ***\ncolored: ***"),
+                "the raw and encoded fixture should be masked from stdout, stderr and colored output");
+            TestRegistry.Assert(result.IsError == (code != 0) && (code is null
+                ? result.Output.Contains("таймауту 2 с")
+                : result.Output.EndsWith($"Exit code: {code}")), "redaction must preserve the outcome");
+        }
+
+        // If trimming ran first, the first half would expose the start of the token.
+        var raw = new string('x', 31988) + fixture + new string('y', 39990) + "tail";
+        var clipped = ShellTool.FormatOutput("git status", raw, fixture, basic, 0, timeoutSeconds: 2);
+        TestRegistry.Assert(clipped.Output.Contains("вывод обрезан") && clipped.Output.Contains("***")
+            && !clipped.Output.Contains(fixture[..12]) && clipped.Output.EndsWith("tail\nExit code: 0"),
+            "mask even a credential across the clipping boundary and preserve the end of real output");
+        return Task.CompletedTask;
+    }
 
     private sealed class FixtureApprover : ICommandApprover
     {

@@ -482,7 +482,7 @@ public sealed partial class ShellTool
         // проект и выделенный temp). Не удалось применить — обычный запуск ниже.
         if (!useCmd && ClientConfig.LoadShellSandbox() && RestrictedLaunch.Available)
         {
-            var sandboxed = await RunSandboxedAsync(psi, command, timeoutSeconds, ct);
+            var sandboxed = await RunSandboxedAsync(psi, command, timeoutSeconds, ghToken, ghBasic, ct);
             if (sandboxed is not null)
                 return sandboxed;
         }
@@ -544,20 +544,81 @@ public sealed partial class ShellTool
         catch (TimeoutException) { partial = true; }
 
         string text;
-        lock (sync) text = output.ToString().TrimEnd();
-        if (!string.IsNullOrEmpty(ghToken))
-            text = text.Replace(ghToken, "***");
-        if (!string.IsNullOrEmpty(ghBasic))
-            text = text.Replace(ghBasic, "***");
-        // BASH_COMPRESS: ANSI и баннеры не нужны модели никогда, а от сборки — только итог и окно ошибки.
-        text = Compress(command, text);
+        lock (sync) text = output.ToString();
+        return FormatOutput(command, text, ghToken, ghBasic, timedOut ? null : process.ExitCode, timeoutSeconds, partial);
+    }
+
+    /// <summary>WRITE_RESTRICTED_SANDBOX: запуск под write-restricted токеном. null — песочницу применить не удалось (fallback к обычному запуску).</summary>
+    private async Task<ToolResult?> RunSandboxedAsync(ProcessStartInfo psi, string command, int timeoutSeconds,
+        string? ghToken, string? ghBasic, CancellationToken ct)
+    {
+        var privateTemp = Path.Combine(Path.GetTempPath(), "conexy-sandbox-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            RestrictedResult? sandbox;
+            try
+            {
+                sandbox = RestrictedLaunch.Start(psi, _guard.Root, privateTemp);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                sandbox = null;
+            }
+
+            if (sandbox is null)
+                return null;
+
+            using (sandbox)
+            using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+                var timedOut = false;
+                try
+                {
+                    await sandbox.Process.WaitForExitAsync(timeoutCts.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    timedOut = !ct.IsCancellationRequested;
+                    try { sandbox.Process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                    if (!timedOut)
+                        throw;
+                }
+
+                var stdout = ReadFileOrEmpty(sandbox.OutputFile);
+                var stderr = ReadFileOrEmpty(sandbox.ErrorFile);
+                return FormatOutput(command, stdout + "\n" + stderr, ghToken, ghBasic,
+                    timedOut ? null : sandbox.Process.ExitCode, timeoutSeconds);
+            }
+        }
+        finally
+        {
+            // These files contain unprocessed output. Attempt cleanup even on cancellation/failure.
+            try { Directory.Delete(privateTemp, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    // Both launch modes use this boundary for success, failure and timeout; no raw output is
+    // exposed to the user/agent, clipped, or passed to parsers before known credentials are masked.
+    internal static ToolResult FormatOutput(string command, string raw, string? ghToken, string? ghBasic,
+        int? exitCode, int timeoutSeconds, bool partial = false)
+    {
+        string Mask(string text)
+        {
+            if (!string.IsNullOrEmpty(ghBasic))
+                text = text.Replace(ghBasic, "***", StringComparison.Ordinal);
+            if (!string.IsNullOrEmpty(ghToken))
+                text = text.Replace(ghToken, "***", StringComparison.Ordinal);
+            return text;
+        }
+
+        // Also mask the normalized view in case terminal coloring interrupted a credential.
+        var text = Compress(command, Mask(AnsiEscape().Replace(Mask(raw), string.Empty)));
         if (partial)
             text += "\n[Получен неполный вывод: поток не закрылся после завершения команды.]";
 
-        if (timedOut)
+        if (exitCode is null)
         {
-            // COMMAND_TIMEOUTS: инструменты НЕ отключаются; модель получает объяснение, что произошло,
-            // и что делать: неинтерактивные флаги, bg_start, ask_user, явный timeout_seconds для сборок.
             var timeoutNote = CommandTimeoutPolicy.TimeoutMessage(command, timeoutSeconds);
             var waitingNote = CommandTimeoutPolicy.InputWaitingHint(text);
             var timeoutMessage = string.IsNullOrWhiteSpace(waitingNote)
@@ -566,70 +627,10 @@ public sealed partial class ShellTool
             return ToolResult.Fail(timeoutMessage);
         }
 
-        var code = process.ExitCode;
-        // INACTIVE_STDIN: если по выводу видно, что команда ждала ввод (пароль/подтверждение/строку),
-        // говорим об этом прямо, даже когда процесс завершился с ошибкой ввода.
+        // INACTIVE_STDIN: явно подсказываем, если команда ждала ввод при закрытом stdin.
         var inputHint = CommandTimeoutPolicy.InputWaitingHint(text);
         var finalText = string.IsNullOrWhiteSpace(inputHint) ? text : text + "\n" + inputHint;
-        return new ToolResult($"{finalText}\nExit code: {code}".TrimStart(), code != 0);
-    }
-
-    /// <summary>WRITE_RESTRICTED_SANDBOX: запуск под write-restricted токеном. null — песочницу применить не удалось (fallback к обычному запуску).</summary>
-    private async Task<ToolResult?> RunSandboxedAsync(ProcessStartInfo psi, string command, int timeoutSeconds, CancellationToken ct)
-    {
-        var privateTemp = Path.Combine(Path.GetTempPath(), "conexy-sandbox-" + Guid.NewGuid().ToString("N"));
-        RestrictedResult? sandbox;
-        try
-        {
-            sandbox = RestrictedLaunch.Start(psi, _guard.Root, privateTemp);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            sandbox = null;
-        }
-
-        if (sandbox is null)
-        {
-            try { Directory.Delete(privateTemp, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-            return null;
-        }
-
-        using (sandbox)
-        using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
-        {
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
-            var timedOut = false;
-            try
-            {
-                await sandbox.Process.WaitForExitAsync(timeoutCts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                timedOut = !ct.IsCancellationRequested;
-                try { sandbox.Process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-                if (!timedOut)
-                    throw;
-            }
-
-            var stdout = ReadFileOrEmpty(sandbox.OutputFile);
-            var stderr = ReadFileOrEmpty(sandbox.ErrorFile);
-            try { Directory.Delete(privateTemp, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-
-            var text = Compress(command, (stdout + "\n" + stderr).Trim());
-            if (timedOut)
-            {
-                var timeoutNote = CommandTimeoutPolicy.TimeoutMessage(command, timeoutSeconds);
-                var waitingNote = CommandTimeoutPolicy.InputWaitingHint(text);
-                return ToolResult.Fail(string.IsNullOrWhiteSpace(waitingNote)
-                    ? $"{text}\n{timeoutNote}".Trim()
-                    : $"{text}\n{timeoutNote}\n{waitingNote}".Trim());
-            }
-
-            var code = sandbox.Process.ExitCode;
-            var inputHint = CommandTimeoutPolicy.InputWaitingHint(text);
-            var finalText = string.IsNullOrWhiteSpace(inputHint) ? text : text + "\n" + inputHint;
-            return new ToolResult($"{finalText}\nExit code: {code}".TrimStart(), code != 0);
-        }
+        return new ToolResult($"{finalText}\nExit code: {exitCode}".TrimStart(), exitCode != 0);
     }
 
     private static string ReadFileOrEmpty(string path)
@@ -743,7 +744,7 @@ public sealed partial class ShellTool
     {
         if (string.IsNullOrEmpty(raw))
             return raw;
-        var text = AnsiEscape().Replace(raw, string.Empty).Replace("\r\n", "\n").TrimEnd();
+        var text = raw.Replace("\r\n", "\n").TrimEnd();
         text = System.Text.RegularExpressions.Regex.Replace(text, "\n{3,}", "\n\n");
 
         if (!BuildCommand().IsMatch(command.ToLowerInvariant()) || !ErrorLine().IsMatch(text))
