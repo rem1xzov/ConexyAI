@@ -59,6 +59,12 @@ public sealed partial class PreviewGatewayMiddleware
                 return;
             }
 
+            if (!_preview.TryRenew(info))
+            {
+                context.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
             context.Response.Cookies.Append(CookieName, info.Token, new CookieOptions
             {
                 HttpOnly = true,
@@ -80,6 +86,12 @@ public sealed partial class PreviewGatewayMiddleware
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             await context.Response.WriteAsync("Preview token required. Open the link from the Preview tab.");
+            return;
+        }
+
+        if (!_preview.TryRenew(info))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
 

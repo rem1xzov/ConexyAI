@@ -18,12 +18,15 @@ public class UserDataCleanupService : IUserDataCleanupService
     private readonly DbConexy _db;
     private readonly IConexyWorkspaceService _workspace;
     private readonly ILogger<UserDataCleanupService> _logger;
+    private readonly IPreviewService? _preview;
 
-    public UserDataCleanupService(DbConexy db, IConexyWorkspaceService workspace, ILogger<UserDataCleanupService> logger)
+    public UserDataCleanupService(DbConexy db, IConexyWorkspaceService workspace, ILogger<UserDataCleanupService> logger,
+        IPreviewService? preview = null)
     {
         _db = db;
         _workspace = workspace;
         _logger = logger;
+        _preview = preview;
     }
 
     public async Task<int> DeleteUserFilesAsync(Guid userId, CancellationToken ct = default)
@@ -38,7 +41,8 @@ public class UserDataCleanupService : IUserDataCleanupService
         {
             try
             {
-                await _workspace.CleanupWorkspaceAsync(chatId, ct);
+                if (_preview is not null) await _preview.CleanupWorkspaceAsync(chatId, ct);
+                else await _workspace.CleanupWorkspaceAsync(chatId, ct);
                 removed++;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

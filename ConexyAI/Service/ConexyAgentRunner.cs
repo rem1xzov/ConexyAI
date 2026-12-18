@@ -5558,8 +5558,14 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 {
                     if (_previewService is null)
                         return new ConexyToolResult(toolCall.Id, "Превью недоступно в этом окружении.", true);
-                    var stopped = await _previewService.StopAsync(chatId);
-                    return new ConexyToolResult(toolCall.Id, stopped ? "Сервис остановлен." : "Сервис не запущен.", false);
+                    var stopped = await _previewService.StopAsync(chatId, ct);
+                    return stopped switch
+                    {
+                        PreviewStopResult.Stopped => new ConexyToolResult(toolCall.Id, "Сервис остановлен.", false),
+                        PreviewStopResult.CleanupPending => new ConexyToolResult(toolCall.Id,
+                            "Превью отключено, но Docker пока не подтвердил остановку. Фоновая очистка повторит попытку.", true),
+                        _ => new ConexyToolResult(toolCall.Id, "Сервис не запущен.", false)
+                    };
                 }
 
                 case "browser_close":

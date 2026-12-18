@@ -83,6 +83,18 @@ if (args.Length > 0 && args[0] == "pods")
     return podFailures == 0 ? 0 : 1;
 }
 
+// Focused lifecycle verification with fake Docker/HTTP and no external dependencies.
+if (args is ["preview"])
+{
+    var failed = 0;
+    foreach (var test in TestRegistry.Tests.Where(t => t.Name.StartsWith("preview:", StringComparison.Ordinal)))
+    {
+        try { await test.Body(); Console.WriteLine($"PASS  {test.Name}"); }
+        catch (Exception ex) { failed++; Console.WriteLine($"FAIL  {test.Name}: {ex}"); }
+    }
+    return failed == 0 ? 0 : 1;
+}
+
 int failures = 0;
 await RunAsync("Pods UTC intervals across DST and time zone changes", PodTests.Dst);
 await RunAsync("Pod GitHub deterministic chat commands", PodGitHubChatTests.Parse);

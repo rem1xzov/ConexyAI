@@ -57,7 +57,7 @@ public class PreviewController : ControllerBase
         if (!await _chatAccess.CanReadAsync(userId, sessionId, ct))
             return Forbid();
 
-        await _preview.StopAsync(sessionId);
-        return NoContent();
+        var result = await _preview.StopAsync(sessionId, ct);
+        return result == PreviewStopResult.CleanupPending ? Accepted() : NoContent();
     }
 }

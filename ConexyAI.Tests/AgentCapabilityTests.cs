@@ -1011,10 +1011,12 @@ internal static class AgentCapabilityTests
     private sealed class FakePreview(Guid chat, int port) : IPreviewService
     {
         public Task<PreviewStartResult> StartAsync(Guid chatId, string command, int p, CancellationToken ct = default) => throw new NotSupportedException();
-        public Task<bool> StopAsync(Guid chatId) => Task.FromResult(true);
+        public Task<PreviewStopResult> StopAsync(Guid chatId, CancellationToken ct = default) => Task.FromResult(PreviewStopResult.Stopped);
+        public Task CleanupWorkspaceAsync(Guid chatId, CancellationToken ct = default) => Task.CompletedTask;
         public Task<string> LogsAsync(Guid chatId, int lines, CancellationToken ct = default) => Task.FromResult(string.Empty);
         public PreviewInfo? GetForChat(Guid chatId) => null;
         public PreviewInfo? GetBySubdomain(string id) => null;
+        public bool TryRenew(PreviewInfo info) => false;
         public string PublicUrl(PreviewInfo info) => string.Empty;
         public string? ParseHost(string host) => null;
         public Uri? MapLoopback(Guid chatId, Uri uri) =>

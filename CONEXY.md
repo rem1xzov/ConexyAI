@@ -239,6 +239,7 @@ desktop pagination) — они падают так же на чистом `main`
 - Версия десктопа — только `<Version>` в `ConexyAI.Desktop/ConexyAI.Desktop.csproj`. Бампишь версию →
   коммит + тег `v0.9.<N>` → `.github/workflows/release.yml` соберёт `conexy-setup-<ver>.exe`,
   `conexy.exe`, linux/osx бинари и опубликует GitHub Release.
+- Жизненный цикл серверных превью: `PREVIEW.md`.
 - Прод: сервер — `docker compose -f docker-compose.prod.yml build backend && docker compose -f docker-compose.prod.yml up -d backend`
   (миграции применит сам сервер); веб — публикация `frontend/dist` на хост.
 - Не коммить: `bin/`, `obj/`, `dist/` (если не так задумано), логи, `bench-tmp/`, `.tmp-*`, секреты.

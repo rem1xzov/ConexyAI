@@ -11,15 +11,18 @@ public class IncognitoCleanupService : BackgroundService
     private readonly IIncognitoChatStore _store;
     private readonly IConexyWorkspaceService _workspace;
     private readonly ILogger<IncognitoCleanupService> _logger;
+    private readonly IPreviewService? _preview;
 
     public IncognitoCleanupService(
         IIncognitoChatStore store,
         IConexyWorkspaceService workspace,
-        ILogger<IncognitoCleanupService> logger)
+        ILogger<IncognitoCleanupService> logger,
+        IPreviewService? preview = null)
     {
         _store = store;
         _workspace = workspace;
         _logger = logger;
+        _preview = preview;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -31,7 +34,8 @@ public class IncognitoCleanupService : BackgroundService
             {
                 try
                 {
-                    await _workspace.CleanupWorkspaceAsync(chatId, stoppingToken);
+                    if (_preview is not null) await _preview.CleanupWorkspaceAsync(chatId, stoppingToken);
+                    else await _workspace.CleanupWorkspaceAsync(chatId, stoppingToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

@@ -31,6 +31,7 @@ public class ConexyController : ControllerBase
     private readonly IChatShareService? _chatShares;
     // ISLAND: добавлено 2026-12-10 — генерация JSON-виджетов островка (опционально — тесты).
     private readonly IIslandWidgetService? _islandWidgets;
+    private readonly IPreviewService? _preview;
 
     public ConexyController(
         IConexyService conexyService,
@@ -44,7 +45,8 @@ public class ConexyController : ControllerBase
         ILogger<ConexyController> logger,
         // Необязательные последние параметры: тесты собирают контроллер вручную.
         IChatShareService? chatShares = null,
-        IIslandWidgetService? islandWidgets = null)
+        IIslandWidgetService? islandWidgets = null,
+        IPreviewService? preview = null)
     {
         _conexyService = conexyService;
         _workspaceService = workspaceService;
@@ -57,6 +59,7 @@ public class ConexyController : ControllerBase
         _logger = logger;
         _chatShares = chatShares;
         _islandWidgets = islandWidgets;
+        _preview = preview;
     }
 
     [HttpPost("run")]
@@ -339,7 +342,7 @@ public class ConexyController : ControllerBase
             // ждать ответа — иначе значок на круге остался бы горящим до таймаута.
             _pendingActions.CancelChat(chatId);
             _incognito.Clear(chatId, userId);
-            await _workspaceService.CleanupWorkspaceAsync(chatId, ct);
+            await CleanupChatWorkspaceAsync(chatId);
             return NoContent();
         }
 
@@ -360,13 +363,18 @@ public class ConexyController : ControllerBase
 
         var deletedRows = await _conversation.DeleteChatAsync(userId, chatId, ct);
         var wasIncognito = _incognito.Clear(chatId, userId);
-        await _workspaceService.CleanupWorkspaceAsync(chatId, ct);
+        await CleanupChatWorkspaceAsync(chatId);
 
         _logger.LogInformation(
             "Chat {ChatId} deleted by user {UserId}: {Rows} history row(s) removed, {Cancelled} running turn(s) stopped, {Approvals} pending confirmation(s) cancelled, incognito={Incognito}, workspace cleaned.",
             chatId, userId, deletedRows, cancelled, approvalsCancelled, wasIncognito);
         return NoContent();
     }
+
+    // Deletion has already been accepted and work canceled. Don't leave a live preview merely
+    // because the browser disconnected while we are stopping it and deleting the workspace.
+    private Task CleanupChatWorkspaceAsync(Guid chatId) =>
+        _preview is null ? _workspaceService.CleanupWorkspaceAsync(chatId) : _preview.CleanupWorkspaceAsync(chatId);
 
     // CHAT_RENAME: добавлено 2026-09-23
     /// <summary>

@@ -55,7 +55,7 @@ public interface IDockerServiceRunner
     Task StopServiceAsync(string containerName);
 }
 
-public class DockerSandboxRunner : IDockerSandboxRunner, IDockerServiceRunner
+public partial class DockerSandboxRunner : IDockerSandboxRunner, IDockerServiceRunner, IDockerPreviewRunner
 {
     public async Task<(bool Ok, string Output)> StartServiceAsync(
         string command, string workspaceHostPath, string? stateHostPath, string containerName, string network, CancellationToken ct)
@@ -279,7 +279,8 @@ public class DockerSandboxRunner : IDockerSandboxRunner, IDockerServiceRunner
         string workspaceHostPath,
         string containerName,
         string? sessionStateHostPath,
-        string? networkOverride = null)
+        string? networkOverride = null,
+        string? previewScope = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -304,6 +305,13 @@ public class DockerSandboxRunner : IDockerSandboxRunner, IDockerServiceRunner
         psi.ArgumentList.Add("never");
         psi.ArgumentList.Add("--name");
         psi.ArgumentList.Add(containerName);
+        if (previewScope is not null)
+        {
+            psi.ArgumentList.Add("--label");
+            psi.ArgumentList.Add($"{PreviewKindLabel}=true");
+            psi.ArgumentList.Add("--label");
+            psi.ArgumentList.Add($"{PreviewScopeLabel}={previewScope}");
+        }
         // AGENT_SANDBOX_NETWORK: конфигурируемый сетевой режим. По умолчанию `none` — песочница
         // полностью офлайн. Ставить зависимости агенту (npm/pip/dotnet add package) можно только
         // включив сеть, и тогда это должна быть ВЫДЕЛЕННАЯ сеть (например `conexy-sandbox-net`),
@@ -591,7 +599,8 @@ public class DockerSandboxRunner : IDockerSandboxRunner, IDockerServiceRunner
     private static async Task<(int ExitCode, string Output, bool TimedOut)> RunDockerCommandAsync(
         ProcessStartInfo psi,
         TimeSpan timeout,
-        CancellationToken ct)
+        CancellationToken ct,
+        int? maxOutputChars = null)
     {
         using var process = new Process { StartInfo = psi };
 
@@ -604,8 +613,8 @@ public class DockerSandboxRunner : IDockerSandboxRunner, IDockerServiceRunner
             return (-1, ex.Message, false);
         }
 
-        var stdoutTask = process.StandardOutput.ReadToEndAsync();
-        var stderrTask = process.StandardError.ReadToEndAsync();
+        var stdoutTask = ReadProcessOutputAsync(process.StandardOutput, maxOutputChars);
+        var stderrTask = ReadProcessOutputAsync(process.StandardError, maxOutputChars);
 
         using var timeoutCts = new CancellationTokenSource(timeout);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
@@ -632,6 +641,19 @@ public class DockerSandboxRunner : IDockerSandboxRunner, IDockerServiceRunner
         var stderr = await stderrTask;
 
         return (process.ExitCode, CombineOutput(stdout, stderr), timedOut);
+    }
+
+    private static async Task<string> ReadProcessOutputAsync(StreamReader reader, int? limit)
+    {
+        if (limit is not int cap) return await reader.ReadToEndAsync();
+        var buffer = new char[4096];
+        var output = new StringBuilder(Math.Min(cap, 4096));
+        while (await reader.ReadAsync(buffer.AsMemory()) is var count && count != 0)
+        {
+            // Keep draining after the cap: a full pipe must not keep docker running.
+            output.Append(buffer, 0, Math.Min(count, cap - output.Length));
+        }
+        return output.ToString();
     }
 
     private static void TryKill(Process process)

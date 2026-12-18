@@ -391,7 +391,10 @@ builder.Services.AddSingleton<IDockerServiceRunner>(sp => sp.GetRequiredService<
 // BACKGROUND_JOB: добавлено 2026-11-20 — фоновые задачи серверной песочницы (bash run_in_background).
 builder.Services.AddSingleton<ConexyAI.Service.IBackgroundJobService, ConexyAI.Service.BackgroundJobService>();
 // PREVIEW: долгоживущие сервисы агента (start_service) + шлюз превью.
-builder.Services.AddSingleton<IPreviewService, PreviewService>();
+builder.Services.AddSingleton<IDockerPreviewRunner>(sp => sp.GetRequiredService<DockerSandboxRunner>());
+builder.Services.AddSingleton<PreviewService>();
+builder.Services.AddSingleton<IPreviewService>(sp => sp.GetRequiredService<PreviewService>());
+builder.Services.AddHostedService<PreviewMaintenanceService>();
 builder.Services.AddHttpClient("preview", c => c.Timeout = TimeSpan.FromSeconds(60))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 // SANDBOX_SESSIONS: добавлено 2026-09-23 — состояние песочницы на сессию + автоочистка по простою.
