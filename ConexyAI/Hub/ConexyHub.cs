@@ -485,7 +485,7 @@ public class ConexyHub : Microsoft.AspNetCore.SignalR.Hub
     // ---- Phone agent (телефон пользователя) ----
     // PHONE_AGENT: добавлено 2026-10-29 — контракт в frontend/PHONE_AGENT.md
 
-    /// <summary>The app announces the phone (after every (re)connect and permission change); phone_* tools run there.</summary>
+    /// <summary>Opt into widget previews on this connection. The only recognised payload is {"widgetProtocol":1}.</summary>
     public Task<bool> RegisterPhone(string infoJson) =>
         Task.FromResult(_phones.Register(CallerId(), Context.ConnectionId, infoJson));
 

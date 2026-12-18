@@ -32,7 +32,7 @@ import com.getcapacitor.WebViewListener;
  * внутри WebView на Android остаётся нулевым — шапка уезжала под статус-бар, а композер под
  * полосу жестов. Отсюда отступы системных панелей уходят в CSS переменными --safe-*.
  *
- * <p>BRIDGE_FAIL_CLOSED: привилегированные локальные плагины (инструменты телефона, установка APK,
+ * <p>BRIDGE_FAIL_CLOSED: привилегированные локальные плагины (виджеты,
  * микрофон, открытие файлов) регистрируются ТОЛЬКО когда мост Capacitor реально работает через
  * WebMessageListener (проверка главного фрейма + разрешённые origin). Иначе MessageHandler
  * Capacitor'а откатывается на addJavascriptInterface("androidBridge"), который виден и вложенным
@@ -71,7 +71,7 @@ public class MainActivity extends BridgeActivity {
         if (isSecureBridgeAvailable()) {
             registerPlugin(ApkUpdaterPlugin.class);
             registerPlugin(SpeechInputPlugin.class);
-            // PHONE_AGENT: инструменты телефона, разрешения, уведомления и push.
+            // WIDGETS: локальный предпросмотр, подтверждение и push.
             registerPlugin(PhoneAgentPlugin.class);
             // ATTACHMENT_ORIGINALS: открыть отправленный в чат файл в системном приложении.
             registerPlugin(FileOpenerPlugin.class);

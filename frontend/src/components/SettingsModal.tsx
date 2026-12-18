@@ -52,11 +52,12 @@ import type { ChatSession } from '../types/chat';
 // PHONE_AGENT: раздел «Телефон» — только в Android-приложении с плагином PhoneAgent.
 import {
   isPhoneAgentAvailable,
+  requestPhonePermission,
+  refreshPhonePermissions,
   sendTestPhoneNotification,
   setPhoneAgentEnabled,
   usePhoneAgentState,
 } from '../services/phoneAgent';
-import { PhonePermissionsList, PhoneSetupModal } from './PhoneSetupModal';
 // USAGE_LIMITS_SECTION: добавлено 2026-10-01 — лимиты Flash/Pro переехали из кольца в настройки.
 import type { SubscriptionUsage, McpServerInput } from '../types/api';
 // LEGAL_DOCS: добавлено 2026-09-25 — правовые документы доступны всегда, в том числе из настроек.
@@ -1409,8 +1410,14 @@ function DeviceStatusSection({ active }: { active: boolean }) {
 // PHONE_AGENT: настройки «агента телефона»: переключатель, состояние связи, тест уведомлений, разрешения.
 function PhoneSection() {
   const { t } = useTranslation();
-  const { enabled, registered, info } = usePhoneAgentState();
-  const [setupOpen, setSetupOpen] = useState(false);
+  const { enabled, registered, info, permissions } = usePhoneAgentState();
+  const [asking, setAsking] = useState(false);
+  useEffect(() => { void refreshPhonePermissions().catch(() => undefined); }, [info?.widgetProtocol]);
+  async function allowNotifications() {
+    setAsking(true);
+    try { await requestPhonePermission('notifications'); } catch { setTestResult('failed'); }
+    finally { setAsking(false); }
+  }
   const [testResult, setTestResult] = useState<'ok' | 'failed' | null>(null);
 
   async function testNotification() {
@@ -1426,16 +1433,17 @@ function PhoneSection() {
           <div className="settings-field__label" id="phone-toggle-label">
             {t('phone.toggle')}
           </div>
-          <p className="settings-panel__intro">{t('phone.toggleHint')}</p>
+          <p className="settings-panel__intro">{info?.widgetProtocol === 1 ? t('phone.toggleHint') : t('phone.widgetsUnsupported')}</p>
           {/* PHONE_AGENT_MODELS: на Flash и Cowork телефонный агент не работает. */}
           <p className="settings-panel__intro">{t('phone.modelsOnly')}</p>
         </div>
         <button
           type="button"
           role="switch"
-          aria-checked={enabled}
+          aria-checked={info?.widgetProtocol === 1 && enabled}
+          disabled={info?.widgetProtocol !== 1}
           aria-labelledby="phone-toggle-label"
-          className={`settings-switch ${enabled ? 'settings-switch--on' : ''}`}
+          className={`settings-switch ${info?.widgetProtocol === 1 && enabled ? 'settings-switch--on' : ''}`}
           onClick={() => setPhoneAgentEnabled(!enabled)}
         >
           <span className="settings-switch__thumb" />
@@ -1460,20 +1468,17 @@ function PhoneSection() {
           <button className="dialog-btn" type="button" onClick={() => void testNotification()}>
             {t('phone.testNotification')}
           </button>
-          <button className="dialog-btn" type="button" onClick={() => setSetupOpen(true)}>
-            {t('phone.openSetup')}
-          </button>
+          {permissions.notifications !== 'granted' && (
+            <button className="dialog-btn" type="button" onClick={() => void allowNotifications()} disabled={asking}>
+              {t('phone.enableNotifications')}
+            </button>
+          )}
         </div>
         {testResult === 'ok' && <p className="settings-github__hint">{t('phone.testSent')}</p>}
         {testResult === 'failed' && <span className="settings-github__error">{t('phone.testFailed')}</span>}
       </div>
 
-      <div className="settings-modal__section">
-        <div className="settings-modal__label">{t('phone.permissionsTitle')}</div>
-        <PhonePermissionsList />
-      </div>
 
-      {setupOpen && <PhoneSetupModal onClose={() => setSetupOpen(false)} />}
     </div>
   );
 }

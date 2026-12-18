@@ -66,7 +66,7 @@ public class ConexyBackgroundWorker : BackgroundService
             info.GitVersion);
     }
 
-    // PHONE_AGENT: добавлено 2026-10-29 — правила работы с телефоном + модель/версия Android из RegisterPhone.
+    // Widget capability only. The client does not send phone metadata or permissions.
     // Телефон отключился до старта хода — блок пуст (инструменты тоже не выдаются).
     private static string PhoneEnvironmentBlock(IServiceProvider services, ConexyJob job)
     {
@@ -80,24 +80,24 @@ public class ConexyBackgroundWorker : BackgroundService
     // реально из островка или явно просит виджет; в small talk блок не нужен.
     private static string IslandBlock(ConexyJob job, bool smallTalk)
     {
-        if (smallTalk || !job.Island && !LooksLikeIslandWidgetRequest(job.Prompt))
+        if (smallTalk || !WantsDesktopIsland(job.Prompt, job.Island, job.UsePhone))
             return string.Empty;
         return "\n\n" + Prompts.PromptFragments.IslandWidgets;
     }
 
-    // ISLAND: регистронезависимо ищем в промпте «виджет», «островок» или «островк».
-    private static bool LooksLikeIslandWidgetRequest(string? prompt)
-    {
-        if (string.IsNullOrWhiteSpace(prompt)) return false;
-        return prompt.Contains("виджет", StringComparison.OrdinalIgnoreCase)
-            || prompt.Contains("островок", StringComparison.OrdinalIgnoreCase)
-            || prompt.Contains("островк", StringComparison.OrdinalIgnoreCase);
-    }
+    // An explicit Windows island request remains available with a connected Android phone.
+    // The unqualified word «виджет» should not generate Windows island code for an Android card.
+    internal static bool WantsDesktopIsland(string? prompt, bool island, bool usePhone) =>
+        island || (!string.IsNullOrWhiteSpace(prompt) && (
+            prompt.Contains("островок", StringComparison.OrdinalIgnoreCase)
+            || prompt.Contains("островк", StringComparison.OrdinalIgnoreCase)
+            || !usePhone && prompt.Contains("виджет", StringComparison.OrdinalIgnoreCase)));
 
     private static string BuildPhoneChatSystemPrompt(IServiceProvider services, ConexyJob job) =>
         Phone.PhonePrompts.ChatBase
         + "\n\n" + Prompts.PromptFragments.RichFormatting
         + (PhoneEnvironmentBlock(services, job) is { Length: > 0 } block ? block : "\n\n" + Phone.PhonePrompts.Charter)
+        + IslandBlock(job, false)
         + "\n\n" + Prompts.PromptFragments.ContentPolicy
         + "\n\n" + Prompts.PromptFragments.ContentPolicyCrisis
         + "\n\n" + Prompts.PromptFragments.ProductKnowledge

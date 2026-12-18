@@ -1,5 +1,10 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
+const channel = process.env.CONEXY_ANDROID_CHANNEL ?? 'direct';
+if (channel !== 'direct' && channel !== 'rustore' && channel !== 'play') {
+  throw new Error('CONEXY_ANDROID_CHANNEL must be direct, rustore, or play.');
+}
+
 /**
  * MOBILE_SHELL: Android-обёртка вокруг веб-клиента.
  *
@@ -22,6 +27,9 @@ const config: CapacitorConfig = {
     allowNavigation: ['conexyai.ru', 'www.conexyai.ru'],
   },
   android: {
+    // This identifies a distribution build to the first-party WebView UI, not an auth boundary.
+    // Play builds use existing entitlements only and must not link to external checkout.
+    ...(channel === 'play' ? { appendUserAgent: 'ConexyPlayStore/1' } : {}),
     allowMixedContent: false,
     webContentsDebuggingEnabled: false,
   },

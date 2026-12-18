@@ -1,3 +1,4 @@
+import { isPlayConsumptionOnly } from '../utils/mobile';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { UserProfile } from '../types/api';
@@ -53,7 +54,7 @@ export function AccountWidget({ user, onLogout, onUpgrade, onOpenAdmin, onOpenSu
             {t('account.settings')}
           </button>
           <button className="account-widget__item" onClick={() => { setOpen(false); onUpgrade(); }} type="button">
-            {t('account.upgrade')}
+            {t(isPlayConsumptionOnly() ? 'phone.currentPlan' : 'account.upgrade')}
           </button>
           <button className="account-widget__item" onClick={() => { setOpen(false); onOpenSupport(); }} type="button">
             {t('account.support')}

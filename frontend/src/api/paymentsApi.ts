@@ -1,5 +1,6 @@
 import { isAxiosError } from 'axios';
 import http, { getAuthToken, type SessionBoundRequest } from './client';
+import { isPlayConsumptionOnly } from '../utils/mobile';
 import { userIdFromToken } from '../utils/authToken';
 import type { CreatePaymentResponse, PaymentStatusResponse } from '../types/api';
 
@@ -25,6 +26,7 @@ export class CheckoutStorageError extends Error {}
 /** Reserve locally, remember the order, then contact the merchant. Even a lost response after a
  * successful webhook must not turn a retry into a second purchase. Only an opaque ID is persisted. */
 export function createPayment(plan: string, receiptEmail?: string): Promise<CreatePaymentResponse> {
+  if (isPlayConsumptionOnly()) return Promise.reject(new Error('In-app checkout is not available in this edition'));
   const owner = userIdFromToken(getAuthToken());
   if (!owner) return Promise.reject(new Error('Account is unavailable'));
   const storageKey = keyFor(owner, plan);

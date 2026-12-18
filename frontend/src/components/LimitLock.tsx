@@ -1,3 +1,4 @@
+import { isPlayConsumptionOnly } from '../utils/mobile';
 import { useTranslation } from 'react-i18next';
 import { ConexyLogo } from './ConexyLogo';
 import type { LimitPoolKey } from '../utils/limitPools';
@@ -76,13 +77,13 @@ export function LimitNotice({
       </div>
       <p className="limit-notice__text">
         {planRequired
-          ? t('limitLock.planRequired')
+          ? t(isPlayConsumptionOnly() ? 'phone.featureUnavailable' : 'limitLock.planRequired')
           : reset
             ? t('limitLock.resetAt', reset)
             : t('limitLock.resetUnknown')}
       </p>
       <button className="limit-notice__btn" type="button" onClick={onUpgrade}>
-        {t('limitLock.upgrade')}
+        {t(isPlayConsumptionOnly() ? 'phone.currentPlan' : 'limitLock.upgrade')}
       </button>
     </div>
   );

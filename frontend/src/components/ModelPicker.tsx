@@ -1,3 +1,4 @@
+import { isPlayConsumptionOnly } from '../utils/mobile';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ConexyModel, ReasoningEffort } from '../types/api';
@@ -183,7 +184,7 @@ export function ModelPicker({
                 locked
                   ? t('model.modelLocked')
                   : isCoworkPaidLocked(m)
-                    ? t('model.coworkPaidHint')
+                    ? t(isPlayConsumptionOnly() ? 'phone.featureUnavailable' : 'model.coworkPaidHint')
                     : undefined
               }
               type="button"
@@ -202,8 +203,8 @@ export function ModelPicker({
                   <button> внутри <button> — невалидный HTML. */}
               {isCoworkPaidLocked(m) && (
                 <span className="modelpicker__locked-row">
-                  <span className="modelpicker__locked-hint">{t('model.coworkLockedHint')}</span>
-                  <span className="modelpicker__upgrade">{t('model.upgrade')}</span>
+                  <span className="modelpicker__locked-hint">{t(isPlayConsumptionOnly() ? 'phone.featureUnavailable' : 'model.coworkLockedHint')}</span>
+                  <span className="modelpicker__upgrade">{t(isPlayConsumptionOnly() ? 'phone.currentPlan' : 'model.upgrade')}</span>
                 </span>
               )}
             </button>
@@ -272,11 +273,11 @@ export function ModelPicker({
                 <span className="modelpicker__thinking-label">
                   <span className="modelpicker__thinking-title">{t('model.orchestra')}</span>
                   <span className="modelpicker__thinking-desc">
-                    {orchestraAvailable ? t('model.orchestraDesc') : t('model.orchestraLocked')}
+                    {orchestraAvailable ? t('model.orchestraDesc') : t(isPlayConsumptionOnly() ? 'phone.featureUnavailable' : 'model.orchestraLocked')}
                   </span>
                 </span>
                 {!orchestraAvailable && (
-                  <span className="modelpicker__upgrade">{t('model.upgrade')}</span>
+                  <span className="modelpicker__upgrade">{t(isPlayConsumptionOnly() ? 'phone.currentPlan' : 'model.upgrade')}</span>
                 )}
               </button>
             </>

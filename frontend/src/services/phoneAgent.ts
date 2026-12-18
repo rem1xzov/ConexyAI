@@ -19,33 +19,18 @@ import { signalrService } from './signalrService';
 //   агент (сервер) ──PhoneTool──▶ этот модуль ──execute──▶ PhoneAgentPlugin (Java)
 //                ◀─PhoneToolResult──                 ◀──{output,isError}──
 //
-// Всё здесь — no-op, пока плагина нет (сайт, старые APK): isPhoneAgentAvailable() === false.
+// Всё здесь — no-op, пока плагина нет (сайт); старый APK может принимать push, но не инструмент виджета.
 // Второго SignalR-соединения не создаём: подписываемся на общее в signalrService.
 
 export type PermissionState = 'granted' | 'denied' | 'prompt' | 'unavailable';
 
-export const PHONE_PERMISSION_IDS = [
-  'camera',
-  'microphone',
-  'photos',
-  'videos',
-  'audio',
-  'notifications',
-  'contacts',
-  'location',
-  'usage_access',
-  'all_files',
-  'accessibility',
-  'battery_optimization',
-  'install_packages',
-  'overlay',
-  'write_settings',
-] as const;
-
-export type PhonePermissionId = (typeof PHONE_PERMISSION_IDS)[number];
-export type PhonePermissions = Record<string, PermissionState | string>;
+// Notification consent is independent of widgets and desktop approvals. Never enumerate
+// device permissions or request them on behalf of an agent.
+export type PhonePermissions = { notifications?: PermissionState | string };
+const WIDGET_TOOL = 'phone_widget_preview';
 
 export interface PhoneInfo {
+  widgetProtocol?: number;
   model?: string;
   manufacturer?: string;
   androidVersion?: string;
@@ -70,7 +55,6 @@ interface PhoneAgentPlugin {
   info: () => Promise<PhoneInfo>;
   permissions: () => Promise<{ permissions: PhonePermissions }>;
   requestPermission: (options: { permission: string }) => Promise<{ state: string }>;
-  requestAll: () => Promise<{ permissions: PhonePermissions }>;
   // SERVER_ORIGIN: адрес сервера зашит в плагине, baseUrl больше не передаётся.
   setAuth: (options: { token: string | null }) => Promise<unknown>;
   /** NATIVE_AGENT_SWITCH: нативная копия выключателя; в старых APK метода нет. */
@@ -93,13 +77,9 @@ interface PhoneAgentPlugin {
 
 const PLUGIN_NAME = 'PhoneAgent';
 const ENABLED_KEY = 'conexy.phoneAgent.enabled';
-const ONBOARDED_KEY = 'conexy.phoneAgent.onboarded';
 
-/** Обычный инструмент должен уложиться в это время, иначе в ответ уходит ошибка-таймаут. */
-const TOOL_TIMEOUT_MS = 120_000;
-/** Инструменты, которые ждут пользователя (системный диалог, галерея): даём больше времени. */
+/** The owner can take time to review the preview before dismissing it. */
 const INTERACTIVE_TOOL_TIMEOUT_MS = 300_000;
-const INTERACTIVE_TOOLS = new Set(['phone_request_permission', 'phone_gallery_pick']);
 
 function plugin(): PhoneAgentPlugin | null {
   return getNativePlugin<PhoneAgentPlugin>(PLUGIN_NAME);
@@ -134,14 +114,19 @@ export function setPhoneAgentEnabled(value: boolean): void {
     // хранилище может быть недоступно
   }
   syncNativeEnabled();
+  if (!value) {
+    activeTools.forEach((_, id) => requestNativeCancel(id));
+    patchState({ registered: false });
+  }
   emit();
+  void registerPhone();
 }
 
 /** NATIVE_AGENT_SWITCH: плагин сам отказывает в execute, когда агент выключен, — держим флаг в синхроне. */
 function syncNativeEnabled(): void {
   const native = plugin();
   if (!native?.setEnabled) return;
-  void Promise.resolve(native.setEnabled({ enabled })).catch(() => undefined);
+  void Promise.resolve(native.setEnabled({ enabled: enabled && snapshot.info?.widgetProtocol === 1 })).catch(() => undefined);
 }
 
 /**
@@ -156,24 +141,8 @@ export function phoneAgentSupportsModel(model: string): boolean {
 
 /** Слать ли `usePhone: true` в запросе задачи для выбранной модели. */
 export function shouldUsePhone(model: string): boolean {
-  return isPhoneAgentAvailable() && enabled && phoneAgentSupportsModel(model);
-}
-
-export function isPhoneOnboardingPending(): boolean {
-  if (!isPhoneAgentAvailable()) return false;
-  try {
-    return localStorage.getItem(ONBOARDED_KEY) !== '1';
-  } catch {
-    return false;
-  }
-}
-
-export function markPhoneOnboarded(): void {
-  try {
-    localStorage.setItem(ONBOARDED_KEY, '1');
-  } catch {
-    // ignore
-  }
+  return enabled && snapshot.registered && snapshot.info?.widgetProtocol === 1 && phoneAgentSupportsModel(model)
+    && isWidgetForeground();
 }
 
 // ── состояние для UI ──────────────────────────────────────────────────────────────────────────
@@ -255,9 +224,13 @@ async function handlePhoneTool(raw: unknown): Promise<void> {
   const connectionId = signalrService.connectionId;
   if (!call || !connectionId || !dedupe.claim(call.callId)) return;
   const native = plugin();
-  if (!native || !enabled) {
+  // The host may be an older APK. A tool name from a server/model is never itself permission.
+  const allowed = () => call.tool === WIDGET_TOOL && enabled && snapshot.info?.widgetProtocol === 1
+    && snapshot.registered && !!currentAuth && isWidgetForeground()
+    && signalrService.connectionId === connectionId;
+  if (!native || !allowed()) {
     await sendResult(call.callId, connectionId, {
-      output: native ? 'Агент телефона выключен в настройках приложения' : 'Плагин телефона недоступен в этой версии приложения',
+      output: 'Этот вызов недоступен. Поддерживается только предпросмотр виджета в открытом приложении.',
       isError: true,
     });
     return;
@@ -266,7 +239,7 @@ async function handlePhoneTool(raw: unknown): Promise<void> {
   const active = { started: false, cancelRequested: false };
   activeTools.set(call.callId, active);
   const execution = Promise.resolve().then(() => {
-    if (active.cancelRequested || !enabled) {
+    if (active.cancelRequested || !allowed()) {
       return { output: 'Вызов отменён до запуска.', isError: true };
     }
     active.started = true;
@@ -279,7 +252,7 @@ async function handlePhoneTool(raw: unknown): Promise<void> {
   });
 
   try {
-    const timeout = INTERACTIVE_TOOLS.has(call.tool) ? INTERACTIVE_TOOL_TIMEOUT_MS : TOOL_TIMEOUT_MS;
+    const timeout = INTERACTIVE_TOOL_TIMEOUT_MS;
     const first = await withTimeout(execution, timeout, call.tool, () => requestNativeCancel(call.callId));
     if (!await sendResult(call.callId, connectionId, first)) return;
     if (first.isError && first.output.startsWith(DEVICE_OUTCOME_UNKNOWN)) {
@@ -297,14 +270,6 @@ async function handlePhoneTool(raw: unknown): Promise<void> {
 let registerInFlight: Promise<void> | null = null;
 let registerAgain = false;
 
-async function readPhoneProfile(native: PhoneAgentPlugin): Promise<{ info: PhoneInfo | null; permissions: PhonePermissions }> {
-  const [info, perms] = await Promise.all([
-    native.info().catch(() => null),
-    native.permissions().then((r) => r.permissions).catch(() => ({}) as PhonePermissions),
-  ]);
-  return { info, permissions: perms };
-}
-
 /** RegisterPhone: после каждого (пере)подключения хаба и при смене разрешений. Склеивает частые вызовы. */
 export function registerPhone(): Promise<void> {
   if (registerInFlight) {
@@ -317,20 +282,20 @@ export function registerPhone(): Promise<void> {
         registerAgain = false;
         const native = plugin();
         if (!native) return;
-        const { info, permissions } = await readPhoneProfile(native);
-        patchState({ info: info ?? snapshot.info, permissions });
-        if (!signalrService.isConnected) return;
-        const payload = JSON.stringify({
-          model: info?.model ?? '',
-          manufacturer: info?.manufacturer ?? '',
-          androidVersion: info?.androidVersion ?? '',
-          sdk: info?.sdk ?? 0,
-          appVersion: info?.appVersion ?? '',
-          permissions,
-        });
+        const auth = currentAuth;
+        const connectionId = signalrService.connectionId;
+        // Never send model/manufacturer/permissions. Old APKs may still provide broad
+        // device tools: disable that dispatcher and do not advertise widget capability.
+        const info = await native.info().catch(() => null);
+        patchState({ info });
+        syncNativeEnabled();
+        if (!signalrService.isConnected || signalrService.connectionId !== connectionId || currentAuth !== auth) continue;
+        const available = !!auth && enabled && info?.widgetProtocol === 1;
         try {
-          const ok = await signalrService.invokeIfConnected<boolean>(HubMethods.RegisterPhone, payload);
-          patchState({ registered: ok !== false });
+          const ok = await signalrService.invokeIfConnected<boolean>(HubMethods.RegisterPhone,
+            available ? '{"widgetProtocol":1}' : '{}');
+          patchState({ registered: available && currentAuth === auth && enabled
+            && signalrService.connectionId === connectionId && ok === true });
           await reportForeground(true);
         } catch (error) {
           patchState({ registered: false });
@@ -345,15 +310,27 @@ export function registerPhone(): Promise<void> {
 }
 
 let lastForeground: boolean | null = null;
+let foregroundConnectionId: string | null = null;
+let foregroundRevision = 0;
+function isWidgetForeground(): boolean {
+  return appActive && document.visibilityState === 'visible' && !!foregroundConnectionId
+    && signalrService.connectionId === foregroundConnectionId;
+}
 
 async function reportForeground(force = false): Promise<void> {
   const foreground = document.visibilityState !== 'hidden' && appActive;
   if (!force && foreground === lastForeground) return;
   lastForeground = foreground;
+  foregroundConnectionId = null;
+  const revision = ++foregroundRevision;
+  const connectionId = signalrService.connectionId;
   try {
     await signalrService.invokeIfConnected(HubMethods.SetPhoneForeground, foreground);
+    if (revision === foregroundRevision && foreground && connectionId === signalrService.connectionId) {
+      foregroundConnectionId = connectionId;
+    }
   } catch {
-    lastForeground = null; // не дошло — при следующем подключении отправим заново
+    if (revision === foregroundRevision) lastForeground = null; // не дошло — при следующем подключении отправим заново
   }
 }
 
@@ -364,33 +341,22 @@ let appActive = true;
 export async function refreshPhonePermissions(): Promise<PhonePermissions> {
   const native = plugin();
   if (!native) return {};
-  const permissions = await native.permissions().then((r) => r.permissions);
+  if (snapshot.info?.widgetProtocol !== 1) return {};
+  const { permissions: { notifications } } = await native.permissions();
+  const permissions = { notifications };
   patchState({ permissions });
   return permissions;
 }
 
 export async function requestPhonePermission(permission: string): Promise<string> {
   const native = plugin();
-  if (!native) return 'unavailable';
+  if (!native || permission !== 'notifications') return 'unavailable';
   try {
     const { state } = await native.requestPermission({ permission });
     return state;
   } finally {
-    void refreshPhonePermissions().then(() => registerPhone()).catch(() => undefined);
+    void refreshPhonePermissions().catch(() => undefined);
     if (permission === 'notifications') wakePushRegistration();
-  }
-}
-
-export async function requestAllPhonePermissions(): Promise<PhonePermissions> {
-  const native = plugin();
-  if (!native) return {};
-  try {
-    const { permissions } = await native.requestAll();
-    patchState({ permissions });
-    return permissions;
-  } finally {
-    void registerPhone();
-    wakePushRegistration();
   }
 }
 
@@ -528,7 +494,12 @@ export function setPhoneAuth(token: string | null): void {
     // Re-read FCM in case the previous session had been idle during a rotation.
     lastPushReadAt = null;
   }
+  if (userIdFromToken(currentAuth) !== userIdFromToken(token)) {
+    activeTools.forEach((_, id) => requestNativeCancel(id));
+    patchState({ registered: false });
+  }
   currentAuth = token;
+  void registerPhone();
   void Promise.resolve(native.setAuth({ token })).catch(() => undefined);
   if (token) wakePushRegistration();
 }
@@ -612,13 +583,14 @@ export function startPhoneAgent(): void {
   signalrService.onStateChange((state) => {
     if (state !== 'connected') {
       lastForeground = null;
+      foregroundConnectionId = null;
+      ++foregroundRevision;
       if (snapshot.registered) patchState({ registered: false });
     }
   });
 
   listen('permissionsChanged', ((data: { permissions?: PhonePermissions }) => {
-    if (data?.permissions) patchState({ permissions: data.permissions });
-    void registerPhone();
+    if (data?.permissions) patchState({ permissions: { notifications: data.permissions.notifications } });
     wakePushRegistration();
   }) as (data: never) => void);
 
@@ -647,6 +619,5 @@ export function startPhoneAgent(): void {
   window.addEventListener('online', () => wakePushRegistration());
   wakePushRegistration();
 
-  void refreshPhonePermissions().catch(() => undefined);
-  void native.info().then((info) => patchState({ info }), () => undefined);
+  void registerPhone().then(() => refreshPhonePermissions()).catch(() => undefined);
 }

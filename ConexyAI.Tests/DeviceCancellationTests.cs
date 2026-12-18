@@ -55,21 +55,22 @@ internal static class DeviceCancellationTests
         var owner = Guid.NewGuid();
         var task = Guid.NewGuid();
         var bridge = new PhoneToolBridge(hub, NullLogger<PhoneToolBridge>.Instance, _ => TimeSpan.FromMilliseconds(100));
-        bridge.Register(owner, "phone", "{}");
-        const string args = """{"from":"notes.txt","to":"copy.txt"}""";
-        var first = bridge.ExecuteAsync(owner, task, "phone_file_copy", args, CancellationToken.None);
+        bridge.Register(owner, "phone", """{"widgetProtocol":1}""");
+        bridge.SetForeground(owner, "phone", true);
+        const string args = """{"title":"Hello","body":"Note"}""";
+        var first = bridge.ExecuteAsync(owner, task, "phone_widget_preview", args, CancellationToken.None);
         var sent = await hub.NextAsync(HubEvents.PhoneTool);
         var id = Guid.Parse(Field(sent, "callId")!);
         Assert((await first).OutcomeUnconfirmed, "no terminal outcome was observed");
         var cancellation = await hub.NextAsync(HubEvents.CancelPhoneTool);
         Assert(cancellation.Destination == "client:phone" && (Guid)cancellation.Args[0]! == id, "cancel original call");
-        Assert((await bridge.ExecuteAsync(owner, task, "phone_file_copy", args, CancellationToken.None)).OutcomeUnconfirmed,
+        Assert((await bridge.ExecuteAsync(owner, task, "phone_widget_preview", args, CancellationToken.None)).OutcomeUnconfirmed,
             "the same turn cannot resubmit a mutation");
 
         Assert(bridge.Complete("phone", id, "DEVICE_OUTCOME_UNKNOWN: work may have been partly applied", true),
             "the native cancellation does not confirm failure after possible state changes");
-        Assert(bridge.Complete("phone", id, "copy finished", false), "late terminal result from original connection");
-        Assert(!bridge.Complete("phone", id, "copy finished", false), "late result is consumed once");
+        Assert(bridge.Complete("phone", id, "WIDGET_PIN_REQUESTED", false), "late terminal result from original connection");
+        Assert(!bridge.Complete("phone", id, "WIDGET_PIN_REQUESTED", false), "late result is consumed once");
         await hub.NextAsync(HubEvents.OnDeviceCallState, "completed");
         Assert(hub.Sent.Count(e => e.Method == HubEvents.PhoneTool) == 1, "there is no automatic replay");
     }
@@ -80,11 +81,12 @@ internal static class DeviceCancellationTests
         var owner = Guid.NewGuid();
         var task = Guid.NewGuid();
         var bridge = new PhoneToolBridge(hub, NullLogger<PhoneToolBridge>.Instance);
-        bridge.Register(owner, "phone", "{}");
-        const string args = """{"from":"notes.txt","to":"copy.txt"}""";
-        var first = bridge.ExecuteAsync(owner, task, "phone_file_copy", args, CancellationToken.None);
+        bridge.Register(owner, "phone", """{"widgetProtocol":1}""");
+        bridge.SetForeground(owner, "phone", true);
+        const string args = """{"title":"Hello","body":"Note"}""";
+        var first = bridge.ExecuteAsync(owner, task, "phone_widget_preview", args, CancellationToken.None);
         var id = Guid.Parse(Field(await hub.NextAsync(HubEvents.PhoneTool), "callId")!);
-        Assert(bridge.Complete("phone", id, "Тайм-аут: инструмент phone_file_copy не ответил за 120 с", true),
+        Assert(bridge.Complete("phone", id, "Тайм-аут: инструмент phone_widget_preview не ответил за 120 с", true),
             "legacy timer is accepted as an interim result");
         Assert((await first).OutcomeUnconfirmed, "legacy timeouts are conservatively fenced");
         await hub.NextAsync(HubEvents.OnDeviceCallState, "unknown");

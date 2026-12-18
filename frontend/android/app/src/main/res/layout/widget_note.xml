@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/note_root" android:layout_width="match_parent"
+    android:layout_height="match_parent" android:orientation="vertical"
+    android:padding="14dp" android:background="#F2ECDE">
+    <TextView android:id="@+id/note_title" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="@string/widget_note_label"
+        android:maxLines="2" android:ellipsize="end" android:textStyle="bold"
+        android:textSize="17sp" android:textColor="#232823" />
+    <TextView android:id="@+id/note_body" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:layout_marginTop="5dp"
+        android:maxLines="6" android:ellipsize="end" android:text="@string/widget_note_empty"
+        android:textSize="14sp" android:textColor="#232823" />
+</LinearLayout>

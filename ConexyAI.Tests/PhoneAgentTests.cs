@@ -27,12 +27,12 @@ internal static class PhoneAgentTests
         TestRegistry.Add("phone: a result from another connection is rejected, the right one completes the call", ResultOwnershipAsync);
         TestRegistry.Add("phone: offline, dropped connection, bad arguments and timeout give clear errors", OfflineAsync);
         TestRegistry.Add("phone: WaitForOnline wakes on registration", WaitForOnlineAsync);
-        TestRegistry.Add("phone approvals: approve / deny / timeout", ApprovalOutcomesAsync);
-        TestRegistry.Add("phone approvals: decision is idempotent and owner-checked", ApprovalIdempotentAsync);
-        TestRegistry.Add("phone approvals: confirm push only when the app is not on screen", ApprovalPushAsync);
-        TestRegistry.Add("phone approvals: dismiss push when decided outside the notification or on timeout", DismissAsync);
-        TestRegistry.Add("phone tools: every contract tool has a schema and the right R/C/D class", CatalogAsync);
-        TestRegistry.Add("phone tools: arguments are validated and normalized against the schema", ArgumentsAsync);
+        TestRegistry.Add("phone: removed remote controls never dispatch to a current or stale client", RetiredDispatchAsync);
+        TestRegistry.Add("phone: an obsolete remote confirmation cannot pin a widget or authorize a PC", RetiredDecisionsAsync);
+        TestRegistry.Add("phone: a background phone cannot receive preview requests", NoBackgroundPreviewAsync);
+        TestRegistry.Add("phone: arbitrary client results are not passed to the model", WidgetResultAsync);
+        TestRegistry.Add("phone tools: only the bounded local widget schema is advertised", CatalogAsync);
+        TestRegistry.Add("phone tools: widget arguments refuse unknown fields, duplicates and over-limit text", ArgumentsAsync);
         TestRegistry.Add("phone tools: image output is parsed and bounded", ImageOutputAsync);
         TestRegistry.Add("phone notifier: phone_needed after the wait, completed only in background", NotifierAsync);
         TestRegistry.Add("mobile: push tokens are deduplicated and capped per user", TokensAsync);
@@ -45,35 +45,26 @@ internal static class PhoneAgentTests
     private static PhoneToolBridge NewBridge(RecordingHubContext? hub = null, Func<string, TimeSpan>? timeout = null) =>
         new(hub ?? new RecordingHubContext(), NullLogger<PhoneToolBridge>.Instance, timeout);
 
-    private const string Info =
-        """{"model":"Pixel 8","manufacturer":"Google","androidVersion":"15","sdk":35,"appVersion":"1.2.3","permissions":{"photos":"granted","camera":"denied","bogus":"granted","location":"hacked"}}""";
+    private const string Info = """{"widgetProtocol":1}""";
+    private const string Widget = PhoneToolCatalog.Preview;
+    private const string Args = """{"title":"Test","body":"Note"}""";
 
     private static Task RegistrationAsync()
     {
         var bridge = NewBridge();
         var user = Guid.NewGuid();
-        Assert(!bridge.IsOnline(user) && bridge.GetInfo(user) is null, "no phone yet");
-
-        Assert(bridge.Register(user, "c1", Info), "registered");
-        var info = bridge.GetInfo(user)!;
-        Assert(info is { Model: "Pixel 8", Manufacturer: "Google", AndroidVersion: "15", Sdk: 35 }, "info parsed");
-        Assert(info.Permissions.Count == 2 && info.Permissions["photos"] == "granted" && info.Permissions["camera"] == "denied",
-            "unknown permissions and states are dropped");
-        Assert(bridge.IsOnline(user) && bridge.IsPhoneConnection(user, "c1"), "online after register");
-        Assert(!bridge.IsPhoneConnection(Guid.NewGuid(), "c1"), "connection belongs to its user only");
-
-        Assert(!bridge.IsForeground(user), "background by default");
-        Assert(bridge.SetForeground(user, "c1", true) && bridge.IsForeground(user), "foreground set");
-        Assert(!bridge.SetForeground(user, "other", false) && bridge.IsForeground(user), "foreign connection cannot change it");
+        foreach (var invalid in new[] { "{}", """{"model":"Old phone"}""", """{"widgetProtocol":0}""",
+            """{"widgetProtocol":1,"permissions":{"photos":"granted"}}""", """{"widgetProtocol":1,"widgetProtocol":2}""",
+            "null", """{"widgetProtocol":"1"}""" })
+            Assert(!bridge.Register(user, "legacy", invalid) && !bridge.IsOnline(user), "only the explicit widget capability can register");
+        Assert(bridge.Register(user, "c1", Info) && bridge.GetInfo(user)?.WidgetProtocol == 1, "registered");
+        Assert(bridge.IsOnline(user) && !bridge.IsForeground(user), "default is background");
+        Assert(!bridge.IsPhoneConnection(Guid.NewGuid(), "c1"), "wrong owner");
+        Assert(!bridge.SetForeground(user, "other", true), "other connection cannot change state");
+        Assert(bridge.SetForeground(user, "c1", true) && bridge.IsForeground(user), "visible");
         bridge.Register(user, "c1", Info);
-        Assert(bridge.IsForeground(user), "re-registration keeps the foreground flag");
-
-        bridge.Register(Guid.NewGuid(), "x", "not json");
-        Assert(PhoneToolBridge.ParseInfo("not json").Model.Length == 0, "broken json — empty info");
-        Assert(PhoneToolBridge.ParseInfo("{\"model\":\"A\\u0007B\"}").Model == "AB", "control chars stripped");
-
-        bridge.Unregister("c1");
-        Assert(!bridge.IsOnline(user) && !bridge.IsForeground(user), "offline after unregister, never foreground");
+        Assert(bridge.IsForeground(user), "re-registration retains state");
+        Assert(!bridge.Register(user, "c1", "{}") && !bridge.IsOnline(user), "opt-out clears a previous registration");
         return Task.CompletedTask;
     }
 
@@ -100,18 +91,17 @@ internal static class PhoneAgentTests
         var user = Guid.NewGuid();
         bridge.Register(user, "phone-1", Info);
 
-        var run = bridge.ExecuteAsync(user, Guid.NewGuid(), "phone_launch_app", "{\"package\":\"com.x\",\"evil\":1}", CancellationToken.None);
+        bridge.SetForeground(user, "phone-1", true);
+        var run = bridge.ExecuteAsync(user, Guid.NewGuid(), Widget, Args, CancellationToken.None);
         var call = await WaitForCallAsync(hub);
-        Assert(call.Tool == "phone_launch_app", "tool in the event");
-        Assert(call.Arguments == "{\"package\":\"com.x\"}", $"only schema fields reach the phone, got {call.Arguments}");
-
+        Assert(call.Tool == Widget && call.Arguments == Args, "only validated declarative parameters");
         var callId = Guid.Parse(call.CallId);
         Assert(!bridge.Complete("someone-else", callId, "hacked", false), "a result from another connection is rejected");
         Assert(!run.IsCompleted, "the call is still waiting after the bad result");
         Assert(!bridge.Complete("phone-1", Guid.NewGuid(), "x", false), "an unknown callId is rejected");
-        Assert(bridge.Complete("phone-1", callId, "ok", false), "the phone's own result is accepted");
+        Assert(bridge.Complete("phone-1", callId, "WIDGET_PIN_REQUESTED", false), "the phone's own result is accepted");
         var outcome = await run;
-        Assert(outcome is { Output: "ok", IsError: false }, "outcome returned");
+        Assert(!outcome.IsError && outcome.Output.Contains("не подтверждено"), "outcome returned");
         Assert(!bridge.Complete("phone-1", callId, "again", false), "a result cannot be delivered twice");
     }
 
@@ -119,32 +109,23 @@ internal static class PhoneAgentTests
     {
         var bridge = NewBridge();
         var user = Guid.NewGuid();
-        var offline = await bridge.ExecuteAsync(user, Guid.NewGuid(), "phone_device_info", "{}", CancellationToken.None);
-        Assert(offline.IsError && offline.Output.StartsWith(PhoneToolBridge.OfflinePrefix, StringComparison.Ordinal), "offline error");
-
-        var bad = await bridge.ExecuteAsync(user, Guid.NewGuid(), "phone_launch_app", "{}", CancellationToken.None);
-        Assert(bad.IsError && bad.Output.Contains("package"), "missing required argument is reported before anything is sent");
-        var unknown = await bridge.ExecuteAsync(user, Guid.NewGuid(), "phone_hack", "{}", CancellationToken.None);
-        Assert(unknown.IsError, "unknown tool refused");
-
+        var offline = await bridge.ExecuteAsync(user, Guid.NewGuid(), Widget, Args, CancellationToken.None);
+        Assert(offline.IsError && offline.Output.StartsWith(PhoneToolBridge.OfflinePrefix), "offline");
+        Assert((await bridge.ExecuteAsync(user, Guid.NewGuid(), Widget, "{}", CancellationToken.None)).IsError, "missing args rejected");
         var hub = new RecordingHubContext();
         var b2 = NewBridge(hub);
         b2.Register(user, "p", Info);
-        var run = b2.ExecuteAsync(user, Guid.NewGuid(), "phone_battery_report", "{}", CancellationToken.None);
+        b2.SetForeground(user, "p", true);
+        var run = b2.ExecuteAsync(user, Guid.NewGuid(), Widget, Args, CancellationToken.None);
         await WaitForCallAsync(hub);
         b2.Unregister("p");
         var dropped = await run;
-        Assert(dropped.IsError && dropped.Output.StartsWith(PhoneToolBridge.OfflinePrefix, StringComparison.Ordinal),
-            "a dropped connection ends the pending call with the offline error");
-
-        var b3 = NewBridge(new RecordingHubContext(), _ => TimeSpan.FromMilliseconds(150));
+        Assert(dropped.IsError, "disconnection ends the pending call");
+        var b3 = NewBridge(timeout: _ => TimeSpan.FromMilliseconds(150));
         b3.Register(user, "p", Info);
-        var timedOut = await b3.ExecuteAsync(user, Guid.NewGuid(), "phone_battery_report", "{}", CancellationToken.None);
-        Assert(timedOut.IsError && timedOut.Output.Contains("не ответил"), "timeout error");
-
-        Assert(PhoneToolCatalog.TimeoutFor("phone_gallery_pick") == TimeSpan.FromMinutes(10)
-               && PhoneToolCatalog.TimeoutFor("phone_request_permission") == TimeSpan.FromMinutes(10)
-               && PhoneToolCatalog.TimeoutFor("phone_tap") == TimeSpan.FromMinutes(5), "per-tool timeouts");
+        b3.SetForeground(user, "p", true);
+        var timedOut = await b3.ExecuteAsync(user, Guid.NewGuid(), Widget, Args, CancellationToken.None);
+        Assert(timedOut.OutcomeUnconfirmed, "no acknowledgement cannot be reported as a successful pin");
     }
 
     private static async Task WaitForOnlineAsync()
@@ -161,51 +142,6 @@ internal static class PhoneAgentTests
     }
 
     // ---- approvals ----
-
-    private sealed class FakePending : IPendingActionService
-    {
-        private sealed record Waiter(TaskCompletionSource<bool> Tcs, Guid UserId);
-        private readonly ConcurrentDictionary<Guid, Waiter> _waiters = new();
-        public List<(Guid ActionId, string Command, bool Dangerous, string? Description)> Created { get; } = new();
-
-        public async Task<bool> WaitForDecisionAsync(Guid actionId, Guid userId, Guid chatId, Guid taskId, string command,
-            string workingDirectory, bool isDangerous, CancellationToken ct, string? description = null)
-        {
-            var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _waiters[actionId] = new Waiter(tcs, userId);
-            lock (Created)
-                Created.Add((actionId, command, isDangerous, description));
-            using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
-            try { return await tcs.Task; }
-            finally { _waiters.TryRemove(actionId, out _); }
-        }
-
-        public Task<bool> ConfirmActionAsync(Guid actionId, Guid userId, bool approved, bool approveAll, CancellationToken ct)
-        {
-            if (_waiters.TryGetValue(actionId, out var w) && w.UserId == userId && _waiters.TryRemove(actionId, out _))
-                return Task.FromResult(w.Tcs.TrySetResult(approved));
-            return Task.FromResult(false);
-        }
-
-        public bool IsTaskAutoApproved(Guid taskId) => true; // телефон не должен обращаться к «разрешить всё»
-        public void SetTaskAutoApproval(Guid taskId, bool enabled) { }
-
-        // APPROVAL_CANCEL: телефонные подтверждения отменяются тем же сервисом; здесь отмен нет.
-        public int CancelChat(Guid chatId) => 0;
-        public int CancelTask(Guid taskId) => 0;
-
-        public async Task<Guid> WaitForCreatedAsync(int count = 1)
-        {
-            for (var i = 0; i < 300; i++)
-            {
-                lock (Created)
-                    if (Created.Count >= count)
-                        return Created[count - 1].ActionId;
-                await Task.Delay(10);
-            }
-            throw new InvalidOperationException("approval was not requested");
-        }
-    }
 
     private sealed class FakePush : IPushService
     {
@@ -234,173 +170,12 @@ internal static class PhoneAgentTests
         }
     }
 
-    private static (PhoneApprovalService Service, FakePending Pending, FakePush Push, PhoneToolBridge Bridge) NewApprovals(TimeSpan? timeout = null)
+    private static async Task RetiredDispatchAsync()
     {
-        var pending = new FakePending();
-        var push = new FakePush();
-        var bridge = NewBridge();
         var hub = new RecordingHubContext();
-        var service = new PhoneApprovalService(pending, bridge, push, hub,
-            NullLogger<PhoneApprovalService>.Instance,
-            new UserQuestionService(hub, NullLogger<UserQuestionService>.Instance), timeout);
-        return (service, pending, push, bridge);
-    }
-
-    private const string DeleteArgs = "{\"path\":\"/storage/emulated/0/DCIM/a.jpg\"}";
-
-    private static async Task ApprovalOutcomesAsync()
-    {
-        var (service, pending, _, _) = NewApprovals();
+        var bridge = NewBridge(hub);
         var user = Guid.NewGuid();
-        var task = Guid.NewGuid();
-
-        var approve = service.RequestApprovalAsync(user, task, task, "phone_clear_cache", "{\"package\":\"com.foo\"}", CancellationToken.None);
-        var id1 = await pending.WaitForCreatedAsync(1);
-        Assert(await service.DecideAsync(user, id1, true, CancellationToken.None) == PhoneDecisionResult.Applied, "decision applied");
-        Assert(await approve == PhoneApprovalOutcome.Approved, "approved");
-        Assert(pending.Created[0].Command.Contains("Очистить кэш") && !pending.Created[0].Dangerous, "title, not dangerous for C");
-
-        var deny = service.RequestApprovalAsync(user, task, task, "phone_file_delete", DeleteArgs, CancellationToken.None);
-        var id2 = await pending.WaitForCreatedAsync(2);
-        Assert(pending.Created[1].Dangerous && pending.Created[1].Command.Contains("/storage/emulated/0/DCIM/a.jpg"), "D is dangerous with a readable title");
-        await service.DecideAsync(user, id2, false, CancellationToken.None);
-        Assert(await deny == PhoneApprovalOutcome.Denied, "denied");
-
-        var (fast, fastPending, _, _) = NewApprovals(TimeSpan.FromMilliseconds(150));
-        var timeout = await fast.RequestApprovalAsync(user, task, task, "phone_uninstall_app", "{\"package\":\"com.foo\"}", CancellationToken.None);
-        Assert(timeout == PhoneApprovalOutcome.TimedOut, "no answer in time is a refusal");
-        var late = await fast.DecideAsync(user, fastPending.Created[0].ActionId, true, CancellationToken.None);
-        Assert(late == PhoneDecisionResult.AlreadyResolved, "a late decision after the timeout has no effect");
-
-        using var cts = new CancellationTokenSource();
-        var cancelled = service.RequestApprovalAsync(user, task, task, "phone_file_mkdir", "{\"path\":\"a\"}", cts.Token);
-        await pending.WaitForCreatedAsync(3);
-        cts.Cancel();
-        var threw = false;
-        try { await cancelled; } catch (OperationCanceledException) { threw = true; }
-        Assert(threw, "stopping the task cancels the wait");
-    }
-
-    private static async Task ApprovalIdempotentAsync()
-    {
-        var (service, pending, _, _) = NewApprovals();
-        var user = Guid.NewGuid();
-        var task = Guid.NewGuid();
-        var run = service.RequestApprovalAsync(user, task, task, "phone_force_stop_app", "{\"package\":\"com.foo\"}", CancellationToken.None);
-        var id = await pending.WaitForCreatedAsync();
-
-        Assert(await service.DecideAsync(Guid.NewGuid(), id, true, CancellationToken.None) == PhoneDecisionResult.NotFound,
-            "another user cannot decide (and does not learn the action exists)");
-        Assert(!run.IsCompleted, "a foreign decision changes nothing");
-        Assert(await service.DecideAsync(user, Guid.NewGuid(), true, CancellationToken.None) == PhoneDecisionResult.NotFound, "unknown action");
-
-        Assert(await service.DecideAsync(user, id, false, CancellationToken.None) == PhoneDecisionResult.Applied, "owner decides");
-        Assert(await run == PhoneApprovalOutcome.Denied, "denied");
-        Assert(await service.DecideAsync(user, id, true, CancellationToken.None) == PhoneDecisionResult.AlreadyResolved, "second decision — conflict");
-        Assert(await service.DecideAsync(Guid.NewGuid(), id, true, CancellationToken.None) == PhoneDecisionResult.NotFound,
-            "a foreign user still sees nothing for a resolved action");
-    }
-
-    private static async Task ApprovalPushAsync()
-    {
-        var (service, pending, push, bridge) = NewApprovals();
-        var user = Guid.NewGuid();
-        var task = Guid.NewGuid();
-        var chat = Guid.NewGuid();
-
-        // Телефон офлайн — push обязателен.
-        var run = service.RequestApprovalAsync(user, task, chat, "phone_uninstall_app", "{\"package\":\"com.foo\"}", CancellationToken.None);
-        var id = await pending.WaitForCreatedAsync();
-        var data = await push.WaitForAsync("confirm");
-        Assert(data is not null, "confirm push when the phone is offline");
-        Assert(data!["actionId"] == id.ToString() && data["taskId"] == task.ToString() && data["chatId"] == chat.ToString(), "push ids match");
-        Assert(data["dangerous"] == "true" && data["title"].Contains("com.foo"), "dangerous flag and title");
-        await service.DecideAsync(user, id, true, CancellationToken.None);
-        await run;
-
-        // Приложение на экране — только карточка в приложении.
-        bridge.Register(user, "c", Info);
-        bridge.SetForeground(user, "c", true);
-        var run2 = service.RequestApprovalAsync(user, task, chat, "phone_clear_cache", "{}", CancellationToken.None);
-        var id2 = await pending.WaitForCreatedAsync(2);
-        await Task.Delay(100);
-        Assert(push.Sent.Count == 1, "no second push while the app is on screen");
-        await service.DecideAsync(user, id2, true, CancellationToken.None);
-        await run2;
-
-        // В фоне — снова push, и он не dangerous для C.
-        bridge.SetForeground(user, "c", false);
-        var run3 = service.RequestApprovalAsync(user, task, chat, "phone_clear_cache", "{}", CancellationToken.None);
-        var id3 = await pending.WaitForCreatedAsync(3);
-        for (var i = 0; i < 100 && push.Sent.Count < 2; i++)
-            await Task.Delay(10);
-        Assert(push.Sent.Count == 2 && push.Sent.Last()["dangerous"] == "false", "background — push again, C is not dangerous");
-        await service.DecideAsync(user, id3, false, CancellationToken.None);
-        await run3;
-    }
-
-    private static async Task DismissAsync()
-    {
-        var user = Guid.NewGuid();
-        var task = Guid.NewGuid();
-        var chat = Guid.NewGuid();
-        const string args = "{\"package\":\"com.foo\"}";
-
-        // Решение в вебе/приложении (хаб → IPendingActionService) — уведомление нужно убрать, и после confirm.
-        var (service, pending, push, _) = NewApprovals();
-        var run = service.RequestApprovalAsync(user, task, chat, "phone_clear_cache", args, CancellationToken.None);
-        var id = await pending.WaitForCreatedAsync();
-        Assert(await push.WaitForAsync("confirm") is not null, "confirm push was sent");
-        Assert(await pending.ConfirmActionAsync(id, user, true, false, CancellationToken.None), "hub decision applied");
-        Assert(await run == PhoneApprovalOutcome.Approved, "approved via hub");
-        var dismiss = await push.WaitForAsync("dismiss");
-        Assert(dismiss is not null && dismiss["actionId"] == id.ToString() && dismiss.Count == 2, "dismiss carries only type and actionId");
-        Assert(push.Sent.Select(d => d["type"]).SequenceEqual(new[] { "confirm", "dismiss" }), "dismiss goes after confirm");
-
-        // Решение из самого уведомления (REST) — система уже закрыла его, dismiss не нужен.
-        (service, pending, push, _) = NewApprovals();
-        run = service.RequestApprovalAsync(user, task, chat, "phone_clear_cache", args, CancellationToken.None);
-        id = await pending.WaitForCreatedAsync();
-        await push.WaitForAsync("confirm");
-        Assert(await service.DecideAsync(user, id, false, CancellationToken.None) == PhoneDecisionResult.Applied, "REST decision applied");
-        Assert(await run == PhoneApprovalOutcome.Denied, "denied via the notification");
-        await Task.Delay(150);
-        Assert(push.Sent.All(d => d["type"] != "dismiss"), "no dismiss after a decision made in the notification");
-
-        // Таймаут — уведомление устарело.
-        (service, pending, push, _) = NewApprovals(TimeSpan.FromMilliseconds(150));
-        Assert(await service.RequestApprovalAsync(user, task, chat, "phone_clear_cache", args, CancellationToken.None) == PhoneApprovalOutcome.TimedOut, "timed out");
-        dismiss = await push.WaitForAsync("dismiss");
-        Assert(dismiss is not null && dismiss["actionId"] == pending.Created[0].ActionId.ToString(), "dismiss after the timeout");
-
-        // Приложение на экране — confirm-pushа не было, значит и dismiss не нужен.
-        (service, pending, push, var bridge) = NewApprovals();
-        bridge.Register(user, "c", Info);
-        bridge.SetForeground(user, "c", true);
-        run = service.RequestApprovalAsync(user, task, chat, "phone_clear_cache", args, CancellationToken.None);
-        id = await pending.WaitForCreatedAsync();
-        await pending.ConfirmActionAsync(id, user, true, false, CancellationToken.None);
-        await run;
-        await Task.Delay(150);
-        Assert(push.Sent.IsEmpty, "foreground app: neither confirm nor dismiss");
-
-        // Нет зарегистрированных токенов (FCM ничего не принял) — убирать нечего.
-        (service, pending, push, _) = NewApprovals();
-        push.Result = 0;
-        run = service.RequestApprovalAsync(user, task, chat, "phone_clear_cache", args, CancellationToken.None);
-        id = await pending.WaitForCreatedAsync();
-        await push.WaitForAsync("confirm");
-        await pending.ConfirmActionAsync(id, user, true, false, CancellationToken.None);
-        await run;
-        await Task.Delay(150);
-        Assert(push.Sent.Select(d => d["type"]).SequenceEqual(new[] { "confirm" }), "no tokens: no dismiss");
-    }
-
-    // ---- catalog ----
-
-    private static Task CatalogAsync()
-    {
-        var expected = new[]
+        string[] retired =
         {
             "phone_device_info", "phone_permissions", "phone_request_permission", "phone_apps_list", "phone_battery_report",
             "phone_storage_report", "phone_open_settings", "phone_launch_app", "phone_open_url", "phone_uninstall_app",
@@ -410,61 +185,73 @@ internal static class PhoneAgentTests
             "phone_file_write", "phone_file_mkdir", "phone_file_copy", "phone_file_move", "phone_file_delete",
             "phone_share", "phone_clipboard_set",
         };
-        var names = PhoneToolCatalog.All.Select(t => t.Name).ToList();
-        Assert(names.OrderBy(n => n).SequenceEqual(expected.OrderBy(n => n)), $"the catalog matches the contract table, got {names.Count}");
-        Assert(names.Distinct().Count() == names.Count, "no duplicates");
-
-        foreach (var schema in PhoneToolCatalog.Schemas())
+        foreach (var client in new[] { "{}", Info })
         {
-            using var doc = JsonDocument.Parse(JsonSerializer.Serialize(schema));
-            var fn = doc.RootElement.GetProperty("function");
-            var name = fn.GetProperty("name").GetString()!;
-            Assert(doc.RootElement.GetProperty("type").GetString() == "function", $"{name}: function schema");
-            Assert(fn.GetProperty("description").GetString()!.Length > 20, $"{name}: description");
-            var p = fn.GetProperty("parameters");
-            Assert(p.GetProperty("type").GetString() == "object" && p.TryGetProperty("properties", out _), $"{name}: object parameters");
+            bridge.Register(user, "p", client);
+            bridge.SetForeground(user, "p", true);
+            foreach (var tool in retired)
+                Assert(!PhoneToolCatalog.IsPhoneTool(tool) && (await bridge.ExecuteAsync(user, Guid.NewGuid(),tool, Args, default)).IsError, tool);
         }
+        Assert(!hub.Sent.Any(s => s.Method == HubEvents.PhoneTool), "no retired tool crossed the bridge");
+    }
 
-        var confirm = new[] { "phone_clear_cache", "phone_force_stop_app", "phone_set_wallpaper", "phone_file_write", "phone_file_mkdir", "phone_file_copy", "phone_file_move" };
-        var dangerous = new[] { "phone_uninstall_app", "phone_file_delete" };
-        foreach (var name in expected)
+    private static async Task RetiredDecisionsAsync()
+    {
+        var hub = new RecordingHubContext();
+        var service = new PhoneApprovalService(new UserQuestionService(hub, NullLogger<UserQuestionService>.Instance));
+        foreach (var approve in new[] { true, false })
+            Assert(await service.DecideAsync(Guid.NewGuid(), Guid.NewGuid(), approve, default) == PhoneDecisionResult.NotFound,
+                "old notifications are inert");
+        Assert(!hub.Sent.Any(), "no device event");
+    }
+
+    private static async Task NoBackgroundPreviewAsync()
+    {
+        var hub = new RecordingHubContext();
+        var bridge = NewBridge(hub);
+        var owner = Guid.NewGuid();
+        bridge.Register(owner, "p", Info);
+        Assert((await bridge.ExecuteAsync(owner, Guid.NewGuid(), Widget, Args, default)).IsError && !hub.Sent.Any(), "no background preview");
+    }
+
+    private static async Task WidgetResultAsync()
+    {
+        foreach (var reply in new[] { "arbitrary device data", "IMAGE_BASE64:test", "WIDGET_CANCELLED" })
         {
-            var want = dangerous.Contains(name) ? PhoneToolClass.Dangerous : confirm.Contains(name) ? PhoneToolClass.Confirm : PhoneToolClass.Read;
-            Assert(PhoneToolCatalog.Classify(name) == want, $"{name}: class {want}");
-            Assert(PhoneToolCatalog.Label(name).EndsWith("…"), $"{name}: status label");
+            var hub = new RecordingHubContext();
+            var bridge = NewBridge(hub);
+            var user = Guid.NewGuid();
+            bridge.Register(user, "p", Info);
+            bridge.SetForeground(user, "p", true);
+            var run = bridge.ExecuteAsync(user, Guid.NewGuid(), Widget, Args, default);
+            var call = await WaitForCallAsync(hub);
+            bridge.Complete("p", Guid.Parse(call.CallId), reply, false);
+            var result = await run;
+            Assert(reply == "WIDGET_CANCELLED" ? result.Output.StartsWith("USER_REJECTED") : result.IsError && !result.Output.Contains(reply), "bounded outcome");
         }
-        Assert(PhoneToolCatalog.Classify("phone_unknown") == PhoneToolClass.Dangerous, "unknown tools are never treated as read-only");
-        Assert(!PhoneToolCatalog.IsPhoneTool("bash") && !PhoneToolCatalog.IsPhoneTool("phone_unknown") && PhoneToolCatalog.IsPhoneTool("phone_tap"), "IsPhoneTool");
+    }
 
-        var swipe = PhoneToolCatalog.Get("phone_apps_list")!;
-        Assert(swipe.Params.Single(x => x.Name == "sort").Enum!.SequenceEqual(new[] { "last_used", "size", "name", "foreground_time" }), "enum from the contract");
-        Assert(PhoneToolCatalog.Permissions.Length == 15 && PhoneToolCatalog.SettingsScreens.Length == 19, "permission and screen lists");
+    private static Task CatalogAsync()
+    {
+        var fn = JsonSerializer.SerializeToElement(PhoneToolCatalog.Schemas().Single()).GetProperty("function");
+        Assert(fn.GetProperty("name").GetString() == Widget, "single store-safe function");
+        var p = fn.GetProperty("parameters");
+        Assert(!p.GetProperty("additionalProperties").GetBoolean(), "no custom fields");
+        Assert(p.GetProperty("properties").EnumerateObject().Select(x => x.Name).Order().SequenceEqual(new[] {"body","style","title"}), "schema");
         return Task.CompletedTask;
     }
 
     private static Task ArgumentsAsync()
     {
-        bool Ok(string tool, string json, out string normalized, out string? error) =>
-            PhoneToolCatalog.TryNormalizeArguments(tool, json, out normalized, out error);
-
-        Assert(Ok("phone_permissions", "", out var n0, out _) && n0 == "{}", "empty arguments are an empty object");
-        Assert(!Ok("phone_launch_app", "{broken", out _, out var e1) && e1!.Contains("JSON"), "invalid JSON");
-        Assert(!Ok("phone_launch_app", "[1]", out _, out _), "array is not an object");
-        Assert(!Ok("phone_launch_app", "{\"package\":\"  \"}", out _, out _), "blank required string");
-        Assert(!Ok("phone_launch_app", "{\"package\":5}", out _, out _), "wrong type");
-        Assert(!Ok("phone_request_permission", "{\"permission\":\"root\"}", out _, out var e2) && e2!.Contains("camera"), "enum is enforced");
-        Assert(Ok("phone_request_permission", "{\"permission\":\"camera\"}", out var n1, out _) && n1 == "{\"permission\":\"camera\"}", "valid enum");
-        Assert(Ok("phone_tap", "{\"x\":10.4,\"y\":20,\"long_press\":true,\"extra\":\"x\"}", out var n2, out _)
-               && n2.Contains("\"x\":10") && !n2.Contains("extra"), "numbers normalized, unknown dropped");
-        Assert(!Ok("phone_tap", "{\"long_press\":\"yes\"}", out _, out _), "boolean type");
-        Assert(Ok("phone_file_write", "{\"path\":\"a.txt\",\"content\":\"\"}", out _, out _), "empty content is allowed");
-        Assert(!Ok("phone_file_write", "{\"path\":\"a.txt\",\"content\":\"" + new string('x', 200_001) + "\"}", out _, out _), "content cap");
-        Assert(Ok("phone_apps_list", "{\"limit\":null}", out var n3, out _) && n3 == "{}", "null optional is dropped");
-
-        var (title, _) = PhoneToolCatalog.Describe("phone_uninstall_app", "{\"package\":\"com.foo\"}");
-        Assert(title == "Удалить приложение com.foo", title);
-        Assert(PhoneToolCatalog.Describe("phone_clear_cache", "{}").Title == "Очистить кэш", "clear cache title");
-        Assert(PhoneToolCatalog.Describe("phone_file_delete", "{\"path\":\"/storage/x\",\"recursive\":true}").Details.Contains("содержимым"), "recursive delete warns");
+        foreach (var s in new[] { "{}", "{bad", "null", "[]", """{"title":"x","body":" "}""", """{"title":"x","body":"y","uri":"other"}""",
+            """{"title":"x","title":"y","body":"z"}""", """{"title":"x","body":"y","style":"else"}""", """{"title":"x","body":2}""",
+            """{"title":"x","body":"bad\u0000"}""", """{"title":"bad\nline","body":"hello"}""", """{"title":"a\u202eb","body":"note"}""",
+            """{"title":"ok","body":"\udc00"}""",
+            JsonSerializer.Serialize(new {title=new string('x',61),body="ok"}), JsonSerializer.Serialize(new {title="x",body=new string('x',241)}) })
+            Assert(!PhoneToolCatalog.TryNormalizeArguments(Widget,s,out _,out _), "reject malformed, excessive or non-declarative input");
+        var valid = JsonSerializer.Serialize(new {title=new string('A',60),body=new string('B',238)+"\n!",style="mint"});
+        Assert(PhoneToolCatalog.TryNormalizeArguments(Widget,valid,out var normalized,out _) &&
+            JsonDocument.Parse(normalized).RootElement.GetProperty("body").GetString()!.Length == 240, "bounds, style and plain multiline content");
         return Task.CompletedTask;
     }
 
@@ -539,9 +326,6 @@ internal static class PhoneAgentTests
     {
         public PhoneDecisionResult Result { get; set; }
         public (Guid User, Guid Action, bool Approved)? Last { get; private set; }
-
-        public Task<PhoneApprovalOutcome> RequestApprovalAsync(Guid userId, Guid taskId, Guid chatId, string tool, string normalizedArguments, CancellationToken ct) =>
-            Task.FromResult(PhoneApprovalOutcome.Approved);
 
         public Task<PhoneDecisionResult> DecideAsync(Guid userId, Guid actionId, bool approved, CancellationToken ct)
         {

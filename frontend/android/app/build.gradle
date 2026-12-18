@@ -33,8 +33,8 @@ android {
         applicationId "conexy.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 18
-        versionName "1.0.9"
+        versionCode 19
+        versionName "1.0.10"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -75,11 +75,10 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
-    // PHONE_AGENT: push (FCM), шифрованное хранение токена, EXIF-поворот фото.
+    // PHONE_AGENT: push (FCM), шифрованное хранение токена.
     implementation platform('com.google.firebase:firebase-bom:33.7.0')
     implementation 'com.google.firebase:firebase-messaging'
     implementation 'androidx.security:security-crypto:1.1.0-alpha06'
-    implementation 'androidx.exifinterface:exifinterface:1.3.7'
     implementation "androidx.activity:activity:$androidxActivityVersion"
     // BRIDGE_FAIL_CLOSED: MainActivity проверяет WebViewFeature.WEB_MESSAGE_LISTENER, чтобы не
     // регистрировать привилегированные плагины при откате моста Capacitor на addJavascriptInterface.

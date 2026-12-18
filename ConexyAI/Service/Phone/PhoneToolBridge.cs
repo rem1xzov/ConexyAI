@@ -10,14 +10,8 @@ namespace ConexyAI.Service.Phone;
 // Это отдельный мост рядом с DeviceToolBridge: телефон и ПК не вытесняют друг друга. Сервер ведёт
 // агентский цикл, а phone_* выполняет нативный плагин приложения: событие PhoneTool → PhoneToolResult.
 
-/// <summary>Сведения о подключённом телефоне — для промпта агента и подписи в UI.</summary>
-public sealed record PhoneInfo(
-    string Model,
-    string Manufacturer,
-    string AndroidVersion,
-    int Sdk,
-    string AppVersion,
-    IReadOnlyDictionary<string, string> Permissions);
+/// <summary>Only the version of the declarative widget protocol is retained.</summary>
+public sealed record PhoneInfo(int WidgetProtocol);
 
 public interface IPhoneToolBridge
 {
@@ -58,8 +52,6 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
         "НЕ повторяй вызов и не пробуй другие инструменты телефона — сразу сообщи пользователю, " +
         "что нужно открыть приложение на телефоне (и проверить интернет) и повторить задачу.";
 
-    private const int MaxOutputChars = 200_000;
-    private const int MaxImageChars = 12_000_000;
 
     private sealed record Phone(string ConnectionId, PhoneInfo Info, long Seq, bool Foreground);
 
@@ -73,7 +65,7 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
         {
             Phone? best = null;
             foreach (var p in ByConnection.Values)
-                if (best is null || p.Seq > best.Seq)
+                if (best is null || (p.Foreground && !best.Foreground) || (p.Foreground == best.Foreground && p.Seq > best.Seq))
                     best = p;
             return best;
         }
@@ -107,17 +99,22 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
 
     public bool IsForeground(Guid userId) => Active(userId)?.Foreground == true;
 
-    public bool IsPhoneConnection(Guid userId, string connectionId) =>
-        _phones.TryGetValue(userId, out var set) && set.ByConnection.ContainsKey(connectionId);
+    public bool IsPhoneConnection(Guid userId, string connectionId)
+    {
+        if (!_phones.TryGetValue(userId, out var set)) return false;
+        lock (set.Sync) return set.ByConnection.ContainsKey(connectionId);
+    }
 
     public PhoneInfo? GetInfo(Guid userId) => Active(userId)?.Info;
-
-    private bool RecentlySeen(Guid userId) =>
-        _phones.TryGetValue(userId, out var set) && DateTime.UtcNow - set.LastSeenAt < TimeSpan.FromSeconds(30);
 
     public bool Register(Guid userId, string connectionId, string? infoJson)
     {
         var info = ParseInfo(infoJson);
+        if (info is null)
+        {
+            Unregister(connectionId);
+            return false;
+        }
         var seq = Interlocked.Increment(ref _sequence);
         var set = _phones.GetOrAdd(userId, _ => new PhoneSet());
         lock (set.Sync)
@@ -127,7 +124,7 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
             set.LastSeenAt = DateTime.UtcNow;
         }
 
-        _logger.LogInformation("Phone registered: user={UserId} connection={ConnectionId} model={Model}", userId, connectionId, info.Model);
+        _logger.LogDebug("Widget preview registered for authenticated connection");
 
         if (_waiters.TryRemove(userId, out var waiters))
         {
@@ -217,22 +214,15 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
         if (!PhoneToolCatalog.TryNormalizeArguments(tool, argumentsJson, out var arguments, out var argError))
             return new DeviceToolOutcome(argError ?? "Некорректные аргументы.", true);
 
-        var mayMutate = PhoneToolCatalog.MayHaveSideEffects(tool);
-        if (mayMutate && _calls.IsFenced(userId, taskId))
+        if (_calls.IsFenced(userId, taskId))
             return DeviceCallTracker.Unknown();
 
-        // Соединение могло моргнуть: несколько секунд ждём повторной регистрации.
-        var phone0 = Active(userId);
-        if (phone0 is null && RecentlySeen(userId))
-        {
-            await WaitForOnlineAsync(userId, TimeSpan.FromSeconds(5), ct);
-            phone0 = Active(userId);
-        }
-        if (phone0 is not { } phone)
+        // A widget preview is interactive: never queue or wake the app to create one.
+        if (Active(userId) is not { Foreground: true } phone)
             return new DeviceToolOutcome(OfflineMessage, true);
 
         var timeoutSpan = _timeoutFor(tool);
-        return await _calls.RunAsync(userId, taskId, phone.ConnectionId, mayMutate, timeoutSpan,
+        return await _calls.RunAsync(userId, taskId, phone.ConnectionId, true, timeoutSpan,
             $"Телефон не ответил за {timeoutSpan.TotalMinutes:0} мин. Сообщи пользователю.",
             (callId, token) => _hub.Clients.Client(phone.ConnectionId).SendAsync(HubEvents.PhoneTool, new
             {
@@ -252,64 +242,34 @@ public sealed class PhoneToolBridge : IPhoneToolBridge
             || output.StartsWith("Таймаут: инструмент ", StringComparison.Ordinal)
             || output.StartsWith("Тайм-аут: инструмент ", StringComparison.Ordinal)))
             return _calls.Complete(connectionId, callId, DeviceCallTracker.Unknown());
-        if (output.StartsWith(DeviceToolBridge.ImagePrefix, StringComparison.Ordinal))
+        // A client cannot supply an image, free-form text or additional model instructions here.
+        var outcome = (isError, output) switch
         {
-            if (output.Length > MaxImageChars)
-            {
-                output = "Изображение слишком большое для передачи. Выбери другое или уменьши размер.";
-                isError = true;
-            }
-        }
-        else if (output.Length > MaxOutputChars)
-            output = output[..MaxOutputChars] + "\n[... вывод обрезан сервером ...]";
-
-        return _calls.Complete(connectionId, callId, new DeviceToolOutcome(output, isError));
+            (false, "WIDGET_PIN_REQUESTED") => new DeviceToolOutcome(
+                "Запрос передан лаунчеру Android. Фактическое добавление на главный экран не подтверждено.", false),
+            (_, "WIDGET_CANCELLED") => new DeviceToolOutcome(
+                "USER_REJECTED: предпросмотр закрыт пользователем; не повторяй запрос без новой просьбы.", false),
+            _ => new DeviceToolOutcome(
+                "Предпросмотр недоступен или результат не подтверждён. Не повторяй запрос автоматически.", true)
+        };
+        return _calls.Complete(connectionId, callId, outcome);
     }
 
-    /// <summary>Клиенту не доверяем: короткие строки без управляющих символов, только известные разрешения и состояния.</summary>
-    public static PhoneInfo ParseInfo(string? json)
+    /// <summary>Older clients, missing/invalid versions, and legacy metadata are not registered.</summary>
+    public static PhoneInfo? ParseInfo(string? json)
     {
-        string model = string.Empty, manufacturer = string.Empty, android = string.Empty, app = string.Empty;
-        var sdk = 0;
-        var permissions = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(json) && json.Length <= 64_000)
+        if (json is null || json.Length > 256) return null;
+        try
         {
-            try
-            {
-                using var doc = JsonDocument.Parse(json);
-                var root = doc.RootElement;
-                if (root.ValueKind == JsonValueKind.Object)
-                {
-                    model = Clean(Str(root, "model"), 100);
-                    manufacturer = Clean(Str(root, "manufacturer"), 60);
-                    android = Clean(Str(root, "androidVersion"), 20);
-                    app = Clean(Str(root, "appVersion"), 30);
-                    if (root.TryGetProperty("sdk", out var s) && s.ValueKind == JsonValueKind.Number && s.TryGetInt32(out var n) && n is > 0 and < 1000)
-                        sdk = n;
-                    if (root.TryGetProperty("permissions", out var p) && p.ValueKind == JsonValueKind.Object)
-                    {
-                        foreach (var prop in p.EnumerateObject())
-                        {
-                            if (Array.IndexOf(PhoneToolCatalog.Permissions, prop.Name) < 0 || prop.Value.ValueKind != JsonValueKind.String)
-                                continue;
-                            var state = prop.Value.GetString();
-                            if (state is "granted" or "denied" or "prompt" or "unavailable")
-                                permissions[prop.Name] = state;
-                        }
-                    }
-                }
-            }
-            catch (JsonException)
-            {
-                // Битый JSON — телефон без подробностей.
-            }
+            using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = 2 });
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            var fields = root.EnumerateObject().ToArray();
+            if (fields.Length != 1 || fields[0].Name != "widgetProtocol") return null;
+            var v = fields[0].Value;
+            return v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) && n == 1
+                ? new PhoneInfo(1) : null;
         }
-        return new PhoneInfo(model, manufacturer, android, sdk, app, permissions);
-
-        static string? Str(JsonElement e, string name) =>
-            e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        catch (JsonException) { return null; }
     }
-
-    private static string Clean(string? v, int max) =>
-        new string((v ?? string.Empty).Where(c => !char.IsControl(c)).Take(max).ToArray()).Trim();
 }

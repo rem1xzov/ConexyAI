@@ -1,6 +1,7 @@
 package conexy.app;
 
-import android.Manifest;
+import android.app.Activity;
+import androidx.activity.result.ActivityResult;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -19,13 +20,11 @@ import androidx.annotation.RequiresApi;
 import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSObject;
-import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
-import com.getcapacitor.annotation.Permission;
-import com.getcapacitor.annotation.PermissionCallback;
+import com.getcapacitor.annotation.ActivityCallback;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -40,14 +39,9 @@ import java.io.OutputStream;
  *
  * <p>DOWNLOAD_NATIVE: {@link #save(PluginCall)} — та же доставка байтов, но с сохранением в общую
  * папку «Загрузки», чтобы кнопка «Скачать» в артефактах, файлах и вложениях работала в приложении.
- * На Android 10+ пишем через MediaStore (разрешение не нужно), на более старых — напрямую в
- * Downloads с WRITE_EXTERNAL_STORAGE (в манифесте он объявлен с maxSdkVersion=28).
+ * На Android 10+ пишем через MediaStore (разрешение не нужно), на более старых — через системный диалог выбора файла.
  */
-@CapacitorPlugin(
-        name = "FileOpener",
-        permissions = {
-            @Permission(alias = "storage", strings = { Manifest.permission.WRITE_EXTERNAL_STORAGE })
-        })
+@CapacitorPlugin(name = "FileOpener")
 public class FileOpenerPlugin extends Plugin {
 
     /** Предел на один файл — как у вложений сайта (40 МБ сырых байт). */
@@ -168,27 +162,32 @@ public class FileOpenerPlugin extends Plugin {
         if (!OriginGuard.check(this, call)) {
             return;
         }
-        // Android 10+: MediaStore.Downloads пишет в «Загрузки» без разрешений.
-        // Android 6–9: для общей папки нужен WRITE_EXTERNAL_STORAGE — спрашиваем его один раз.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && getPermissionState("storage") != PermissionState.GRANTED) {
-            requestPermissionForAlias("storage", call, "storagePermission");
-            return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(normalizeMime(call.getString("contentType")))
+                .putExtra(Intent.EXTRA_TITLE, safeName(call.getString("fileName")));
+            try { startActivityForResult(call, create, "saveDocument"); }
+            catch (ActivityNotFoundException ex) { call.reject("No document picker", "NO_APP"); }
+        } else {
+            saveNow(call, null);
         }
-        saveNow(call);
     }
 
-    @PermissionCallback
-    private void storagePermission(PluginCall call) {
-        if (getPermissionState("storage") != PermissionState.GRANTED) {
-            // Без разрешения в общую «Загрузки» не записать; JS откатится на open() — файл
-            // откроется в системном приложении, откуда его тоже можно сохранить.
-            call.reject("Storage permission denied", "PERMISSION_DENIED");
+    @ActivityCallback
+    private void saveDocument(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result.getData();
+        Uri uri = data == null ? null : data.getData();
+        if (result.getResultCode() != Activity.RESULT_OK || uri == null
+                || !"content".equals(uri.getScheme())) {
+            call.resolve(new JSObject().put("saved", false));
             return;
         }
-        saveNow(call);
+        saveNow(call, uri);
     }
 
-    private void saveNow(PluginCall call) {
+    private void saveNow(PluginCall call, Uri destination) {
         String base64 = call.getString("base64");
         String fileName = safeName(call.getString("fileName"));
         String contentType = normalizeMime(call.getString("contentType"));
@@ -218,7 +217,12 @@ public class FileOpenerPlugin extends Plugin {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 result = saveToMediaStore(fileName, contentType, bytes);
             } else {
-                result = saveToLegacyDownloads(fileName, bytes);
+                if (destination == null) throw new IOException("No output document");
+                try (OutputStream out = getContext().getContentResolver().openOutputStream(destination, "w")) {
+                    if (out == null) throw new IOException("Document unavailable");
+                    out.write(bytes);
+                }
+                result = new JSObject().put("saved", true).put("fileName", fileName).put("uri", destination.toString());
             }
         } catch (IOException | RuntimeException e) {
             // RuntimeException — на случай неожиданного отказа ContentResolver/FileProvider:
@@ -228,7 +232,7 @@ public class FileOpenerPlugin extends Plugin {
         }
 
         String savedName = result.getString("fileName", fileName);
-        notifySaved(savedName);
+        if (destination == null) notifySaved(savedName);
         call.resolve(result);
     }
 
@@ -296,45 +300,6 @@ public class FileOpenerPlugin extends Plugin {
         result.put("fileName", savedName);
         result.put("uri", uri.toString());
         return result;
-    }
-
-    /** Android 6–9: прямая запись в общедоступную папку Download (нужен WRITE_EXTERNAL_STORAGE). */
-    @SuppressWarnings("deprecation")
-    private JSObject saveToLegacyDownloads(String fileName, byte[] bytes) throws IOException {
-        File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-        if (dir == null) {
-            throw new IOException("Downloads folder is unavailable");
-        }
-        if (!dir.isDirectory() && !dir.mkdirs()) {
-            throw new IOException("Cannot create the Downloads folder");
-        }
-        File target = uniqueFile(dir, fileName);
-        try (FileOutputStream out = new FileOutputStream(target)) {
-            out.write(bytes);
-        }
-        JSObject result = new JSObject();
-        result.put("saved", true);
-        result.put("fileName", target.getName());
-        result.put("path", target.getAbsolutePath());
-        return result;
-    }
-
-    /** Свободное имя в папке: «файл.pdf» → «файл (1).pdf», чтобы не перезаписать чужой файл. */
-    private static File uniqueFile(File dir, String fileName) {
-        File candidate = new File(dir, fileName);
-        if (!candidate.exists()) {
-            return candidate;
-        }
-        int dot = fileName.lastIndexOf('.');
-        String stem = dot > 0 ? fileName.substring(0, dot) : fileName;
-        String ext = dot > 0 ? fileName.substring(dot) : "";
-        for (int i = 1; i < 1000; i++) {
-            File next = new File(dir, stem + " (" + i + ")" + ext);
-            if (!next.exists()) {
-                return next;
-            }
-        }
-        return new File(dir, stem + " (" + System.currentTimeMillis() + ")" + ext);
     }
 
     /** MIME для MediaStore — без параметров вроде «;charset=utf-8» и с проверкой формата. */

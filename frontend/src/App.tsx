@@ -30,17 +30,15 @@ import { hasPodsEntitlement } from './utils/podsEntitlement';
 import { useKeyboardInset } from './hooks/useKeyboardInset';
 import { useKeyboardRestore } from './hooks/useKeyboardRestore';
 // MOBILE_BACK: системная кнопка «назад» в Android-приложении.
-import { isMobileApp, listenForAppBack, minimizeApp } from './utils/mobile';
+import { isMobileApp, isPlayConsumptionOnly, listenForAppBack, minimizeApp } from './utils/mobile';
 // PHONE_AGENT: агент телефона (нативный плагин PhoneAgent, только Android-приложение).
 import {
   cancelPhoneNotification,
-  isPhoneOnboardingPending,
   phoneAgentSignOut,
   setPhoneAuth,
   setPhoneNotificationHandler,
   shouldUsePhone,
 } from './services/phoneAgent';
-import { PhoneSetupModal } from './components/PhoneSetupModal';
 // VISUAL_DESKTOP: добавлено 2026-11-27 — кнопка «В консоль» в шапке окна `/desktop`.
 import { VisualDesktopConsoleButton } from './components/VisualDesktopConsoleButton';
 // VISUAL_DESKTOP: пилюля режима доступа в композере окна («Запись в рабочей области» / «Полный доступ»).
@@ -691,10 +689,6 @@ export default function App() {
   const [route, setRoute] = useState(window.location.hash);
   // SUPPORT: добавлено 2026-09-19
   const [supportOpen, setSupportOpen] = useState(false);
-  // PHONE_AGENT: первый запуск нового APK — экран «ConexyAI Phone» с разрешениями (флаг в localStorage).
-  // Объявлен здесь, вместе с остальными модальными слоями: горячие клавиши (MODAL_SHORTCUTS) читают
-  // его состояние, а до объявления использовать нельзя.
-  const [phoneSetupOpen, setPhoneSetupOpen] = useState(false);
   // SHARE_ADMIN: чат, который пользователь сейчас передаёт администратору (открыт диалог), и
   // состояние отправки — кнопки диалога блокируются, пока запрос в полёте.
   const [shareAdminSession, setShareAdminSession] = useState<ChatSession | null>(null);
@@ -883,7 +877,7 @@ export default function App() {
   }
 
   function handleUpgradeBuy(planId: string, receiptEmail: string) {
-    if (paymentBusy) return;
+    if (paymentBusy || isPlayConsumptionOnly()) return;
     setPaymentBusy(true);
     void createPayment(planId, receiptEmail)
       .then((result) => {
@@ -2704,7 +2698,6 @@ export default function App() {
         || paymentReturnId
         || shareAdminSession
         || goalOpen
-        || phoneSetupOpen
         || pendingLeave,
     )
     || isAdminRoute
@@ -3440,7 +3433,7 @@ export default function App() {
         // чат учеников открылся в «Учениках», а не в общем чате.
         chatKind: live.sessions.find((s) => s.id === sessionId)?.kind ?? live.activeTab,
         regenerate: regenerate ? true : undefined,
-        // PHONE_AGENT: агент может работать с телефоном, если есть плагин и настройка включена.
+        // Виджет доступен только на зарегистрированном Android; режим «Мой ПК» независим.
         // PHONE_AGENT_MODELS: только Pro и Coder — на Flash/Cowork телефонные инструменты не нужны.
         usePhone: shouldUsePhone(sendModel) ? true : undefined,
         // ORCHESTRA: флаг едет только для Coder; остальное решает сервер по тарифу.
@@ -4301,11 +4294,6 @@ export default function App() {
     return () => setPhoneNotificationHandler(null);
   }, []);
 
-  // PHONE_AGENT: первый запуск нового APK — экран «ConexyAI Phone» с разрешениями (флаг в localStorage).
-  useEffect(() => {
-    if (token && isPhoneOnboardingPending()) setPhoneSetupOpen(true);
-  }, [token]);
-
   // MOBILE_DRAWER: the sidebar is a drawer on phones, so it can be pulled out from the left edge and
   // pushed back with a swipe. The hook writes the transform straight to the DOM while dragging.
   useDrawerSwipe({
@@ -5108,7 +5096,6 @@ export default function App() {
       {/* GOAL: долгоживущая цель чата — раунды запускает сервер. */}
       {goalOpen && <GoalDialog chatId={activeSession?.id ?? null} onClose={() => setGoalOpen(false)} />}
 
-      {phoneSetupOpen && <PhoneSetupModal onClose={() => setPhoneSetupOpen(false)} />}
 
       {/* SETTINGS: добавлено 2026-09-19 */}
       {settingsPresence.mounted && (

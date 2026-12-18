@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import type { LimitExceededInfo, SubscriptionUsage } from '../types/api';
 // LEGAL_DOCS: добавлено 2026-09-25 — акцепт Оферты прямо на экране тарифов.
 import { LEGAL_PATHS } from './legal/LegalPage';
+import { isPlayConsumptionOnly } from '../utils/mobile';
 import { CheckIcon, CloseIcon } from './Icons';
 
 interface Plan {
@@ -146,6 +147,24 @@ export function UpgradeModal({ podsEntry = false, limitInfo, onClose, onBuy, rec
       : limitInfo?.limit === 'agent_daily'
         ? t('upgrade.dailyLimit')
         : t('upgrade.limitExceeded');
+
+  // This Play edition consumes existing entitlements. Do not mount the purchase form,
+  // descriptions with external checkout links, prices or token top-up buttons.
+  if (isPlayConsumptionOnly()) {
+    return (
+      <div className="dialog-overlay" role="dialog" aria-modal="true" aria-label={t('phone.currentPlan')} onMouseDown={onClose}>
+        <div className="dialog-card" onMouseDown={e => e.stopPropagation()}>
+          <div className="upgrade-modal__head">
+            <h2 className="dialog-title">{t('phone.currentPlan')}</h2>
+            <button type="button" className="icon-btn" onClick={onClose} aria-label={t('common.close')}><CloseIcon size={18} /></button>
+          </div>
+          <p className="dialog-message">{t('phone.planStatus', { tier: currentTier === 'max' ? 'Max' : usage?.tier || '—' })}</p>
+          {podsEntry && <p className="dialog-message">{t('upgrade.podsNotice')}</p>}
+          {limitInfo && <p className="dialog-message">{limitInfo.limit === 'cowork_plan' ? t('phone.featureUnavailable') : t('limitLock.limitReached')}</p>}
+        </div>
+      </div>
+    );
+  }
 
   if (selectedPlan) {
     return (

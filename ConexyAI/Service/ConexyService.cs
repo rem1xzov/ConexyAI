@@ -115,16 +115,11 @@ public class ConexyService : IConexyService
             }
         }
 
-        // PHONE_AGENT: телефонный режим — только с реально подключённым телефоном ЭТОГО пользователя и не в «Учениках».
-        // Приложение шлёт флаг, как только плагин есть, а RegisterPhone может ещё не добежать — пару секунд
-        // ждём, потом тихо работаем как обычный чат (инструменты phone_* без телефона не выдаются).
-        if (request.UsePhone)
-        {
-            var students = request.StudentsMode || NormalizeKind(request.ChatKind) == "students";
-            if (students || _phoneBridge is null
-                || !await _phoneBridge.WaitForOnlineAsync(userId, TimeSpan.FromSeconds(3), ct))
-                request = request with { UsePhone = false };
-        }
+        // A stale Android build may still set UsePhone for every chat. Fall back immediately
+        // to the normal chat; do not wake/register that device or grant a generic control mode.
+        if (request.UsePhone && (request.StudentsMode || NormalizeKind(request.ChatKind) == "students"
+            || _phoneBridge?.IsForeground(userId) != true))
+            request = request with { UsePhone = false };
 
         // SUBSCRIPTION_TIERS: добавлено 2026-09-17
         var decision = await _subscriptionService.CheckBeforeRunAsync(userId, modelType, ct);

@@ -11,11 +11,19 @@ internal static class PhoneAgentLoopTests
     [ModuleInitializer]
     internal static void Register()
     {
+        TestRegistry.Add("phone loop: Android widgets and an explicit desktop island have distinct prompts", () =>
+        {
+            Assert(!ConexyBackgroundWorker.WantsDesktopIsland("сделай виджет", false, true), "Android card");
+            Assert(ConexyBackgroundWorker.WantsDesktopIsland("сделай виджет", false, false), "existing desktop behavior");
+            Assert(ConexyBackgroundWorker.WantsDesktopIsland("виджет для островка", false, true), "explicit island");
+            Assert(ConexyBackgroundWorker.WantsDesktopIsland("обнови", true, true), "island source");
+            return Task.CompletedTask;
+        });
         TestRegistry.Add("phone loop: without UsePhone no phone_* tool is advertised or allowed", NoUsePhoneAsync);
         TestRegistry.Add("phone loop: UsePhone without a connected phone advertises no phone_* schemas", OfflinePhoneAsync);
         TestRegistry.Add("phone loop: UsePhone with an online phone advertises phone_*, chat gets the phone profile", OnlinePhoneAsync);
-        TestRegistry.Add("phone loop: a refused C/D action is USER_REJECTED and never reaches the phone", RejectedAsync);
-        TestRegistry.Add("phone loop: an approved C/D action runs on the phone", ApprovedAsync);
+        TestRegistry.Add("phone loop: retired actions cannot dispatch even with an online phone", RejectedAsync);
+        TestRegistry.Add("phone loop: a foreground declarative preview is offered without legacy approval", ApprovedAsync);
         TestRegistry.Add("phone loop: after a connection drop later phone calls fail without retries", ConnectionDropAsync);
     }
 
@@ -30,7 +38,7 @@ internal static class PhoneAgentLoopTests
         public bool Register(Guid userId, string connectionId, string? infoJson) => true;
         public bool SetForeground(Guid userId, string connectionId, bool foreground) => true;
         public bool IsOnline(Guid userId) => Online;
-        public bool IsForeground(Guid userId) => false;
+        public bool IsForeground(Guid userId) => Online;
         public bool IsPhoneConnection(Guid userId, string connectionId) => Online;
         public PhoneInfo? GetInfo(Guid userId) => null;
         public Task<bool> WaitForOnlineAsync(Guid userId, TimeSpan timeout, CancellationToken ct) => Task.FromResult(Online);
@@ -50,16 +58,6 @@ internal static class PhoneAgentLoopTests
 
     private sealed class FakeApprovals : IPhoneApprovalService
     {
-        public PhoneApprovalOutcome Decision { get; set; } = PhoneApprovalOutcome.Approved;
-        public List<string> Requests { get; } = new();
-
-        public Task<PhoneApprovalOutcome> RequestApprovalAsync(
-            Guid userId, Guid taskId, Guid chatId, string tool, string normalizedArguments, CancellationToken ct)
-        {
-            Requests.Add(tool);
-            return Task.FromResult(Decision);
-        }
-
         public Task<PhoneDecisionResult> DecideAsync(Guid userId, Guid actionId, bool approved, CancellationToken ct) =>
             Task.FromResult(PhoneDecisionResult.NotFound);
 
@@ -73,7 +71,7 @@ internal static class PhoneAgentLoopTests
         string.Join("\n", llm.Requests.Last().Where(m => m.Role == "tool").Select(m => m.Content?.ToString()));
 
     private static string[] PhoneToolsIn(AgentCapabilityTests.ScriptLlm llm) =>
-        llm.AdvertisedTools.Where(PhoneToolCatalog.IsPhoneTool).ToArray();
+        llm.AdvertisedTools.Where(n => n.StartsWith("phone_", StringComparison.Ordinal)).ToArray();
 
     private static async Task NoUsePhoneAsync()
     {
@@ -93,9 +91,9 @@ internal static class PhoneAgentLoopTests
             Assert(PhoneToolsIn(llm).Length == 0, "no phone_* schema without UsePhone");
             // USER_QUESTIONS: ask_user больше не привязан к телефону/ПК — вопрос обслуживает сервер.
             Assert(llm.AdvertisedTools.Contains("ask_user"), "ask_user is offered without UsePhone (server-side question)");
-            foreach (var tool in PhoneToolCatalog.All.Select(t => t.Name))
+            foreach (var tool in new[] { PhoneToolCatalog.Preview, "phone_screenshot" })
                 Assert(!runner.IsToolAllowed(tool), $"{tool} is refused without UsePhone");
-            Assert(bridge.Executed.Count == 0 && approvals.Requests.Count == 0, "a hallucinated phone call reaches neither the phone nor the approvals");
+            Assert(bridge.Executed.Count == 0, "a hallucinated phone call reaches neither the phone nor the approvals");
             Assert(ToolMessages(llm).Contains("not available"), "the model is told the tool is unavailable");
         }
         finally
@@ -138,11 +136,11 @@ internal static class PhoneAgentLoopTests
 
             await runner.RunLoopAsync(job, context, AgentCapabilityTests.Guard());
 
-            var expected = PhoneToolCatalog.All.Select(t => t.Name).OrderBy(n => n);
+            var expected = new[] { PhoneToolCatalog.Preview };
             Assert(PhoneToolsIn(llm).OrderBy(n => n).SequenceEqual(expected), "every phone_* schema is advertised");
             Assert(llm.AdvertisedTools.Contains("ask_user"), "ask_user is advertised with the phone");
             Assert(runner.ProfileMode == "phone", $"a phone chat uses the phone profile, was '{runner.ProfileMode}'");
-            Assert(runner.IsToolAllowed("phone_screenshot"), "phone_screenshot is allowed");
+            Assert(!runner.IsToolAllowed("phone_screenshot") && runner.IsToolAllowed(PhoneToolCatalog.Preview), "only safe preview allowed");
 
             // Агентский режим сохраняет свой профиль, но phone_* тоже получает.
             var coderLlm = new AgentCapabilityTests.ScriptLlm(AgentCapabilityTests.Text("ok"));
@@ -163,7 +161,7 @@ internal static class PhoneAgentLoopTests
         try
         {
             var bridge = new FakeBridge();
-            var approvals = new FakeApprovals { Decision = PhoneApprovalOutcome.Denied };
+            var approvals = new FakeApprovals();
             var llm = new AgentCapabilityTests.ScriptLlm(
                 AgentCapabilityTests.Turn(
                     AgentCapabilityTests.Call("c1", "phone_file_delete", "{\"path\":\"/storage/emulated/0/DCIM/a.jpg\"}"),
@@ -174,9 +172,8 @@ internal static class PhoneAgentLoopTests
 
             await runner.RunLoopAsync(job, context, AgentCapabilityTests.Guard());
 
-            Assert(approvals.Requests.SequenceEqual(new[] { "phone_file_delete", "phone_clear_cache" }), "both D and C actions asked for approval");
             Assert(bridge.Executed.Count == 0, "a rejected action is never executed on the phone");
-            Assert(CountOf(ToolMessages(llm), "USER_REJECTED") == 2, "the model gets USER_REJECTED for both calls");
+            Assert(CountOf(ToolMessages(llm), "not available") == 2, "both unknown actions explicitly refused");
         }
         finally
         {
@@ -190,21 +187,16 @@ internal static class PhoneAgentLoopTests
         try
         {
             var bridge = new FakeBridge();
-            var approvals = new FakeApprovals { Decision = PhoneApprovalOutcome.Approved };
+            var approvals = new FakeApprovals();
             var llm = new AgentCapabilityTests.ScriptLlm(
-                AgentCapabilityTests.Turn(
-                    AgentCapabilityTests.Call("c1", "phone_file_delete", "{\"path\":\"/storage/emulated/0/DCIM/a.jpg\"}"),
-                    AgentCapabilityTests.Call("c2", "phone_battery_report", "{}")),
+                AgentCapabilityTests.Turn(AgentCapabilityTests.Call("c1", PhoneToolCatalog.Preview, """{"title":"Today","body":"Meet at ten"}""")),
                 AgentCapabilityTests.Text("готово"));
             var (runner, job, context) = AgentCapabilityTests.CreateRunner(root, llm, new RecordingHubContext(),
                 usePhone: true, phoneBridge: bridge, phoneApprovals: approvals);
 
             await runner.RunLoopAsync(job, context, AgentCapabilityTests.Guard());
 
-            Assert(approvals.Requests.SequenceEqual(new[] { "phone_file_delete" }), "only the D action asks; a read tool does not");
-            Assert(bridge.Executed.Select(e => e.Tool).OrderBy(n => n).SequenceEqual(new[] { "phone_battery_report", "phone_file_delete" }),
-                "approved and read actions run on the phone");
-            Assert(!ToolMessages(llm).Contains("USER_REJECTED"), "no rejection reported");
+            Assert(bridge.Executed.Single().Tool == PhoneToolCatalog.Preview, "declarative preview reached the native widget client");
         }
         finally
         {
@@ -223,21 +215,18 @@ internal static class PhoneAgentLoopTests
             };
             var approvals = new FakeApprovals();
             var llm = new AgentCapabilityTests.ScriptLlm(
-                AgentCapabilityTests.Turn(AgentCapabilityTests.Call("c1", "phone_device_info", "{}")),
-                AgentCapabilityTests.Turn(
-                    AgentCapabilityTests.Call("c2", "phone_battery_report", "{}"),
-                    AgentCapabilityTests.Call("c3", "phone_clear_cache", "{\"package\":\"com.foo\"}")),
+                AgentCapabilityTests.Turn(AgentCapabilityTests.Call("c1", PhoneToolCatalog.Preview, """{"title":"First","body":"Note"}""")),
+                AgentCapabilityTests.Turn(AgentCapabilityTests.Call("c2", PhoneToolCatalog.Preview, """{"title":"Second","body":"Note"}""")),
                 AgentCapabilityTests.Text("телефон недоступен"));
             var (runner, job, context) = AgentCapabilityTests.CreateRunner(root, llm, new RecordingHubContext(),
                 usePhone: true, phoneBridge: bridge, phoneApprovals: approvals);
 
             await runner.RunLoopAsync(job, context, AgentCapabilityTests.Guard());
 
-            Assert(bridge.Executed.Count == 1 && bridge.Executed[0].Tool == "phone_device_info",
+            Assert(bridge.Executed.Count == 1 && bridge.Executed[0].Tool == PhoneToolCatalog.Preview,
                 $"only the first call reached the phone, got {bridge.Executed.Count}");
-            Assert(approvals.Requests.Count == 0, "no approval is requested for a call that cannot run");
             var tools = ToolMessages(llm);
-            Assert(CountOf(tools, "не повторяй") >= 2 || CountOf(tools, "НЕ повторяй") >= 2, "later calls are refused with a do-not-retry message");
+            Assert(tools.Contains("Не повторяй"), "later calls are refused with a do-not-retry message");
         }
         finally
         {

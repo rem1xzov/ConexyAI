@@ -1,36 +1,30 @@
 package conexy.app;
 
+import android.Manifest;
 import android.app.Activity;
-import android.content.ActivityNotFoundException;
-import android.content.ClipData;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
-
-import android.net.Uri;
+import android.os.Build;
 import android.util.Log;
+import android.view.WindowManager;
 
-import androidx.activity.result.ActivityResult;
-
+import androidx.core.app.NotificationManagerCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
-import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.messaging.FirebaseMessaging;
-
-import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
-import java.util.Locale;
-import java.util.UUID;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -39,12 +33,10 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
-/**
- * Агент телефона: JS-API для инструментов {@code phone_*}, разрешений, уведомлений и push-токена.
- * Сами инструменты реализованы в {@code PhoneTools*}; плагин только маршрутизирует вызовы.
- * Контракт — frontend/PHONE_AGENT.md.
- */
-@CapacitorPlugin(name = "PhoneAgent")
+/** Store build: a plain-text widget is the only agent operation. Push and PC approvals are independent. */
+@CapacitorPlugin(name = "PhoneAgent", permissions = {
+        @Permission(alias = "notifications", strings = { Manifest.permission.POST_NOTIFICATIONS })
+})
 public class PhoneAgentPlugin extends Plugin {
     private static final String TAG = "PhoneAgent";
     private static final String PREFS = "conexy_phone_agent";
@@ -57,12 +49,6 @@ public class PhoneAgentPlugin extends Plugin {
     private static final String KEY_AGENT_ENABLED = "agent_enabled";
 
     private static volatile WeakReference<PhoneAgentPlugin> live;
-
-    /** Обычный инструмент: дольше самых медленных (удаление приложения, очистка кэша) с запасом. */
-    private static final long TOOL_TIMEOUT_MS = 120_000;
-    /** Диалоги с участием пользователя (разрешения, выбор фото). */
-    private static final long USER_TIMEOUT_MS = 330_000;
-    private static final long REQUEST_ALL_TIMEOUT_MS = 20L * 60_000;
 
     private static final class Pending {
         final ScheduledFuture<?> timeout;
@@ -81,8 +67,10 @@ public class PhoneAgentPlugin extends Plugin {
         return thread;
     });
     private final Map<PluginCall, Pending> pending = new ConcurrentHashMap<>();
-    private final Map<String, AtomicBoolean> activeTools = new ConcurrentHashMap<>();
-    private PhonePermissionRequester requester;
+    // Access these fields on the UI thread only.
+    private AlertDialog preview;
+    private String previewCallId;
+    private String authSessionToken;
     private JSObject launchNotification;
     private String lastPermissions;
 
@@ -91,17 +79,6 @@ public class PhoneAgentPlugin extends Plugin {
     @Override
     public void load() {
         live = new WeakReference<>(this);
-        requester = new PhonePermissionRequester(new PhonePermissionRequester.ActivitySource() {
-            @Override
-            public Activity activity() {
-                return getActivity();
-            }
-
-            @Override
-            public Context context() {
-                return getContext();
-            }
-        });
         NotificationHelper.ensureChannels(getContext());
 
         Activity activity = getActivity();
@@ -112,7 +89,7 @@ public class PhoneAgentPlugin extends Plugin {
                 notifyListeners("notificationOpened", data, true);
             }
         }
-        executor.execute(() -> lastPermissions = requester.all().toString());
+
     }
 
     @Override
@@ -125,10 +102,21 @@ public class PhoneAgentPlugin extends Plugin {
 
     @Override
     protected void handleOnResume() {
-        if (requester != null) {
-            requester.onResume();
-            executor.execute(this::checkPermissionsChanged);
+        String current = notificationState();
+        if (lastPermissions != null && !current.equals(lastPermissions)) {
+            notifyListeners("permissionsChanged", permissionsPayload());
         }
+        lastPermissions = current;
+    }
+
+    @Override
+    protected void handleOnPause() {
+        dismissPreview();
+        super.handleOnPause();
+    }
+
+    private void dismissPreview() {
+        if (preview != null) preview.dismiss();
     }
 
     @Override
@@ -137,8 +125,7 @@ public class PhoneAgentPlugin extends Plugin {
         if (ref != null && ref.get() == this) {
             live = null;
         }
-        // A started platform action is never reported as undone on Activity teardown.
-        for (AtomicBoolean signal : activeTools.values()) signal.set(true);
+        dismissPreview();
         // Activity учиттожена: все незавершённые вызовы закрываем ошибкой, а не оставляем висеть.
         for (Pending item : new ArrayList<>(pending.values())) {
             try {
@@ -203,25 +190,18 @@ public class PhoneAgentPlugin extends Plugin {
         }
     }
 
-    private synchronized void checkPermissionsChanged() {
-        JSONObject current = requester.all();
-        String serialized = current.toString();
-        if (lastPermissions != null && !lastPermissions.equals(serialized)) {
-            lastPermissions = serialized;
-            notifyListeners("permissionsChanged", permissionsPayload(current));
-        } else {
-            lastPermissions = serialized;
+    private String notificationState() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            PermissionState permission = getPermissionState("notifications");
+            if (permission != PermissionState.GRANTED) {
+                return permission == PermissionState.DENIED ? "denied" : "prompt";
+            }
         }
+        return NotificationManagerCompat.from(getContext()).areNotificationsEnabled() ? "granted" : "denied";
     }
 
-    private static JSObject permissionsPayload(JSONObject permissions) {
-        try {
-            JSObject payload = new JSObject();
-            payload.put("permissions", new JSObject(permissions.toString()));
-            return payload;
-        } catch (JSONException error) {
-            return new JSObject();
-        }
+    private JSObject permissionsPayload() {
+        return new JSObject().put("permissions", new JSObject().put("notifications", notificationState()));
     }
 
     private JSObject notificationData(Intent intent) {
@@ -244,292 +224,95 @@ public class PhoneAgentPlugin extends Plugin {
         }
     }
 
-    // ---------------------------------------------------------------- execute
-
+    // Agent input is data, never a command, URL, path, HTML, JS, or Android Intent.
     @PluginMethod
-    public void execute(final PluginCall call) {
-        if (!OriginGuard.check(this, call)) {
+    public void execute(PluginCall call) {
+        if (!OriginGuard.check(this, call)) return;
+        if (!"phone_widget_preview".equals(call.getString("tool"))) {
+            widgetResult(call, "UNSUPPORTED_PHONE_TOOL", true);
             return;
         }
-        if (!isAgentEnabled()) {
-            resolveTool(call, ToolResult.err("Агент телефона выключен в настройках приложения"));
-            return;
-        }
+        if (!isAgentEnabled()) { widgetResult(call, "WIDGET_DISABLED", true); return; }
+        Object raw = call.getData().opt("args");
+        final WidgetNote note;
         try {
-            executeInner(call);
-        } catch (Throwable error) {
-            resolveTool(call, ToolResult.err("Сбой запуска инструмента: " + error.getClass().getSimpleName()));
+            if (!(raw instanceof String) && !(raw instanceof JSONObject)) throw new IllegalArgumentException();
+            note = WidgetNote.parse(raw.toString());
+        } catch (Exception error) {
+            widgetResult(call, "WIDGET_INVALID", true);
+            return;
         }
+        if (getActivity() == null) { widgetResult(call, "WIDGET_FOREGROUND_REQUIRED", true); return; }
+        getActivity().runOnUiThread(() -> showPreview(call, note));
     }
 
-    private void executeInner(final PluginCall call) {
-        final String tool = call.getString("tool", "");
-        final JSONObject args;
-        try {
-            Object raw = call.getData().opt("args");
-            if (raw instanceof JSONObject) {
-                args = (JSONObject) raw;
-            } else if (raw instanceof String && !((String) raw).trim().isEmpty()) {
-                args = new JSONObject((String) raw);
-            } else {
-                args = new JSONObject();
-            }
-        } catch (JSONException error) {
-            resolveTool(call, ToolResult.err("Аргументы инструмента — некорректный JSON"));
-            return;
-        }
+    private static void widgetResult(PluginCall call, String code, boolean error) {
+        call.resolve(new JSObject().put("output", code).put("isError", error));
+    }
 
-        if ("phone_gallery_pick".equals(tool)) {
-            startPick(call, args);
+    private void showPreview(PluginCall call, WidgetNote note) {
+        Activity activity = getActivity();
+        if (preview != null) { widgetResult(call, "WIDGET_BUSY", true); return; }
+        if (activity == null || activity.isFinishing() || activity.isDestroyed() || !activity.hasWindowFocus()) {
+            widgetResult(call, "WIDGET_FOREGROUND_REQUIRED", true);
             return;
         }
-        if ("phone_request_permission".equals(tool)) {
-            requestPermissionTool(call, args);
+        if (!OriginGuard.isTrustedUrl(OriginGuard.currentUrl(getBridge())) || !isAgentEnabled()) {
+            widgetResult(call, "WIDGET_DISABLED", true);
             return;
         }
-        String callId = normalizeCallId(call.getString("callId"));
-        AtomicBoolean signal = new AtomicBoolean();
-        if (callId != null && activeTools.putIfAbsent(callId, signal) != null) {
-            resolveTool(call, ToolResult.err("DEVICE_OUTCOME_UNKNOWN: этот вызов уже выполняется"));
-            return;
-        }
+        if (!PhotoWidgetProvider.canPin(activity)) { widgetResult(call, "WIDGET_UNSUPPORTED", true); return; }
 
-        // New clients hold the execution promise for the real terminal result. Their JS timer can
-        // report 'unknown' and request Stop without pretending that work on the phone has ended.
-        arm(call, TOOL_TIMEOUT_MS, () -> {
-            signal.set(true);
-            if (callId == null) resolveTool(call, ToolResult.err("DEVICE_OUTCOME_UNKNOWN: истекло ожидание результата"));
+        // Reuse the native RemoteViews for the preview; it has no interactive fields.
+        android.view.View sample = note.views(activity).apply(activity, null);
+        ((android.widget.TextView)sample.findViewById(R.id.note_title)).setMaxLines(Integer.MAX_VALUE);
+        ((android.widget.TextView)sample.findViewById(R.id.note_body)).setMaxLines(Integer.MAX_VALUE);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        scroll.addView(sample);
+        boolean[] answered = { false };
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle("Добавить виджет Conexy?")
+                .setMessage("Этот текст будет виден на главном экране. Не размещайте пароли и личные данные.")
+                .setView(scroll)
+                .setPositiveButton("К размещению", (d, which) -> {
+                    answered[0] = true;
+                    if (activity.isFinishing() || activity.isDestroyed() || !isAgentEnabled()
+                            || !OriginGuard.isTrustedUrl(OriginGuard.currentUrl(getBridge()))) {
+                        widgetResult(call, "WIDGET_CANCELLED", false);
+                        return;
+                    }
+                    boolean requested = PhotoWidgetProvider.requestPin(activity, note);
+                    // Android only acknowledges dispatch; the launcher owns final confirmation.
+                    widgetResult(call, requested ? "WIDGET_PIN_REQUESTED" : "WIDGET_UNSUPPORTED", !requested);
+                })
+                .setNegativeButton("Отмена", null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (preview == dialog) { preview = null; previewCallId = null; }
+            if (!answered[0]) widgetResult(call, "WIDGET_CANCELLED", false);
         });
+        preview = dialog;
+        previewCallId = call.getString("callId");
         try {
-            executor.execute(() -> {
-                ToolResult result;
-                try {
-                    PhoneToolCancellation.enter(signal);
-                    PhoneToolCancellation.checkpoint();
-                    result = dispatch(tool, args);
-                } catch (CancellationException error) {
-                    result = ToolResult.err("DEVICE_OUTCOME_UNKNOWN: вызов завершён по отмене. Уже внесённые изменения могут сохраниться.");
-                } catch (Throwable error) {
-                    Log.w(TAG, "Сбой инструмента " + tool + ": " + error.getClass().getSimpleName());
-                    result = ToolResult.err("Внутренняя ошибка инструмента " + tool + ": " + error.getClass().getSimpleName()
-                            + (error.getMessage() == null ? "" : " — " + error.getMessage()));
-                } finally {
-                    PhoneToolCancellation.leave();
-                    if (callId != null) activeTools.remove(callId, signal);
-                }
-                resolveTool(call, result == null ? ToolResult.err("Инструмент " + tool + " не вернул результат") : result);
-            });
-        } catch (RejectedExecutionException error) {
-            if (callId != null) activeTools.remove(callId, signal);
-            resolveTool(call, ToolResult.err("Приложение закрывается, инструмент не запущен"));
-        }
-    }
-
-    private static String normalizeCallId(String raw) {
-        if (raw == null || raw.length() != 36) return null;
-        try {
-            String canonical = UUID.fromString(raw).toString();
-            return canonical.equals(raw.toLowerCase(Locale.ROOT)) ? canonical : null;
-        } catch (IllegalArgumentException error) {
-            return null;
+            dialog.show();
+            // The confirmation is a decision, not a decoration; reject touches obscured by overlays.
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        } catch (WindowManager.BadTokenException | IllegalStateException error) {
+            preview = null;
+            previewCallId = null;
+            if (!answered[0]) { answered[0] = true; widgetResult(call, "WIDGET_FOREGROUND_REQUIRED", true); }
         }
     }
 
     @PluginMethod
     public void cancelTool(PluginCall call) {
         if (!OriginGuard.check(this, call)) return;
-        String id = normalizeCallId(call.getString("callId"));
-        AtomicBoolean signal = id == null ? null : activeTools.get(id);
-        if (signal != null) signal.set(true);
-        call.resolve(new JSObject().put("accepted", signal != null));
-    }
-
-    private ToolResult dispatch(String tool, JSONObject args) {
-        Context context = getContext();
-        switch (tool) {
-            case "phone_device_info":
-                return PhoneToolsSystem.deviceInfo(context);
-            case "phone_permissions":
-                return permissionsTool();
-            case "phone_apps_list":
-                return PhoneToolsSystem.appsList(context, args);
-            case "phone_battery_report":
-                return PhoneToolsSystem.batteryReport(context);
-            case "phone_storage_report":
-                return PhoneToolsSystem.storageReport(context);
-            case "phone_open_settings":
-                return PhoneToolsSystem.openSettings(context, args);
-            case "phone_launch_app":
-                return PhoneToolsSystem.launchApp(context, args);
-            case "phone_open_url":
-                return PhoneToolsSystem.openUrl(context, args);
-            case "phone_uninstall_app":
-                return PhoneToolsSystem.uninstallApp(context, args);
-            case "phone_clear_cache":
-                return PhoneToolsSystem.clearCache(context, args);
-            case "phone_force_stop_app":
-                return PhoneToolsSystem.forceStopApp(context, args);
-
-            case "phone_screen_read":
-                return PhoneToolsScreen.readScreen(context);
-            case "phone_screenshot":
-                return PhoneToolsScreen.screenshot(context);
-            case "phone_tap":
-                return PhoneToolsScreen.tap(context, args);
-            case "phone_swipe":
-                return PhoneToolsScreen.swipe(context, args);
-            case "phone_type_text":
-                return PhoneToolsScreen.typeText(context, args);
-            case "phone_global_action":
-                return PhoneToolsScreen.globalAction(context, args);
-
-            case "phone_gallery_list":
-                return PhoneToolsMedia.galleryList(context, args);
-            case "phone_image_view":
-                return PhoneToolsMedia.imageView(context, args);
-            case "phone_widget_photo":
-                return PhoneToolsMedia.widgetPhoto(context, args);
-            case "phone_set_wallpaper":
-                return PhoneToolsMedia.setWallpaper(context, args);
-
-            case "phone_file_list":
-                return PhoneToolsFiles.list(context, args);
-            case "phone_file_read":
-                return PhoneToolsFiles.read(context, args);
-            case "phone_file_search":
-                return PhoneToolsFiles.search(context, args);
-            case "phone_file_write":
-                return PhoneToolsFiles.write(context, args);
-            case "phone_file_mkdir":
-                return PhoneToolsFiles.mkdir(context, args);
-            case "phone_file_copy":
-                return PhoneToolsFiles.copy(context, args);
-            case "phone_file_move":
-                return PhoneToolsFiles.move(context, args);
-            case "phone_file_delete":
-                return PhoneToolsFiles.delete(context, args);
-            case "phone_share":
-                return PhoneToolsFiles.share(context, args);
-            case "phone_clipboard_set":
-                return PhoneToolsFiles.clipboardSet(context, args);
-            default:
-                return ToolResult.err("Неизвестный инструмент телефона: " + tool);
-        }
-    }
-
-    private ToolResult permissionsTool() {
-        try {
-            return ToolResult.ok(requester.all().toString(2)
-                    + "\ngranted — выдано, prompt — можно запросить (phone_request_permission), "
-                    + "denied — отказано (выдать можно только в настройках: phone_open_settings app_details), "
-                    + "unavailable — недоступно на этом устройстве.");
-        } catch (JSONException error) {
-            return ToolResult.err("Не удалось сформировать список разрешений");
-        }
-    }
-
-    private void resolveTool(PluginCall call, ToolResult result) {
-        JSObject ret = new JSObject();
-        ret.put("output", result.output);
-        ret.put("isError", result.isError);
-        settle(call, ret);
-    }
-
-    // ---------------------------------------------------------------- phone_request_permission
-
-    private void requestPermissionTool(final PluginCall call, JSONObject args) {
-        final String id = PhoneFmt.str(args, "permission");
-        if (id == null || !PhonePermissions.isKnown(id)) {
-            resolveTool(call, ToolResult.err("Неизвестное разрешение: «" + id + "». Допустимо: camera, microphone, photos, "
-                    + "videos, audio, notifications, contacts, location, usage_access, all_files, accessibility, "
-                    + "battery_optimization, install_packages, overlay, write_settings"));
-            return;
-        }
-        arm(call, USER_TIMEOUT_MS + 30_000, () -> resolveTool(call,
-                ToolResult.err("Тайм-аут запроса разрешения " + id + ": пользователь не ответил")));
-        requester.request(id, state -> {
-            safeBackground(this::checkPermissionsChanged);
-            StringBuilder out = new StringBuilder("permission=" + id + " state=" + state);
-            if ("granted".equals(state)) {
-                out.append(" — разрешение выдано.");
-            } else if ("unavailable".equals(state)) {
-                out.append(" — недоступно на этом устройстве.");
-            } else {
-                out.append(" — пользователь не выдал разрешение.");
-                String hint = PhonePermissions.hintIfStillDenied(id);
-                if (!hint.isEmpty()) {
-                    out.append(' ').append(hint);
-                } else if ("denied".equals(state)) {
-                    out.append(" Системный диалог больше не показывается: откройте phone_open_settings app_details.");
-                }
-            }
-            resolveTool(call, "unavailable".equals(state) ? ToolResult.err(out.toString()) : ToolResult.ok(out.toString()));
+        String id = call.getString("callId");
+        getActivity().runOnUiThread(() -> {
+            boolean matches = id != null && id.equals(previewCallId) && preview != null;
+            if (matches) dismissPreview();
+            call.resolve(new JSObject().put("accepted", matches));
         });
-    }
-
-    // ---------------------------------------------------------------- phone_gallery_pick
-
-    private void startPick(final PluginCall call, JSONObject args) {
-        final String media = args.optString("media", "images");
-        final boolean multiple = args.optBoolean("multiple", false);
-        final Activity activity = getActivity();
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
-            resolveTool(call, ToolResult.err("Приложение не на экране: откройте ConexyAI, чтобы показать выбор фото"));
-            return;
-        }
-        arm(call, USER_TIMEOUT_MS, () -> resolveTool(call,
-                ToolResult.err("Тайм-аут: пользователь не завершил выбор фото (или приложение было закрыто)")));
-        activity.runOnUiThread(() -> {
-            try {
-                startActivityForResult(call, PhoneToolsMedia.pickIntent(media, multiple, true), "pickResult");
-            } catch (ActivityNotFoundException first) {
-                try {
-                    startActivityForResult(call, PhoneToolsMedia.pickIntent(media, multiple, false), "pickResult");
-                } catch (Exception second) {
-                    resolveTool(call, ToolResult.err("На устройстве нет приложения для выбора фото"));
-                }
-            } catch (Exception error) {
-                resolveTool(call, ToolResult.err("Не удалось открыть выбор фото: " + error.getClass().getSimpleName()));
-            }
-        });
-    }
-
-    @ActivityCallback
-    private void pickResult(PluginCall call, ActivityResult result) {
-        if (call == null) {
-            return;
-        }
-        Intent data = result.getData();
-        if (result.getResultCode() != Activity.RESULT_OK || data == null) {
-            resolveTool(call, ToolResult.ok("Пользователь отменил выбор — ничего не выбрано."));
-            return;
-        }
-        final List<Uri> uris = new ArrayList<>();
-        ClipData clip = data.getClipData();
-        if (clip != null) {
-            for (int i = 0; i < clip.getItemCount(); i++) {
-                Uri uri = clip.getItemAt(i).getUri();
-                if (uri != null) {
-                    uris.add(uri);
-                }
-            }
-        } else if (data.getData() != null) {
-            uris.add(data.getData());
-        }
-        final Context context = getContext();
-        try {
-            executor.execute(() -> {
-                ToolResult copied;
-                try {
-                    copied = PhoneToolsMedia.copyPicked(context, uris);
-                } catch (Throwable error) {
-                    copied = ToolResult.err("Не удалось сохранить выбранные файлы: " + error.getClass().getSimpleName());
-                }
-                resolveTool(call, copied);
-            });
-        } catch (RejectedExecutionException error) {
-            resolveTool(call, ToolResult.err("Приложение закрывается"));
-        }
     }
 
     private void safeBackground(Runnable task) {
@@ -558,6 +341,7 @@ public class PhoneAgentPlugin extends Plugin {
         }
         getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_AGENT_ENABLED, value).apply();
+        if (!value && getActivity() != null) getActivity().runOnUiThread(this::dismissPreview);
         call.resolve(new JSObject().put("enabled", value.booleanValue()));
     }
 
@@ -566,54 +350,38 @@ public class PhoneAgentPlugin extends Plugin {
         if (!OriginGuard.check(this, call)) {
             return;
         }
+        String version = "";
         try {
-            call.resolve(new JSObject(PhoneToolsSystem.infoObject(getContext()).toString()));
-        } catch (JSONException error) {
-            call.resolve(new JSObject());
-        }
+            version = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {}
+        call.resolve(new JSObject().put("appVersion", version).put("widgetProtocol", 1));
     }
 
     @PluginMethod
-    public void permissions(final PluginCall call) {
-        if (!OriginGuard.check(this, call)) {
-            return;
-        }
-        arm(call, 30_000, () -> settle(call, new JSObject()));
-        safeBackground(() -> {
-            JSObject payload;
-            try {
-                payload = permissionsPayload(requester.all());
-            } catch (Throwable error) {
-                payload = new JSObject();
-            }
-            settle(call, payload);
-        });
+    public void permissions(PluginCall call) {
+        if (OriginGuard.check(this, call)) call.resolve(permissionsPayload());
     }
 
     @PluginMethod
-    public void requestPermission(final PluginCall call) {
-        if (!OriginGuard.check(this, call)) {
-            return;
+    public void requestPermission(PluginCall call) {
+        if (!OriginGuard.check(this, call)) return;
+        if (!"notifications".equals(call.getString("permission"))) {
+            call.resolve(new JSObject().put("state", "unavailable")); return;
         }
-        final String id = call.getString("permission", "");
-        arm(call, USER_TIMEOUT_MS + 30_000, () -> settle(call, new JSObject().put("state", requester.state(id))));
-        requester.request(id, state -> {
-            safeBackground(this::checkPermissionsChanged);
-            settle(call, new JSObject().put("state", state));
-        });
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getPermissionState("notifications") != PermissionState.GRANTED) {
+            requestPermissionForAlias("notifications", call, "didRequestNotifications");
+        } else didRequestNotifications(call);
     }
 
-    @PluginMethod
-    public void requestAll(final PluginCall call) {
-        if (!OriginGuard.check(this, call)) {
-            return;
-        }
-        arm(call, REQUEST_ALL_TIMEOUT_MS, () -> settle(call, permissionsPayload(requester.all())));
-        requester.requestAll(permissions -> {
-            safeBackground(this::checkPermissionsChanged);
-            settle(call, permissionsPayload(permissions));
-        });
+    @PermissionCallback
+    private void didRequestNotifications(PluginCall call) {
+        call.resolve(new JSObject().put("state", notificationState()));
+        notifyListeners("permissionsChanged", permissionsPayload());
     }
+
+    // Compatibility with old Web clients: never blanket-request any permissions.
+    @PluginMethod
+    public void requestAll(PluginCall call) { permissions(call); }
 
     @PluginMethod
     public void setAuth(final PluginCall call) {
@@ -622,6 +390,10 @@ public class PhoneAgentPlugin extends Plugin {
         }
         // SERVER_ORIGIN: baseUrl из JS игнорируем — иначе токен можно было увести на чужой сервер.
         final String token = call.getString("token");
+        if (getActivity() != null) getActivity().runOnUiThread(() -> {
+            if (!java.util.Objects.equals(token, authSessionToken)) dismissPreview();
+            authSessionToken = token;
+        });
         final Context context = getContext();
         // EncryptedSharedPreferences/Keystore на главном потоке даёт рывки/ANR.
         arm(call, 20_000, () -> settle(call, new JSObject()));

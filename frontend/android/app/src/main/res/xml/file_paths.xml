@@ -1,20 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FILEPROVIDER_SCOPE: только папки, которые реально отдаются наружу. Корни хранилищ (".") не
-     открываем: иначе любой выданный URI мог указывать на произвольный файл приложения/карты. -->
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- APK_UPDATER: сюда DownloadManager кладёт скачанный APK, отсюда его забирает установщик. -->
+    <!-- Both narrowly scoped paths and names are required by the existing updater. -->
     <external-files-path name="apk_updates" path="Download/" />
-    <!-- APK_FUSE: установщик Android 11+ не читает файлы из /Android/data, поэтому перед установкой
-         копируем APK во внутреннее хранилище и отдаём установщику эту копию. -->
     <files-path name="apk_updates_internal" path="apk-updates/" />
-    <!-- CAMERA_CAPTURE: <input capture> в WebView (BridgeWebChromeClient) пишет снимок сюда. -->
     <external-files-path name="camera_captures" path="Pictures/" />
-    <!-- PHONE_AGENT: phone_share — рабочая папка агента (без «доступа ко всем файлам»). -->
-    <external-files-path name="agent_workspace" path="workspace/" />
-    <files-path name="agent_workspace_internal" path="workspace/" />
-    <!-- PHONE_AGENT: phone_share — выбранные фото и фото виджета. -->
-    <files-path name="agent_picked" path="picked/" />
-    <files-path name="agent_widgets" path="widgets/" />
-    <!-- PHONE_AGENT: phone_share — копии файлов из остальных мест (см. PhoneToolsFiles.shareUri). -->
-    <cache-path name="agent_share" path="share/" />
+    <cache-path name="shared_attachments" path="share/attachments/" />
 </paths>

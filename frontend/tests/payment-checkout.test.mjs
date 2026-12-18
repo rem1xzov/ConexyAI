@@ -13,9 +13,10 @@ const compiled = ts.transpileModule(source, {
 const owner = 'aaaa', first = '11111111-1111-4111-8111-111111111111', next = '22222222-2222-4222-8222-222222222222';
 const key = 'conexy:checkout:aaaa:max';
 
-function page(storage, http, getOwner = () => owner) {
+function page(storage, http, getOwner = () => owner, play = false) {
   const api = {};
   runInNewContext(compiled, { exports: api, window: { localStorage: storage }, require: id => {
+    if (id === '../utils/mobile') return { isPlayConsumptionOnly: () => play };
     if (id === 'axios') return { isAxiosError: e => !!e?.response };
     if (id === './client') return { __esModule: true, default: http, getAuthToken: getOwner };
     if (id === '../utils/authToken') return { userIdFromToken: t => t };
@@ -109,4 +110,12 @@ test('a checkout started under one account cannot return a redirect into another
   } }, () => current);
   await assert.rejects(api.createPayment('Max', 'receipt@example.test'), /account changed/);
   assert.equal(store.getItem(key), first);
+});
+
+test('Play cannot reserve a payment or start an external checkout', async () => {
+  const calls = [];
+  const api = page(saved(), { post: (...args) => { calls.push(args); } }, () => owner, true);
+  await assert.rejects(api.createPayment('Ultra'), /not available/);
+  await assert.rejects(api.createPayment('TokenCoder'), /not available/);
+  assert.deepEqual(calls, []);
 });

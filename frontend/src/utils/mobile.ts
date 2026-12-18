@@ -444,3 +444,8 @@ export function showUpdateBanner(update: AppUpdate): void {
   bar.append(text, button, close);
   document.body.appendChild(bar);
 }
+
+/** Native distribution channel, baked into the Play WebView by Capacitor; not an entitlement. */
+export function isPlayConsumptionOnly(): boolean {
+  return isNativeAndroid() && /(?:^|\s)ConexyPlayStore\/1(?:\s|$)/.test(window.navigator.userAgent);
+}
