@@ -7,6 +7,7 @@ using ConexyAI.Model;
 using ConexyAI.Repository;
 using ConexyAI.Service;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -78,7 +79,8 @@ internal static class SubscriptionTests
         }
         else
         {
-            services.AddDbContext<DbConexy>(o => o.UseNpgsql(TestConnectionString(postgresDatabaseName)));
+            services.AddDbContext<DbConexy>(o => o.UseNpgsql(TestConnectionString(postgresDatabaseName))
+                .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)));
         }
 
         services.AddScoped<IUsageRepository, UsageRepository>();
@@ -965,7 +967,7 @@ internal static class SubscriptionTests
                 $"parallel token charges must cap the tier budget and spill into the purchased pool, " +
                 $"got {afterCap.AgentTokensUsed} (top-up {afterCap.CoderTopUpUsed})");
 
-            // Фаза 4: полный сброс — одна атомарная UPDATE на все пулы (LIMIT_RESET-путь).
+            // Фаза 4: атомарный сброс тарифных счётчиков сохраняет расход купленных токенов.
             await using (var flag = provider.CreateAsyncScope())
             {
                 var users = flag.ServiceProvider.GetRequiredService<IUserRepository>();
@@ -976,9 +978,11 @@ internal static class SubscriptionTests
             await using (var reset = provider.CreateAsyncScope())
                 _ = await reset.ServiceProvider.GetRequiredService<ISubscriptionService>().ResetLimitsAsync(userId);
             var afterReset = await ReadCounterAsync(provider, userId);
-            Assert(afterReset.AgentTokensUsed == 0 && afterReset.CoderTopUpUsed == 0
+            Assert(afterReset.AgentTokensUsed == 0
                 && afterReset.FlashRequestsUsed == 0 && afterReset.CoworkRequestsUsed == 0,
-                "the reset must clear every pool atomically");
+                "the reset must clear the plan counters atomically");
+            Assert(afterReset.CoderTopUpUsed == afterCap.CoderTopUpUsed,
+                $"reset changed purchased usage from {afterCap.CoderTopUpUsed} to {afterReset.CoderTopUpUsed}");
 
             // Фаза 5: у нового пользователя строки счётчика ещё нет — параллельные первые начисления
             // гоняются не только за инкремент, но и за вставку строки. Проигравший вставку не имеет

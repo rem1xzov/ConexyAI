@@ -13,6 +13,7 @@ using ConexyAI.Service.Push;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
@@ -182,7 +183,8 @@ internal static partial class PaymentTests
     }
 
     private static ServiceProvider PushServiceProvider(string dbName) => new ServiceCollection()
-        .AddDbContext<DbConexy>(o => o.UseNpgsql(TestConnectionString(dbName)))
+        .AddDbContext<DbConexy>(o => o.UseNpgsql(TestConnectionString(dbName))
+            .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)))
         .BuildServiceProvider();
 
     private static AdminPaymentPushWorker PushWorker(ServiceProvider provider, PushFixture sender, PushClock clock) =>
