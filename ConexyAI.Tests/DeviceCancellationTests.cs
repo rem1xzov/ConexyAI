@@ -39,6 +39,8 @@ internal static class DeviceCancellationTests
         Assert(unknown.Destination == $"user:{owner}" && Field(unknown, "state") == "unknown",
             "the owner's UI must not infer that the device stopped");
         Assert(!bridge.Complete("other-pc", id, "ok", false), "a different device does not acknowledge the old call");
+        Assert(bridge.Complete("work-pc", id, "DEVICE_OUTCOME_UNKNOWN: work stopped after dispatch", true),
+            "a cancellation response that might leave effects is accepted only as interim");
         Assert(bridge.Complete("work-pc", id, "done", false), "the matching late result is accepted");
         var final = await hub.NextAsync(HubEvents.OnDeviceCallState, "completed");
         Assert(final.Destination == $"user:{owner}" && Field(final, "taskId") == task.ToString(), "late notice stays with its task");
@@ -64,6 +66,8 @@ internal static class DeviceCancellationTests
         Assert((await bridge.ExecuteAsync(owner, task, "phone_file_copy", args, CancellationToken.None)).OutcomeUnconfirmed,
             "the same turn cannot resubmit a mutation");
 
+        Assert(bridge.Complete("phone", id, "DEVICE_OUTCOME_UNKNOWN: work may have been partly applied", true),
+            "the native cancellation does not confirm failure after possible state changes");
         Assert(bridge.Complete("phone", id, "copy finished", false), "late terminal result from original connection");
         Assert(!bridge.Complete("phone", id, "copy finished", false), "late result is consumed once");
         await hub.NextAsync(HubEvents.OnDeviceCallState, "completed");

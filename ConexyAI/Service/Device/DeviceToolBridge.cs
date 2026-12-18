@@ -546,6 +546,9 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
 
     public bool Complete(string connectionId, Guid callId, string output, bool isError)
     {
+        if (isError && (output.StartsWith(DeviceCallTracker.UnknownPrefix, StringComparison.Ordinal)
+            || output == "Выполнение отменено."))
+            return _calls.Complete(connectionId, callId, DeviceCallTracker.Unknown());
         if (output.StartsWith(ImagePrefix, StringComparison.Ordinal))
         {
             if (output.Length > MaxImageChars)

@@ -308,7 +308,7 @@ public class PhoneAgentPlugin extends Plugin {
                     PhoneToolCancellation.checkpoint();
                     result = dispatch(tool, args);
                 } catch (CancellationException error) {
-                    result = ToolResult.err("Вызов завершён по отмене. Уже внесённые изменения могут сохраниться.");
+                    result = ToolResult.err("DEVICE_OUTCOME_UNKNOWN: вызов завершён по отмене. Уже внесённые изменения могут сохраниться.");
                 } catch (Throwable error) {
                     Log.w(TAG, "Сбой инструмента " + tool + ": " + error.getClass().getSimpleName());
                     result = ToolResult.err("Внутренняя ошибка инструмента " + tool + ": " + error.getClass().getSimpleName()

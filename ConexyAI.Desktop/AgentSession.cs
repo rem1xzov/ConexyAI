@@ -1057,11 +1057,14 @@ public sealed class AgentSession : IAsyncDisposable
                     callToken, remote ? CancellationToken.None : _turnCts?.Token ?? CancellationToken.None);
                 linked.Token.ThrowIfCancellationRequested();
                 result = await runner.RunAsync(tool, argumentsJson, linked.Token);
+                // The runner may translate cancellation to a regular error; that does not prove a mutation had no effect.
+                if (result.IsError && linked.IsCancellationRequested)
+                    result = ToolResult.Fail("DEVICE_OUTCOME_UNKNOWN: вызов завершён по отмене. Уже внесённые изменения могут сохраниться.");
             }
         }
         catch (OperationCanceledException) when (callToken.IsCancellationRequested || _turnCts?.IsCancellationRequested == true)
         {
-            result = ToolResult.Fail("Инструмент завершился по отмене. Уже внесённые изменения могут сохраниться.");
+            result = ToolResult.Fail("DEVICE_OUTCOME_UNKNOWN: вызов завершён по отмене. Уже внесённые изменения могут сохраниться.");
         }
         catch (Exception ex)
         {
