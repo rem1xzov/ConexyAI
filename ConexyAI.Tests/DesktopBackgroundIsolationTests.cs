@@ -1,11 +1,57 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
+using ConexyAI.Desktop;
 using ConexyAI.Desktop.Tools;
 
 internal static class DesktopBackgroundIsolationTests
 {
     [ModuleInitializer]
-    internal static void Register() =>
+    internal static void Register()
+    {
         TestRegistry.Add("desktop sandbox: background shell won't launch without requested isolation", Run);
+        TestRegistry.Add("desktop sandbox: corrupt or unreadable preferences cannot authorize ordinary shell", Preference);
+    }
+
+    private static Task Preference()
+    {
+        var root = Directory.CreateTempSubdirectory("conexy-isolation-preference-");
+        var priorHome = Environment.GetEnvironmentVariable("CONEXY_HOME");
+        try
+        {
+            Environment.SetEnvironmentVariable("CONEXY_HOME", root.FullName);
+            var path = Path.Combine(root.FullName, "config.json");
+            TestRegistry.Assert(!ClientConfig.LoadShellSandbox(), "absence retains the normal off default");
+            File.WriteAllText(path, """{"OtherSetting":{"keep":17}}""");
+            TestRegistry.Assert(!ClientConfig.LoadShellSandbox(), "a valid config without the sandbox key is off");
+            ClientConfig.SaveShellSandbox(true);
+            TestRegistry.Assert(ClientConfig.LoadShellSandbox(), "explicit on");
+            ClientConfig.SaveShellSandbox(false);
+            TestRegistry.Assert(!ClientConfig.LoadShellSandbox(), "explicit off");
+            using (var document = JsonDocument.Parse(File.ReadAllText(path)))
+                TestRegistry.Assert(document.RootElement.GetProperty("OtherSetting").GetProperty("keep").GetInt32() == 17,
+                    "the write preserves other settings");
+            TestRegistry.Assert(root.GetFiles("*.tmp").Length == 0, "atomic save leaves no temporary copy");
+
+            var invalid = """{"ShellSandbox":""";
+            File.WriteAllText(path, invalid);
+            TestRegistry.Assert(ClientConfig.LoadShellSandbox(), "corrupt JSON can't opt out of isolation");
+            var rejected = false;
+            try { ClientConfig.SaveShellSandbox(false); }
+            catch (JsonException) { rejected = true; }
+            TestRegistry.Assert(rejected && File.ReadAllText(path) == invalid,
+                "failed config save does not clobber the existing contents");
+
+            File.Delete(path);
+            Directory.CreateDirectory(path);
+            TestRegistry.Assert(ClientConfig.LoadShellSandbox(), "an unreadable path is not a missing file");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("CONEXY_HOME", priorHome);
+            root.Delete(recursive: true);
+        }
+        return Task.CompletedTask;
+    }
 
     private static async Task Run()
     {

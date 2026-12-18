@@ -1593,7 +1593,12 @@ static async Task<(string Root, Guid ChatId, string? PendingNote)?> ChatInFolder
                         "off" or "выкл" => false,
                         _ => !ClientConfig.LoadShellSandbox(),
                     };
-                    ClientConfig.SaveShellSandbox(enable);
+                    try { ClientConfig.SaveShellSandbox(enable); }
+                    catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException or UnauthorizedAccessException)
+                    {
+                        Ui.Error("Не удалось сохранить настройку изоляции. Проверьте, что файл настроек Desktop доступен и не повреждён.");
+                        break;
+                    }
                     Ui.Info(enable
                         ? "Требование изоляции записи сохранено. Изолированный запуск пока недоступен: shell-команды и bg_start не будут запускаться. /sandbox off снимает это требование."
                         : "Требование изоляции записи снято. Shell-команды и bg_start используют обычные права и действующие правила подтверждения.");

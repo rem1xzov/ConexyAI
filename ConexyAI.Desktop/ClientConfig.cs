@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace ConexyAI.Desktop;
 
@@ -291,30 +292,36 @@ public sealed class ClientConfig
     {
         try
         {
-            return File.Exists(FilePath)
-                && JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(FilePath))?.ShellSandbox == true;
+            using var config = JsonDocument.Parse(File.ReadAllText(FilePath));
+            if (config.RootElement.ValueKind != JsonValueKind.Object)
+                return true;
+            if (!config.RootElement.TryGetProperty(nameof(ShellSandbox), out var value))
+                return false;
+            return value.ValueKind != JsonValueKind.False;
         }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
-            return false;
+            // An unreadable preference is not authorization for an unrestricted run.
+            return true;
         }
     }
 
     public static void SaveShellSandbox(bool enabled)
     {
-        ClientConfig config;
+        var path = FilePath;
+        JsonObject config;
         try
         {
-            config = File.Exists(FilePath)
-                ? JsonSerializer.Deserialize<ClientConfig>(File.ReadAllText(FilePath)) ?? new ClientConfig()
-                : new ClientConfig();
+            config = JsonNode.Parse(File.ReadAllText(path)) as JsonObject
+                ?? throw new JsonException("Настройки Desktop должны быть JSON-объектом.");
         }
-        catch (JsonException)
-        {
-            config = new ClientConfig();
-        }
-        config.ShellSandbox = enabled;
-        config.Save();
+        catch (FileNotFoundException) { config = new(); }
+        catch (DirectoryNotFoundException) { config = new(); }
+
+        config[nameof(ShellSandbox)] = enabled;
+        SaveConfig(path, config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
     }
 
     /// <summary>ISLAND: островок включён по умолчанию; явный off сохраняется между запусками.</summary>
@@ -506,11 +513,23 @@ public sealed class ClientConfig
         ProtectedKey = Convert.ToBase64String(raw);
     }
 
-    public void Save()
+    public void Save() => SaveConfig(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+
+    private static void SaveConfig(string path, string content)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        // UNIX_0600: создаём файл сразу с правами владельца, без окна «читаемо всеми» между записью и chmod.
-        WriteOwnerOnly(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            // Same-directory rename: readers see the old or the complete new config, never part of a write.
+            WriteOwnerOnly(temporary, content);
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     /// <summary>UNIX_0600: запись файла с секретами — на Linux/macOS только чтение/запись владельцем (0600).</summary>
