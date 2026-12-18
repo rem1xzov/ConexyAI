@@ -193,6 +193,7 @@ internal static partial class PodTests
                 "no GitHub read or push after downgrade");
             await db.Users.Where(u => u.Id == owner).ExecuteUpdateAsync(s =>
                 s.SetProperty(u => u.SubscriptionExpiresAt, (DateTime?)null));
+            push.IsConfigured = false; // Preserve the offline-push fixture for the remaining scenarios.
             // The modern ID round-trips via the same integer column and list API
             // that a second client uses; legacy profiles continue to use their IDs.
             const int customAvatar = 431;
