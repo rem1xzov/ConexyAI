@@ -441,8 +441,14 @@ internal static class AuthTests
         await using (var scope = host.App.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<DbConexy>();
-            Assert((await new MobilePushTokenRepository(db).ListTokensAsync(userId)).Count == 0,
+            var tokens = new MobilePushTokenRepository(db);
+            Assert((await tokens.ListTokensAsync(userId)).Count == 0,
                 "global logout must remove notification registrations on all the user's devices");
+            var currentVersion = await db.Users.Where(u => u.Id == userId).Select(u => u.TokenVersion).SingleAsync();
+            Assert(!await tokens.UpsertForSessionAsync(userId, currentVersion - 1, "old-device", "android"),
+                "an already authenticated registration must still check the current DB session version");
+            Assert(await tokens.UpsertForSessionAsync(userId, currentVersion, "new-device", "android"),
+                "a fresh session can register for push normally");
         }
 
         var afterLogout = await ProbeAsync(token);

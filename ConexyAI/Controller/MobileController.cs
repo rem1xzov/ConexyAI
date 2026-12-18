@@ -1,6 +1,8 @@
 using ConexyAI.Extensions;
 using ConexyAI.Repository;
 using ConexyAI.Service.Phone;
+using ConexyAI.Service.Auth;
+using System.Globalization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -50,7 +52,11 @@ public class MobileController : ControllerBase
         if (platform.Length > 20 || platform.Any(char.IsControl))
             return BadRequest(new { code = "invalid_platform", message = "Некорректная платформа." });
 
-        await _tokens.UpsertAsync(userId, token!, platform, ct);
+        if (!int.TryParse(User.FindFirst(TokenRevocationValidator.TokenVersionClaim)?.Value,
+                NumberStyles.None, CultureInfo.InvariantCulture, out var version)
+            || !await _tokens.UpsertForSessionAsync(userId, version, token!, platform, ct))
+            return Unauthorized();
+
         return Ok(new { ok = true });
     }
 
