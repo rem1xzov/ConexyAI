@@ -681,6 +681,28 @@ public sealed class PcTools : IDisposable
         return ToolResult.Ok($"Скопировано файлов: {files.Count} → {_guard.Relative(destination)}");
     }
 
+    // ── Скачивание и установка ──────────────────────────────────────────────
+
+    // DOWNLOAD_RESUME: добавлено 2026-12-07 — скачивание больших файлов (модели, архивы) обрывалось:
+    // жёсткий таймаут 30 минут и запись только внутри проекта. Клиент — с редиректами (GitHub/CDN),
+    // таймаутом 6 часов на попытку и докачкой `Range` с места обрыва; до 3 повторов на сетевые сбои.
+    private const int DownloadRetries = 3;
+
+    /// <summary>
+    /// Клиент скачивания: редиректы включены (иначе ссылка на релиз не отдаёт файл), длинный таймаут —
+    /// не 30 минут, как у коротких HTTP-запросов; прокси берётся системный, как и у остальных запросов.
+    /// </summary>
+    private static HttpClient CreateDownloadClient()
+    {
+        var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = true }) { Timeout = TimeSpan.FromHours(6) };
+        // Часть CDN (в т.ч. GitHub) отдаёт 403 без User-Agent — представляемся обычным клиентом.
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; ConexyAI)");
+        return http;
+    }
+
+    private static bool IsTransientDownloadError(Exception ex) =>
+        ex is HttpRequestException or IOException;
+
     public async Task<ToolResult> DownloadAsync(ToolArgs args, CancellationToken ct)
     {
         var url = args.Required("url", "download_file");
