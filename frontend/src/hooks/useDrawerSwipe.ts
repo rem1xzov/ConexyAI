@@ -187,7 +187,7 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
 
     // The offset is written in pixels on top of the CSS -100%, so panel and pushed nodes always
     // move by exactly the same amount, whatever the drawer width resolves to.
-    const paint = (offsetPx: number, animate: boolean) => {
+    const paint = (offsetPx: number, animate: boolean, width: number) => {
       const x = Math.round(offsetPx);
       const transition = animate ? `transform 0.28s ${EASE}` : 'none';
       const panel = latest.current.panelRef.current;
@@ -206,7 +206,7 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
       const backdrop = latest.current.backdropRef.current;
       if (backdrop) {
         backdrop.style.transition = animate ? `opacity 0.28s ${EASE}, transform 0.28s ${EASE}` : 'none';
-        backdrop.style.opacity = String(Math.min(1, Math.max(0, offsetPx / Math.max(drawerWidth(), 1))));
+        backdrop.style.opacity = String(Math.min(1, Math.max(0, offsetPx / Math.max(width, 1))));
       }
     };
 
@@ -230,14 +230,14 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
       }
     };
 
-    const settle = (open: boolean, fromPx: number, velocityPxPerMs: number) => {
+    const settle = (open: boolean, fromPx: number, velocityPxPerMs: number, width: number) => {
       // DRAWER_SPRING: доводка на пружине с учётом скорости жеста, а не по фиксированной CSS-кривой.
       // stiffness/damping/mass — из motionConfig.spring.drawer.
       if (reduceMotion()) {
         handBackToCss();
         return;
       }
-      const target = open ? drawerWidth() : 0;
+      const target = open ? width : 0;
       const stiffness = 350;
       const damping = 32;
       const mass = 1;
@@ -251,9 +251,9 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
         const acceleration = (-stiffness * (x - target) - damping * v) / mass;
         v += acceleration * dt;
         x += v * dt;
-        paint(Math.min(drawerWidth(), Math.max(0, x)), false);
+        paint(Math.min(width, Math.max(0, x)), false, width);
         if (Math.abs(x - target) < 0.5 && Math.abs(v) < 6) {
-          paint(target, false);
+          paint(target, false, width);
           handBackToCss();
           springFrame.current = null;
           return;
@@ -299,7 +299,7 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
         if (open) latest.current.onOpen();
         else latest.current.onClose();
       }
-      settle(open, drag.offsetPx, velocity);
+      settle(open, drag.offsetPx, velocity, drag.width);
     };
 
     const armWatchdog = () => {
@@ -411,7 +411,7 @@ export function useDrawerSwipe(options: DrawerSwipeOptions): void {
       drag.offsetPx = progress * drag.width;
       drag.lastX = touch.clientX;
       drag.lastTime = performance.now();
-      if (!reduceMotion()) paint(drag.offsetPx, false);
+      if (!reduceMotion()) paint(drag.offsetPx, false, drag.width);
       armWatchdog();
     };
 

@@ -53,6 +53,20 @@ public class FileOpenerPlugin extends Plugin {
     /** Предел на один файл — как у вложений сайта (40 МБ сырых байт). */
     private static final long MAX_BYTES = 40_000_000L;
 
+    private static void pruneAttachments(File root, File keep) {
+        File[] entries = root.listFiles();
+        if (entries == null) return;
+        long cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000;
+        for (File entry : entries) {
+            if (entry.equals(keep) || entry.lastModified() >= cutoff) continue;
+            File[] files = entry.listFiles();
+            if (files != null) {
+                for (File file : files) file.delete();
+            }
+            entry.delete();
+        }
+    }
+
     @PluginMethod
     public void open(PluginCall call) {
         if (!OriginGuard.check(this, call)) {
@@ -63,6 +77,10 @@ public class FileOpenerPlugin extends Plugin {
         String contentType = call.getString("contentType");
         if (base64 == null || base64.isEmpty()) {
             call.reject("No file data", "NO_DATA");
+            return;
+        }
+        if (base64.length() > ((MAX_BYTES + 2) / 3) * 4) {
+            call.reject("File is too large", "TOO_LARGE");
             return;
         }
         if (contentType == null || contentType.isEmpty() || !contentType.contains("/")) {
@@ -81,15 +99,14 @@ public class FileOpenerPlugin extends Plugin {
                 call.reject("Cannot create the cache folder", "IO");
                 return;
             }
-            // Старые копии не нужны: открытый файл уже передан другому приложению.
-            File[] old = dir.listFiles();
-            if (old != null) {
-                for (File f : old) {
-                    //noinspection ResultOfMethodCallIgnored
-                    f.delete();
-                }
+            // The grant is for a URI path, not immutable file bytes. Never reuse that path.
+            File slot = new File(dir, java.util.UUID.randomUUID().toString());
+            if (!slot.mkdir()) {
+                call.reject("Cannot prepare the cache file", "IO");
+                return;
             }
-            file = new File(dir, fileName);
+            pruneAttachments(dir, slot);
+            file = new File(slot, fileName);
             try (FileOutputStream out = new FileOutputStream(file)) {
                 out.write(bytes);
             }
@@ -151,6 +168,10 @@ public class FileOpenerPlugin extends Plugin {
         String contentType = normalizeMime(call.getString("contentType"));
         if (base64 == null || base64.isEmpty()) {
             call.reject("No file data", "NO_DATA");
+            return;
+        }
+        if (base64.length() > ((MAX_BYTES + 2) / 3) * 4) {
+            call.reject("File is too large", "TOO_LARGE");
             return;
         }
 

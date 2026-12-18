@@ -578,17 +578,15 @@ final class PhoneToolsFiles {
             if (parent != null && !parent.exists() && !parent.mkdirs()) {
                 return ToolResult.err("Не удалось создать папку: " + parent.getPath());
             }
-            if (move && src.renameTo(dst)) {
-                return ToolResult.ok("Перемещено: " + src.getPath() + " → " + dst.getPath());
+            if (move) {
+                if (src.renameTo(dst)) {
+                    return ToolResult.ok("Перемещено: " + src.getPath() + " → " + dst.getPath());
+                }
+                // A failed rename must never lead to deleting a live source tree after copying.
+                return ToolResult.err("Безопасное перемещение не удалось. Исходник не изменён; скопируйте отдельно и проверьте копию.");
             }
             int[] count = new int[] { 0 };
             copyRecursive(src, dst, count, 0, new long[] { 0 });
-            if (move) {
-                if (!deleteRecursive(src, new int[] { 0 })) {
-                    return ToolResult.err("Скопировано в " + dst.getPath() + ", но исходник удалить не удалось");
-                }
-                return ToolResult.ok("Перемещено (копирование+удаление): " + src.getPath() + " → " + dst.getPath());
-            }
             return ToolResult.ok("Скопировано файлов: " + count[0] + " → " + dst.getPath());
         } catch (IOException error) {
             return ToolResult.err(error.getMessage() == null ? "Ошибка копирования" : error.getMessage());

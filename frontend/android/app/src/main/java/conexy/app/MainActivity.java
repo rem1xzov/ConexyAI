@@ -42,10 +42,10 @@ public class MainActivity extends BridgeActivity {
 
     private static final String TAG = "ConexyBridge";
 
-    private static final int AUDIO_REQUEST = 4211;
-    private static final int CAMERA_REQUEST = 4212;
+    private static final int MEDIA_REQUEST = 4211;
 
     private PermissionRequest pendingRequest;
+    private boolean pendingMediaCanceled;
 
     private int safeTopPx;
     private int safeBottomPx;
@@ -148,30 +148,37 @@ public class MainActivity extends BridgeActivity {
                         request.deny();
                         return;
                     }
-                    // Второй запрос не должен затереть первый: тот остался бы без ответа.
                     if (pendingRequest != null) {
-                        try {
-                            pendingRequest.deny();
-                        } catch (RuntimeException ignored) {
-                            // запрос уже неактуален
-                        }
-                        pendingRequest = null;
+                        request.deny();
+                        return;
                     }
+                    java.util.List<String> missing = new java.util.ArrayList<>();
                     for (String resource : request.getResources()) {
                         if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
-                                && !hasPermission(Manifest.permission.RECORD_AUDIO)) {
-                            pendingRequest = request;
-                            requestPermissions(new String[] { Manifest.permission.RECORD_AUDIO }, AUDIO_REQUEST);
-                            return;
+                                && !hasPermission(Manifest.permission.RECORD_AUDIO)
+                                && !missing.contains(Manifest.permission.RECORD_AUDIO)) {
+                            missing.add(Manifest.permission.RECORD_AUDIO);
                         }
                         if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
-                                && !hasPermission(Manifest.permission.CAMERA)) {
-                            pendingRequest = request;
-                            requestPermissions(new String[] { Manifest.permission.CAMERA }, CAMERA_REQUEST);
-                            return;
+                                && !hasPermission(Manifest.permission.CAMERA)
+                                && !missing.contains(Manifest.permission.CAMERA)) {
+                            missing.add(Manifest.permission.CAMERA);
                         }
                     }
-                    request.grant(request.getResources());
+                    if (!missing.isEmpty()) {
+                        pendingRequest = request;
+                        pendingMediaCanceled = false;
+                        requestPermissions(missing.toArray(new String[0]), MEDIA_REQUEST);
+                        return;
+                    }
+                    finishMediaRequest(request);
+                });
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                runOnUiThread(() -> {
+                    if (pendingRequest == request) pendingMediaCanceled = true;
                 });
             }
         });
@@ -243,31 +250,24 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != MEDIA_REQUEST) return;
         PermissionRequest request = pendingRequest;
         pendingRequest = null;
-        if (request == null) {
-            return;
-        }
+        if (request != null && !pendingMediaCanceled) finishMediaRequest(request);
+        pendingMediaCanceled = false;
+    }
 
-        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-        if (granted) {
-            // Отдаём странице только те ресурсы, которые она просила и которые теперь разрешены.
-            java.util.List<String> allowed = new java.util.ArrayList<>();
-            for (String resource : request.getResources()) {
-                boolean audioOk = PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
-                        && hasPermission(Manifest.permission.RECORD_AUDIO);
-                boolean videoOk = PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
-                        && hasPermission(Manifest.permission.CAMERA);
-                if (audioOk || videoOk) {
-                    allowed.add(resource);
-                }
-            }
-            if (!allowed.isEmpty()) {
-                request.grant(allowed.toArray(new String[0]));
-                return;
-            }
+    private void finishMediaRequest(PermissionRequest request) {
+        java.util.List<String> allowed = new java.util.ArrayList<>();
+        for (String resource : request.getResources()) {
+            boolean audioOk = PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)
+                    && hasPermission(Manifest.permission.RECORD_AUDIO);
+            boolean videoOk = PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
+                    && hasPermission(Manifest.permission.CAMERA);
+            if (audioOk || videoOk) allowed.add(resource);
         }
-        request.deny();
+        if (allowed.isEmpty()) request.deny();
+        else request.grant(allowed.toArray(new String[0]));
     }
 
     private boolean hasPermission(String permission) {
