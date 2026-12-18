@@ -9,6 +9,8 @@ using ConexyAI.Service.Payments;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -30,6 +32,8 @@ internal static partial class PaymentTests
         TestRegistry.Add("payments: receipt retry preserves the link and blocks unknown outcome resend",
             () => InCheckoutDbAsync(NpdFailures), PostgresSkipReason);
         TestRegistry.Add("payments: unconfigured receipt SMTP fails before making a transport request", ReceiptSmtpUnconfiguredAsync);
+        TestRegistry.Add("payments: v10 database migration preserves paid rows without backfilling receipt status",
+            () => InCheckoutDbAsync(NpdReceiptMigration, initialize: false), PostgresSkipReason);
     }
 
     private static Task ReceiptLinkAsync()
@@ -82,6 +86,28 @@ internal static partial class PaymentTests
         Assert(item.PaidAt == captured.UtcDateTime && item.PlanId == "Max" && item.AmountRub == 1590 &&
             item.Receipt is { Email: "confirmed-at-checkout@example.test", Status: NpdReceiptStatus.Awaiting },
             "use verified paid time, catalog amount and original recipient in history");
+    }
+
+    private static async Task NpdReceiptMigration(string dbName, Guid owner)
+    {
+        await using var db = NewNpgsqlContext(dbName);
+        var migrator = db.GetService<IMigrator>();
+        await migrator.MigrateAsync("20261218090000_DurablePaymentCheckout");
+        var id = Guid.NewGuid();
+        var date = DateTime.UtcNow.AddDays(-1);
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "payments" ("Id", "UserId", "PlanId", "Tier", "Months", "AmountRub", "ProviderPaymentId",
+                "Status", "IdempotenceKey", "CreatedAt", "PaidAt", "ActivatedAt", "Kind", "TokenAmount")
+            VALUES ({id}, {owner}, 'Max', 'Max', 1, 1590, 'old-provider-payment', 'succeeded',
+                'old-checkout-key', {date}, {date}, {date}, 'subscription', 0)
+            """);
+        await db.Database.MigrateAsync();
+        var row = await db.Payments.AsNoTracking().SingleAsync(p => p.Id == id);
+        Assert(row is { AmountRub: 1590, Status: "succeeded", PaidAt: not null, ActivatedAt: not null,
+            ReceiptStatus: null, ReceiptOfficialUrl: null, ReceiptEmail: null },
+            "already paid orders survive without being offered to the receipt SMTP workflow");
+        var queue = await NewReceiptService(db, new NpdMockMailer()).AdminQueueAsync(false, 1, 20, default);
+        Assert(queue.Total == 0, "a migration never creates mail work for a pre-upgrade order");
     }
 
     private static async Task NpdReceiptHistory(string dbName, Guid owner)

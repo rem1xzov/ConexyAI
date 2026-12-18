@@ -32,7 +32,7 @@ internal static partial class PaymentTests
             () => InCheckoutDbAsync(LegacyUnbound), PostgresSkipReason);
     }
 
-    private static async Task InCheckoutDbAsync(Func<string, Guid, Task> test)
+    private static async Task InCheckoutDbAsync(Func<string, Guid, Task> test, bool initialize = true)
     {
         var name = "payments_checkout_" + Guid.NewGuid().ToString("N");
         await using var admin = new NpgsqlConnection(AdminConnectionString());
@@ -42,8 +42,9 @@ internal static partial class PaymentTests
         try
         {
             var owner = Guid.NewGuid();
-            await using (var setup = NewNpgsqlContext(name))
+            if (initialize)
             {
+                await using var setup = NewNpgsqlContext(name);
                 await setup.Database.EnsureCreatedAsync();
                 setup.Users.Add(new User { Id = owner, Email = "buyer@example.test" });
                 await setup.SaveChangesAsync();
