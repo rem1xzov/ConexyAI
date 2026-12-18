@@ -35,7 +35,9 @@ Push администратору после подтверждения — вс
    проекта, пересоберите и обновите APK; правка на сервере это не заменит.
 4. «Firebase не настроен»: в продовом Compose проверьте `FCM_PROJECT_ID` и
    `FCM_SERVICE_ACCOUNT_JSON`, которые передаются в контейнер как
-   `Push__Fcm__ProjectId` и `Push__Fcm__ServiceAccountJson`. Если вместо JSON
+   `Push__Fcm__ProjectId` и `Push__Fcm__ServiceAccountJson`. Публичный Android
+   [v1.0.9](https://github.com/rem1xzov/ConexyAI/releases/tag/v1.0.9) собран
+   для проекта `conexyapp-dce0f`; для других сборок сверяйте их проект. Если вместо JSON
    указан путь, он должен быть доступен **внутри** контейнера. После изменения
    настроек пересоздайте backend-контейнер, не ограничиваясь restart. Проверьте
    наличие Firebase Cloud Messaging API и права сервисного аккаунта на отправку
