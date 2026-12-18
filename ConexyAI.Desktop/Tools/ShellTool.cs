@@ -492,14 +492,16 @@ public sealed partial class ShellTool
         process.Exited += (_, _) => exited.TrySetResult();
         var output = new StringBuilder();
         var sync = new object();
-        void Append(string? line)
+        var stdoutEof = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stderrEof = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Append(string? line, TaskCompletionSource eof)
         {
-            if (line is null) return;
+            if (line is null) { eof.TrySetResult(); return; }
             lock (sync) output.AppendLine(line);
         }
 
-        process.OutputDataReceived += (_, e) => Append(e.Data);
-        process.ErrorDataReceived += (_, e) => Append(e.Data);
+        process.OutputDataReceived += (_, e) => Append(e.Data, stdoutEof);
+        process.ErrorDataReceived += (_, e) => Append(e.Data, stderrEof);
 
         try
         {
@@ -522,7 +524,6 @@ public sealed partial class ShellTool
             // Ждём выход самого процесса, а не EOF вывода: запущенные командой фоновые потомки
             // (Start-Process, dev-серверы) держат pipe открытым, и ожидание EOF висело бы до таймаута.
             await exited.Task.WaitAsync(timeoutCts.Token);
-            process.WaitForExit(TimeSpan.FromSeconds(3)); // дочитать хвост вывода
         }
         catch (OperationCanceledException)
         {
@@ -532,6 +533,16 @@ public sealed partial class ShellTool
                 throw;
         }
 
+        // Exited signals the OS process, not the last asynchronous output callback. The null
+        // line on *each* pipe is the actual end of its data. A surviving descendant may inherit
+        // a pipe, so never let waiting for its EOF hang the tool or change the parent's exit code.
+        var partial = false;
+        try
+        {
+            await Task.WhenAll(stdoutEof.Task, stderrEof.Task).WaitAsync(TimeSpan.FromSeconds(2), ct);
+        }
+        catch (TimeoutException) { partial = true; }
+
         string text;
         lock (sync) text = output.ToString().TrimEnd();
         if (!string.IsNullOrEmpty(ghToken))
@@ -540,6 +551,8 @@ public sealed partial class ShellTool
             text = text.Replace(ghBasic, "***");
         // BASH_COMPRESS: ANSI и баннеры не нужны модели никогда, а от сборки — только итог и окно ошибки.
         text = Compress(command, text);
+        if (partial)
+            text += "\n[Получен неполный вывод: поток не закрылся после завершения команды.]";
 
         if (timedOut)
         {
