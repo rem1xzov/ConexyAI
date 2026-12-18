@@ -992,6 +992,7 @@ export function PersonalPod({ plugins, focusCheckId, pod, back, profile, setting
           {data && !thread && ['memory', 'schedule', 'plugins'].includes(view) && (
             <div className="pod-controls">
               <PodControls
+                podId={pod.id}
                 suggestion={suggestion}
                 applied={() => {
                   if (suggestion) setDraft('');

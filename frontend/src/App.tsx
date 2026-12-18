@@ -1,3 +1,4 @@
+import { pendingSetupPod, clearSetupPod, takePodGoogleState } from './utils/podCloudConnect';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import podHttp, { setAuthToken } from './api/client';
@@ -757,24 +758,40 @@ export default function App() {
   }, [token]);
 
   useEffect(() => {
-    if (!token || !user) return;
     const link = new URL(location.href);
-    const podId = link.searchParams.get('pod');
+    const setup = pendingSetupPod(link);
+    if (!token || !user) {
+      // A regular browser opened from the Android app may not share its Conexy session.
+      if (setup && !initializing) setAuthModal('login');
+      return;
+    }
+    const podId = setup || link.searchParams.get('pod');
     if (podId && /^[a-f0-9-]{36}$/i.test(podId)) {
       link.searchParams.delete('pod');
+      link.searchParams.delete('connectPod');
       window.history.replaceState(null, '', link);
-      setPodTarget('pod:' + podId);
+      if (setup) clearSetupPod();
+      setPodTarget('pod:' + podId + (setup ? ':plugins' : ''));
       setSidebarOpen(true);
     }
     if (!location.hash.startsWith('#pod-google=')) return;
     const params = new URLSearchParams(location.hash.slice(1));
     window.history.replaceState(null, '', location.pathname + location.search);
-    void podHttp.post('/pods/google/finish', { state: params.get('pod-google'), code: params.get('code') })
+    const state = params.get('pod-google');
+    const original = takePodGoogleState(state);
+    if (!original || !params.get('code')) {
+      if (original) { setPodTarget('pod:' + original + ':plugins'); setSidebarOpen(true); }
+      showToast(t(params.has('canceled') ? 'pods.connectionCanceled' : 'pods.sourceError'));
+      return;
+    }
+    void podHttp.post('/pods/google/finish', { state, code: params.get('code') })
       .then(({ data }) => {
+        if (data.id !== original) throw new Error('Pod mismatch');
         setPodTarget('pod:' + data.id + ':plugins');
         setSidebarOpen(true);
+        showToast(t('pods.verifyAccount'));
       }).catch(() => showToast(t('pods.sourceError')));
-  }, [token, user]);
+  }, [token, user, initializing]);
 
   // TURN_SCOPE: добавлено 2026-09-24 (H6/H7) — вместо одного глобального streamingRef: по контексту
   // на каждый идущий ход, с ключом taskId (и индексом по чату).

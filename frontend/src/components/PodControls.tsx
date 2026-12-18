@@ -1,3 +1,5 @@
+import { isMobileApp, openExternalUrl } from '../utils/mobile';
+import { googleAuthorizationUrl, setupLink } from '../utils/podCloudConnect';
 import { saveBlobFile } from '../utils/download';
 import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -22,6 +24,7 @@ interface Props {
   suggestion?: { prompt: string; minutes: number };
   applied: () => void;
   data: PodConversation;
+  podId: string;
   view: string;
   url: string;
   refresh: () => Promise<void>;
@@ -32,13 +35,14 @@ function localTime(time: number) {
   return new Date(time - new Date(time).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-export function PodControls({ data, view, url, refresh, failed, suggestion, applied }: Props) {
+export function PodControls({ data, podId, view, url, refresh, failed, suggestion, applied }: Props) {
   const { t, i18n } = useTranslation();
   const l = (k: string) => t('pods.' + k);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [editing, edit] = useState<PodSchedule>();
-  const [google, setGoogle] = useState(false);
+  const [google, setGoogle] = useState<boolean | null>(null);
+  const [setupOrigin, setSetupOrigin] = useState(location.origin);
   const [desktopSources, setDesktopSources] = useState<string[]>([]);
   const [memory, setMemory] = useState(data.pod.memory);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -52,6 +56,7 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
         .get('/pods/catalog')
         .then((r) => {
           setGoogle(Boolean(r.data.google));
+          setSetupOrigin(r.data.setupOrigin || location.origin);
           setDesktopSources(Array.isArray(r.data.desktopSources) ? r.data.desktopSources : []);
         })
         .catch(failed);
@@ -175,13 +180,27 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
         </div>
       </form>
     );
+  function connect(source: string) {
+    if (isMobileApp() || setupOrigin !== location.origin) {
+      // The OAuth session + per-tab state must live on Google's registered HTTPS callback origin,
+      // not on the Capacitor WebView or a different Conexy domain alias. No credentials in this URL.
+      const link = setupLink(podId, setupOrigin);
+      if (isMobileApp()) openExternalUrl(link);
+      else window.location.assign(link);
+      return;
+    }
+    void act(async () => {
+      const r = await http.post(url + '/sources/' + source, null, { params: { resource } });
+      window.location.assign(googleAuthorizationUrl(r.data.url, podId));
+    });
+  }
   if (view === 'plugins')
     return (
       <div className="pod-controls__stack">
-        <div className={'pod-notice' + (google || desktopSources.length ? '' : ' pod-notice--warn')}>
+        <div className={'pod-notice' + (google === false ? ' pod-notice--warn' : '')}>
           <PlugIcon size={17} />
           <span>
-            {desktopSources.length ? l('desktopGoogle') : google ? l('readOnly') : l('noGoogle')}
+            {google === null ? l('checkingSources') : google ? l(isMobileApp() ? 'cloudMobile' : 'cloudReady') : l('cloudUnavailable')}
           </span>
         </div>
         {['gmail', 'calendar', 'docs'].map((source) => {
@@ -204,8 +223,8 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
                   <small>{l(source + 'Hint')}</small>
                 </div>
                 {g && (
-                  <span className={'pod-badge' + (g.account.startsWith('?') ? '' : ' pod-badge--ok')}>
-                    {g.account.startsWith('?') ? l('waiting') : l('connected')}
+                  <span className={'pod-badge' + (g.account && !g.account.startsWith('?') && !g.needsReconnect ? ' pod-badge--ok' : '')}>
+                    {g.needsReconnect ? l('reconnectNeeded') : !g.account ? l('waiting') : g.account.startsWith('?') ? l('verifyAccount') : l('viaCloud')}
                   </span>
                 )}
                 {!g && fromDesktop && (
@@ -216,9 +235,13 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
                 <>
                   <div className="pod-source__account">
                     <span>{g.account.replace(/^\?/, '') || l('waiting')}</span>
-                    <small>{g.resource}</small>
+                    <small>{g.needsReconnect ? l('reconnectHelp') : g.resource}</small>
                   </div>
                   <div className="pod-actions-row">
+                    {!g.account && google && (
+                      <button type="button" className="pod-btn pod-btn--primary pod-btn--sm" disabled={busy}
+                        onClick={() => connect(source)}>{l('restartConnection')}</button>
+                    )}
                     {g.account.startsWith('?') && (
                       <button
                         type="button"
@@ -239,7 +262,7 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
                     </button>
                   </div>
                 </>
-              ) : fromDesktop ? null : google ? (
+              ) : google ? (
                 <>
                   {source === 'docs' && (
                     <label className="pod-field">
@@ -256,20 +279,10 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
                       type="button"
                       className="pod-btn pod-btn--primary pod-btn--sm"
                       disabled={busy}
-                      onClick={() => {
-                        const win = window.open('about:blank', '_blank');
-                        if (win) win.opener = null;
-                        void act(async () => {
-                          const r = await http.post(url + '/sources/' + source, null, {
-                            params: { resource },
-                          });
-                          if (win) win.location.href = r.data.url;
-                          else window.location.assign(r.data.url);
-                        });
-                      }}
+                      onClick={() => connect(source)}
                     >
                       <PlugIcon size={15} />
-                      {l('connect')}
+                      {l(isMobileApp() ? 'connectBrowser' : 'connectCloud')}
                     </button>
                   </div>
                 </>
@@ -457,7 +470,7 @@ export function PodControls({ data, view, url, refresh, failed, suggestion, appl
                 <select name="source" defaultValue={editing?.grantId ?? ''}>
                   <option value="">{l('history')}</option>
                   {data.grants
-                    .filter((g) => g.account && !g.account.startsWith('?'))
+                    .filter((g) => !g.needsReconnect && g.account && !g.account.startsWith('?'))
                     .map((g) => (
                       <option key={g.id} value={g.id}>
                         {g.source} · {g.resource}

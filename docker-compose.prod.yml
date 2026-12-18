@@ -129,6 +129,11 @@ services:
       # in the desktop client. Empty = the desktop asks the user for their own client id.
       Google__DesktopClientId: ${GOOGLE_DESKTOP_CLIENT_ID:-}
       Google__DesktopClientSecret: ${GOOGLE_DESKTOP_CLIENT_SECRET:-}
+      # Separate Google *Web application* client, optional; never copy desktop tokens to the server.
+      PodGoogle__ClientId: ${POD_GOOGLE_CLIENT_ID:-}
+      PodGoogle__ClientSecret: ${POD_GOOGLE_CLIENT_SECRET:-}
+      PodGoogle__RedirectUri: ${POD_GOOGLE_REDIRECT_URI:-}
+
       # EMAIL_VERIFICATION: Gmail app password for the sign-up code. Deliberately no default — an
       # unset variable leaves mail unconfigured, and sign-up answers "email_not_configured" with a
       # log line instead of silently accepting accounts nobody can confirm.

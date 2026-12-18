@@ -46,7 +46,7 @@ public partial class PodsController
         var schedules = await db.PodSchedules.AsNoTracking().Where(s => s.PodId == id && thread == null)
             .OrderBy(s => s.Next).Select(s => new { s.Id, s.Prompt, s.Next, s.Minutes, s.Zone, s.GrantId, s.Paused }).ToListAsync(ct);
         var grants = await db.PodGrants.Where(g => g.PodId == id && thread == null)
-            .Select(g => new { g.Id, g.Source, g.Resource, g.Account }).ToListAsync(ct);
+            .Select(g => new { g.Id, g.Source, g.Resource, g.Account, needsReconnect = g.Secret == "" }).ToListAsync(ct);
         // A scheduled GitHub card is a view of the durable check, not an LLM message.
         // Temporary chats never expose these persistent request/result pairs.
         var githubChecks = await db.PodGitHubChecks.AsNoTracking().Where(c => c.PodId == id &&
@@ -105,7 +105,7 @@ public partial class PodsController
             if (!await db.PodWork.AnyAsync(m => m.PodId == id && m.Request == session && m.Kind == "call" &&
                 m.State == "live" && m.Lease > DateTime.UtcNow, ct)) return Conflict();
         }
-        if (input.GrantId != null && !await db.PodGrants.AnyAsync(g => g.Id == input.GrantId && g.PodId == id && g.Account != "" && !g.Account.StartsWith("?"), ct))
+        if (input.GrantId != null && !await db.PodGrants.AnyAsync(g => g.Id == input.GrantId && g.PodId == id && g.Secret != "" && g.Account != "" && !g.Account.StartsWith("?"), ct))
             return NotFound();
         var row = new PodWork
         {
@@ -252,7 +252,7 @@ public partial class PodsController
             input.Prompt.Length > 4000 || !TimeZoneInfo.TryFindSystemTimeZoneById(input.Zone, out _) ||
             input.Minutes == 0 && input.GrantId != null) return BadRequest();
         if (!await Mine.AnyAsync(p => p.Id == id, ct) || input.GrantId != null &&
-            !await db.PodGrants.AnyAsync(g => g.Id == input.GrantId && g.PodId == id && g.Account != "" && !g.Account.StartsWith("?"), ct)) return NotFound();
+            !await db.PodGrants.AnyAsync(g => g.Id == input.GrantId && g.PodId == id && g.Secret != "" && g.Account != "" && !g.Account.StartsWith("?"), ct)) return NotFound();
         if (await db.PodSchedules.AnyAsync(s => s.Id == key && s.PodId != id, ct)) return NotFound();
         var list = db.PodSchedules.Where(s => s.PodId == id);
         var row = await list.SingleOrDefaultAsync(s => s.Id == key, ct);

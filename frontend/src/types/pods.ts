@@ -48,7 +48,7 @@ export interface PodConversation {
   messages: PodMessage[];
   githubChecks?: (GitHubCheck & {prompt: string; created: string})[];
   schedules: PodSchedule[];
-  grants: { id: string; account: string; resource: string; source: string }[];
+  grants: { id: string; account: string; needsReconnect?: boolean; resource: string; source: string }[];
 }
 
 export type GitHubCheck = {

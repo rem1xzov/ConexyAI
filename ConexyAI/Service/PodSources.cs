@@ -15,7 +15,12 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
     private string? Secret => config["PodGoogle:ClientSecret"];
     private string? Redirect => config["PodGoogle:RedirectUri"];
     public bool Enabled => !string.IsNullOrWhiteSpace(Client) && !string.IsNullOrWhiteSpace(Secret)
-        && Uri.TryCreate(Redirect, UriKind.Absolute, out var uri) && (uri.Scheme == "https" || uri.IsLoopback);
+        && Uri.TryCreate(Redirect, UriKind.Absolute, out var uri)
+        && (uri.Scheme == "https" || (uri.Scheme == "http" && uri.IsLoopback))
+        && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
+        && uri.AbsolutePath == "/api/pods/google/callback";
+
+    public string? SetupOrigin => Enabled ? new Uri(Redirect!).GetLeftPart(UriPartial.Authority) : null;
 
     private static readonly Dictionary<string, string> Scopes = new()
     {
@@ -65,13 +70,28 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
         });
     }
 
+    private sealed class InvalidRefreshGrantException : Exception;
+
     private async Task<JsonElement> Exchange(Dictionary<string, string> data, CancellationToken ct)
     {
         data["client_id"] = Client!;
         data["client_secret"] = Secret!;
         using var form = new FormUrlEncodedContent(data);
         using var r = await http.PostAsync("https://oauth2.googleapis.com/token", form, ct);
-        if (!r.IsSuccessStatusCode) throw new PodAccessException();
+        if (!r.IsSuccessStatusCode)
+        {
+            // Only invalid_grant is conclusive revocation/expiry. A bad server key, quota, 5xx or
+            // network outage must never destroy the connection or switch silently to a PC account.
+            if (r.StatusCode == HttpStatusCode.BadRequest && data["grant_type"] == "refresh_token")
+            {
+                JsonElement error = default;
+                try { error = await r.Content.ReadFromJsonAsync<JsonElement>(ct); } catch (JsonException) { }
+                if (error.ValueKind == JsonValueKind.Object && error.TryGetProperty("error", out var value)
+                    && value.ValueKind == JsonValueKind.String && value.GetString() == "invalid_grant")
+                    throw new InvalidRefreshGrantException();
+            }
+            throw new PodAccessException();
+        }
         return await r.Content.ReadFromJsonAsync<JsonElement>(ct);
     }
 
@@ -89,7 +109,7 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
     public async Task<Guid> Complete(Guid owner, string state, string code, CancellationToken ct)
     {
         var challenge = JsonSerializer.Deserialize<Challenge>(protector.Unprotect(state) ?? "{}")!;
-        if (!Enabled || challenge.Until < DateTime.UtcNow) throw new PodAccessException();
+        if (!Enabled || challenge is null || challenge.Until < DateTime.UtcNow) throw new PodAccessException();
         var pending = db.PodGrants.Where(g => g.Id == challenge.Id && g.Pod.Owner == owner && g.Account == "");
         var grant = await pending.AsNoTracking().SingleAsync(ct);
         var response = await Exchange(new()
@@ -101,27 +121,43 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
         }, ct);
         var token = response.GetProperty("access_token").GetString()!;
         var account = (await Get("https://openidconnect.googleapis.com/v1/userinfo", token, ct)).GetProperty("email").GetString()!;
-        var secret = protector.Protect(response.GetProperty("refresh_token").GetString())!;
-        await Fetch(grant, token, ct);
+        if (string.IsNullOrWhiteSpace(account) || account.Length > 320 ||
+            !response.TryGetProperty("refresh_token", out var rt) || rt.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(rt.GetString())) throw new PodAccessException();
+        // OAuth can omit scope when it is identical to the requested scope (RFC 6749 §5.1).
+        if (response.TryGetProperty("scope", out var scope) && !(scope.GetString() ?? "").Split(' ')
+                .Contains("https://www.googleapis.com/auth/" + Scopes[grant.Source], StringComparer.Ordinal))
+            throw new PodAccessException();
+        var secret = protector.Protect(rt.GetString()) ?? throw new PodAccessException();
+        // No mailbox or document content is fetched until the owner enables this exact account.
         if (await pending.ExecuteUpdateAsync(s => s.SetProperty(g => g.Secret, secret)
             .SetProperty(g => g.Account, "?" + account), ct) != 1) throw new PodAccessException();
         return grant.PodId;
     }
 
-    public async Task<string> Read(Guid podId, Guid id, CancellationToken ct)
+    public async Task<string> Read(Guid podId, Guid id, CancellationToken ct, Func<CancellationToken, Task>? checkActive = null)
     {
         var g = await db.PodGrants.AsNoTracking().SingleOrDefaultAsync(g => g.Id == id && g.PodId == podId, ct);
         if (!Enabled || g == null || g.Account == "" || g.Account.StartsWith('?')) throw new PodAccessException();
         var refresh = protector.Unprotect(g.Secret) ?? throw new PodAccessException();
-        var response = await Exchange(new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh }, ct);
-        return await Fetch(g, response.GetProperty("access_token").GetString()!, ct);
+        if (checkActive != null) await checkActive(ct);
+        JsonElement response;
+        try { response = await Exchange(new() { ["grant_type"] = "refresh_token", ["refresh_token"] = refresh }, ct); }
+        catch (InvalidRefreshGrantException)
+        {
+            await db.PodGrants.Where(x => x.Id == id && x.PodId == podId && x.Secret == g.Secret)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Secret, ""), ct);
+            throw new PodAccessException();
+        }
+        return await Fetch(g, response.GetProperty("access_token").GetString()!, ct, checkActive);
     }
 
-    private async Task<string> Fetch(PodGrant grant, string token, CancellationToken ct)
+    private async Task<string> Fetch(PodGrant grant, string token, CancellationToken ct, Func<CancellationToken, Task>? checkActive)
     {
         async Task<JsonElement> ReadAllowed(string url)
         {
-            if (!await db.PodGrants.AnyAsync(g => g.Id == grant.Id && g.PodId == grant.PodId, ct)) throw new PodAccessException();
+            if (checkActive != null) await checkActive(ct);
+            if (!await db.PodGrants.AnyAsync(g => g.Id == grant.Id && g.PodId == grant.PodId && g.Account == grant.Account && g.Secret != "", ct)) throw new PodAccessException();
             return await Get(url, token, ct);
         }
         var result = new StringBuilder(grant.Source + " " + grant.Resource + "\n");
@@ -129,14 +165,20 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
         {
             const string root = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
             var inbox = await ReadAllowed(root + "?labelIds=INBOX&maxResults=8");
+            result.AppendLine("Latest up to eight inbox messages (headers and snippets only; not a historical search or full messages).");
+            var count = 0;
             if (inbox.TryGetProperty("messages", out var items))
                 foreach (var item in items.EnumerateArray().Take(8))
                 {
                     var id = Uri.EscapeDataString(item.GetProperty("id").GetString()!);
                     var mail = await ReadAllowed(root + "/" + id + "?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date&fields=labelIds,snippet,payload(headers)");
                     if (mail.GetProperty("labelIds").EnumerateArray().Any(l => l.GetString() == "INBOX"))
-                        result.AppendLine(mail + " https://mail.google.com/mail/u/0/#inbox/" + id);
+                    {
+                        count++;
+                        result.AppendLine(mail + " https://mail.google.com/mail/?authuser=" + Uri.EscapeDataString(grant.Account) + "#inbox/" + id);
+                    }
                 }
+            if (count == 0) result.AppendLine("No inbox messages returned.");
         }
         else if (grant.Source == "calendar")
         {

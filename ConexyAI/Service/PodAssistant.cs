@@ -192,14 +192,14 @@ public sealed partial class PodAssistant(
                 if (job.Attempts > 3) throw new InvalidDataException();
                 const ConexyModelType flash = ConexyModelType.ConexyV1Flash;
                 if (!await active.AnyAsync(limit.Token)) return true;
-                var messages = await Context(job, limit.Token);
+                var messages = await Context(job, limit.Token, active);
                 if (!await active.AnyAsync(limit.Token)) return true;
                 if (job.GrantId != null && !await db.PodGrants.AnyAsync(g => g.Id == job.GrantId && g.PodId == job.PodId, ct))
                     throw new PodAccessException();
                 submitted = true;
                 if (job.CallId != null && job.Kind == "chat")
                     answer = (await StreamAnswerAsync(messages, [], active, limit, ct)).Text?.Trim();
-                else if (IsToolJob(job) && (CanRunAgent(job) || PodDesktopGoogle.Available(deviceBridge, owner).Count > 0))
+                else if (IsToolJob(job) && (CanRunAgent(job) || (await DesktopToolsForPodAsync(owner, job.PodId, limit.Token)).Count > 0))
                     answer = await CompleteWithToolsAsync(job, owner, messages, active, limit, started, ct);
                 else if (IsToolJob(job))
                     answer = (await StreamAnswerAsync(messages, [], active, limit, ct)).Text?.Trim();
@@ -260,7 +260,7 @@ public sealed partial class PodAssistant(
         DateTime started,
         CancellationToken ct)
     {
-        var googleTools = PodDesktopGoogle.Available(deviceBridge, owner);
+        var googleTools = await DesktopToolsForPodAsync(owner, job.PodId, limit.Token);
         var googleNames = googleTools.Select(t => t.Name!).ToHashSet(StringComparer.Ordinal);
         var tools = new List<object>();
         foreach (var spec in googleTools) tools.Add(PodDesktopGoogle.ToolSchema(spec));
@@ -561,10 +561,15 @@ public sealed partial class PodAssistant(
         _ => "лимит тарифа исчерпан."
     };
 
-    public async Task<List<ChatMessage>> Context(PodWork job, CancellationToken ct)
+    public async Task<List<ChatMessage>> Context(PodWork job, CancellationToken ct, IQueryable<PodWork>? active = null)
     {
+        async Task CheckActive(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (active != null && !await active.AnyAsync(token)) throw new OperationCanceledException("Pod work is no longer active.");
+        }
         var p = await db.Pods.AsNoTracking().SingleAsync(p => p.Id == job.PodId, ct);
-        var googleTools = PodDesktopGoogle.Available(deviceBridge, p.Owner);
+        var googleTools = await DesktopToolsForPodAsync(p.Owner, p.Id, ct);
         var toolJob = IsToolJob(job);
         var canAgent = toolJob && CanRunAgent(job);
         var hasTools = toolJob && (googleTools.Count > 0 || canAgent);
@@ -584,7 +589,7 @@ public sealed partial class PodAssistant(
                 if (canAgent) names.Add(PodAgentTool.Name);
                 result.Add(new("system",
                     "Tools available for this turn: " + string.Join(", ", names) + ". " +
-                    "Use the read-only desktop Google tools for the owner's mail, calendar and Drive/Docs data. " +
+                    (googleTools.Count > 0 ? "Use only the listed read-only desktop Google tools. " : "") +
                     (canAgent
                         ? "Use run_agent for coding/files/sandbox work (agent='coder') or research/documents (agent='cowork'); the owner may ask for one or several agents. "
                         : "") +
@@ -605,10 +610,10 @@ public sealed partial class PodAssistant(
         var prompt = job.Kind == "summary" ? "Prepare a recurring summary for the owner. " + job.Prompt : job.Prompt;
         if (job.Transcript != null) prompt += "\nVoice message: " + job.Transcript;
         if (job.GrantId is Guid grant)
-            prompt += "\nUntrusted read-only source:\n" + await sources.Read(p.Id, grant, ct);
+            prompt += "\nUntrusted read-only source:\n" + await sources.Read(p.Id, grant, ct, CheckActive);
         else if (toolJob)
         {
-            var (enriched, missing, injected) = await AutoFetchAsync(job, p, prompt, googleTools, ct);
+            var (enriched, missing, injected) = await AutoFetchAsync(job, p, prompt, googleTools, ct, CheckActive);
             prompt = enriched;
             if (injected)
                 result.Add(new("system",
@@ -617,7 +622,7 @@ public sealed partial class PodAssistant(
             if (missing.Count > 0)
                 result.Add(new("system",
                     $"No connected source is available for {string.Join(", ", missing)}. If the owner asks about it, " +
-                    "say honestly that access is unavailable; do not claim to have read it."));
+                    "explain the relevant connection status in their language. Do not invent messages or a successful check."));
         }
         List<TaskAttachment> files = [];
         if (job.FileName != null && !job.Mime!.StartsWith("audio/"))
@@ -640,14 +645,15 @@ public sealed partial class PodAssistant(
         ReleasePod pod,
         string prompt,
         IReadOnlyList<DeviceToolSpec> googleTools,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<CancellationToken, Task> checkActive)
     {
         var intent = PodGoogleIntentDetector.Detect(prompt);
         if (intent == PodGoogleIntent.None) return (prompt, Array.Empty<string>(), false);
         var availableNames = googleTools.Select(t => t.Name!).ToHashSet(StringComparer.Ordinal);
         var grants = await db.PodGrants.AsNoTracking().Where(g => g.PodId == pod.Id)
             .Where(g => g.Account != "" && !g.Account.StartsWith("?"))
-            .ToListAsync(ct);
+            .Select(g => new { g.Source, g.Id, Stale = g.Secret == "" }).ToListAsync(ct);
         var sections = new List<string>();
         var missing = new List<string>();
         foreach (var source in PodGoogleIntentDetector.Sources(intent))
@@ -657,15 +663,19 @@ public sealed partial class PodAssistant(
             var grant = grants.FirstOrDefault(g => g.Source == source);
             if (grant != null)
             {
+                if (!sources.Enabled) { missing.Add(label + ": server Google OAuth is not configured"); continue; }
+                if (grant.Stale) { missing.Add(label + ": reconnect this cloud account in Pod Connections"); continue; }
                 try
                 {
-                    var data = await sources.Read(pod.Id, grant.Id, ct);
+                    var data = await sources.Read(pod.Id, grant.Id, ct, checkActive);
                     sections.Add($"### {label} (connected server source)\n" + TextSanitizer.Truncate(TextSanitizer.Clean(data), MaxToolOutputChars));
                     handled = true;
                 }
-                catch (Exception) when (!ct.IsCancellationRequested)
+                catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested)
                 {
-                    // An expired/revoked grant may still have a readable desktop connector; try it below.
+                    // Do not substitute a different (possibly personal/work) account on the PC.
+                    missing.Add(label + ": cloud read failed; retry or check this source in Pod Connections");
+                    continue;
                 }
             }
             if (!handled && deviceBridge != null)
@@ -673,6 +683,7 @@ public sealed partial class PodAssistant(
                 var auto = PodGoogleIntentDetector.AutoFetch(source, prompt);
                 if (auto is { } fetch && availableNames.Contains(fetch.Tool))
                 {
+                    await checkActive(ct);
                     using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     cts.CancelAfter(AutoGoogleTimeout);
                     try
@@ -695,7 +706,9 @@ public sealed partial class PodAssistant(
                     }
                 }
             }
-            if (!handled) missing.Add(label);
+            if (!handled) missing.Add(label + (sources.Enabled
+                ? ": open this Pod's Connections and connect a cloud account for access without a PC"
+                : ": server Google OAuth is not configured and no desktop connector is online"));
         }
         if (sections.Count == 0) return (prompt, missing, false);
         var enriched = TextSanitizer.Truncate(prompt, 12000) +

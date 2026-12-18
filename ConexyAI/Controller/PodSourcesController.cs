@@ -22,6 +22,7 @@ public class PodSourcesController(DbConexy db, PodSources sources, IDeviceToolBr
         return Ok(new
         {
             google = sources.Enabled,
+            setupOrigin = sources.SetupOrigin,
             desktopGoogle = desktopSources.Count > 0,
             desktopSources
         });
@@ -39,11 +40,15 @@ public class PodSourcesController(DbConexy db, PodSources sources, IDeviceToolBr
     // Finish OAuth only in the authenticated browser of the Pod owner. The URL fragment
     // stays out of the frontend access log and is removed before the code exchange.
     [AllowAnonymous, HttpGet("google/callback")]
-    public IActionResult Callback(string state, string code)
+    public IActionResult Callback(string? state, string? code, string? error = null)
     {
         Response.Headers["Referrer-Policy"] = "no-referrer";
         Response.Headers.CacheControl = "no-store";
-        return LocalRedirect("/#pod-google=" + Uri.EscapeDataString(state) + "&code=" + Uri.EscapeDataString(code));
+        // Do not echo raw provider error strings or leave credentials in a query/deep link.
+        if (string.IsNullOrEmpty(state) || state.Length > 4096) return BadRequest();
+        var target = "/#pod-google=" + Uri.EscapeDataString(state);
+        return LocalRedirect(!string.IsNullOrEmpty(error) || string.IsNullOrEmpty(code) || code.Length > 4096
+            ? target + "&canceled=1" : target + "&code=" + Uri.EscapeDataString(code));
     }
 
     public record GoogleCallback(string State, string Code);

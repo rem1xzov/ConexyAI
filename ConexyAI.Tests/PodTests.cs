@@ -19,9 +19,14 @@ internal static partial class PodTests
     private sealed class Google : HttpMessageHandler
     {
         public int Calls;
+        public int MailRequests;
+        public bool InvalidRefresh;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             Calls++;
+            if (req.RequestUri!.AbsolutePath.StartsWith("/gmail/", StringComparison.Ordinal)) MailRequests++;
+            if (InvalidRefresh && req.RequestUri.AbsolutePath == "/token")
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":"invalid_grant"}""") });
             var json = req.RequestUri!.AbsolutePath switch
             {
                 "/token" => """{"access_token":"fake-access","refresh_token":"fake-refresh"}""",
@@ -619,6 +624,7 @@ internal static partial class PodTests
             Ensure(beginUrl != null, "gmail OAuth begin");
             var state = Uri.UnescapeDataString(System.Text.RegularExpressions.Regex.Match(beginUrl!, @"[?&]state=([^&]+)").Groups[1].Value);
             await sources.Complete(owner, state, "code", default);
+            Ensure(google.MailRequests == 0, "Google consent alone never reads inbox before owner enables the grant");
             var grantId = (await db.PodGrants.AsNoTracking().SingleAsync(g => g.PodId == pod.Id && g.Source == "gmail")).Id;
             var access = new PodSourcesController(db, sources, bridge) { ControllerContext = Api(db, owner).ControllerContext };
             Ensure(await access.Enable(pod.Id, grantId, default) is NoContentResult, "gmail grant enabled");
@@ -635,6 +641,38 @@ internal static partial class PodTests
             Ensure(autoRow.State == "done", "auto server grant job done");
             Ensure(autoLlm.Calls.Count == 1 && autoLlm.Calls[0].Last().Text!.Contains("Untrusted read-only data") &&
                    autoLlm.Calls[0].Last().Text!.Contains("Inbox item"), "server PodGrant auto-selected by intent");
+
+            Ensure(!PodGoogleIntentDetector.Detect("Напиши черновик письма").HasFlag(PodGoogleIntent.Mail) &&
+                !PodGoogleIntentDetector.Detect("Как проверить настройки Gmail?").HasFlag(PodGoogleIntent.Mail) &&
+                !PodGoogleIntentDetector.Detect("Не проверяй мою почту").HasFlag(PodGoogleIntent.Mail),
+                "drafts, setup questions and negative instructions do not trigger automatic inbox reads");
+            // Once a cloud account is chosen, keep it pinned even when another account is online on a PC.
+            var pinned = new PodAssistant(db, new ToolLlm(), new TrackingSubscription(), new Push(), sources, bridge, null);
+            var prompt = new PodWork { PodId = pod.Id, Request = Guid.NewGuid(), Prompt = "Проверь почту", Kind = "chat", Created = DateTime.UtcNow };
+            var beforeCalls = bridge.Calls.Count;
+            var pinnedContext = await pinned.Context(prompt, default);
+            Ensure(pinnedContext.Last().Text!.Contains("connected server source") && bridge.Calls.Count == beforeCalls &&
+                !pinnedContext.Any(m => m.Role == "system" && (m.Text ?? "").Contains(PodDesktopGoogle.GmailRead)),
+                "cloud source wins even with a desktop online; other Gmail tools not advertised");
+            var beforeMail = google.MailRequests;
+            var claimChecks = 0;
+            try
+            {
+                _ = await sources.Read(pod.Id, grantId, default, _ =>
+                {
+                    if (++claimChecks == 3) throw new OperationCanceledException();
+                    return Task.CompletedTask;
+                });
+                throw new Exception("expected cancellation before message detail");
+            }
+            catch (OperationCanceledException) { }
+            Ensure(google.MailRequests == beforeMail + 1, "inactive work does not read further mail details");
+            google.InvalidRefresh = true;
+            var unavailable = await pinned.Context(prompt, default);
+            Ensure(unavailable.Any(m => m.Role == "system" && (m.Text ?? "").Contains("cloud read failed")) &&
+                await db.PodGrants.AnyAsync(g => g.Id == grantId && g.Secret == "") && bridge.Calls.Count == beforeCalls,
+                "revoked cloud grant requests reconnection, never switches mailboxes");
+            google.InvalidRefresh = false;
 
             // No connector, no grant: honest "no access" instructions, no fabricated data.
             var isolated = new ReleasePod { Name = "No Access", Owner = owner, Repo = "", Workflow = "", Minutes = 0 };

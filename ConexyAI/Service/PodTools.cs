@@ -91,12 +91,27 @@ public static class PodGoogleIntentDetector
     private static readonly string[] DocsStems =
         ["документ", "docs", "drive", "google doc", "гугл док", "гугл-док", "таблиц", "презентац"];
 
+    // Mentioning an email draft or asking how Gmail works is not a request to read someone's
+    // inbox. This gate is for automatic reads; read-only sources can also be chosen explicitly.
+    private static readonly string[] ReadMailStems =
+        ["проверь", "проверить", "посмотр", "глян", "покаж", "показыв", "прочит", "читай",
+         "найди", "поищи", "пришл", "приходил", "получил", "получен", "ново", "новы", "непрочит",
+         "кто писал", "что в ", "что на ", "что у меня", "какие письма", "сколько писем",
+         "check", "read", "show", "search", "find", "list", "latest", "what's in", "what is in",
+         "did i get", "did i receive", "any new", "who emailed"];
+    private static readonly string[] NoAutoMail =
+        ["не провер", "не смотри", "не читай", "не открывай", "не заходи", "не используй", "не надо",
+         "не нужно", "без доступа", "don't ", "do not ", "without checking", "without reading",
+         "как подключ", "как настро", "как провер", "как мне провер", "how do i", "how to", "how can i"];
+
     public static PodGoogleIntent Detect(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return PodGoogleIntent.None;
         var lower = text.ToLowerInvariant();
         var intent = PodGoogleIntent.None;
-        if (MailStems.Any(lower.Contains)) intent |= PodGoogleIntent.Mail;
+        if (MailStems.Any(lower.Contains) && !NoAutoMail.Any(lower.Contains) &&
+            (ReadMailStems.Any(lower.Contains) || lower.Trim() is "почта" or "gmail" or "inbox"))
+            intent |= PodGoogleIntent.Mail;
         if (CalendarStems.Any(lower.Contains)) intent |= PodGoogleIntent.Calendar;
         if (DocsStems.Any(lower.Contains)) intent |= PodGoogleIntent.Docs;
         return intent;
