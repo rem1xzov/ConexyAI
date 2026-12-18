@@ -8,6 +8,7 @@ using ConexyAI.Controller;
 using ConexyAI.DbContext;
 using ConexyAI.Repository;
 using ConexyAI.Service;
+using ConexyAI.Service.Auth;
 using ConexyAI.Service.Phone;
 using ConexyAI.Service.Push;
 using Microsoft.AspNetCore.Http;
@@ -561,7 +562,11 @@ internal static class PhoneAgentTests
             {
                 HttpContext = new DefaultHttpContext
                 {
-                    User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, user.ToString()) }, "test")),
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[]
+                    {
+                        new Claim(ClaimTypes.NameIdentifier, user.ToString()),
+                        new Claim(TokenRevocationValidator.TokenVersionClaim, "0"),
+                    }, "test")),
                 },
             },
         };
@@ -572,6 +577,9 @@ internal static class PhoneAgentTests
     {
         await using var db = NewDb();
         var me = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        db.Users.AddRange(new ConexyAI.Entity.User { Id = me }, new ConexyAI.Entity.User { Id = other });
+        await db.SaveChangesAsync();
         var controller = NewController(db, me);
 
         for (var i = 0; i < 12; i++)
@@ -594,7 +602,6 @@ internal static class PhoneAgentTests
         Assert(bad1 is BadRequestObjectResult && bad2 is BadRequestObjectResult && bad3 is BadRequestObjectResult, "invalid tokens are rejected");
 
         // Токен, который переехал на другой аккаунт на том же телефоне, принадлежит новому владельцу.
-        var other = Guid.NewGuid();
         await NewController(db, other).RegisterToken(new PushTokenRequest(Token(11), "android"), CancellationToken.None);
         Assert(!(await new MobilePushTokenRepository(db).ListTokensAsync(me)).Contains(Token(11)), "the token moved to the new account");
         Assert((await new MobilePushTokenRepository(db).ListTokensAsync(other)).Single() == Token(11), "and belongs to it");
