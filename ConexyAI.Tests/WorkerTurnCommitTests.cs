@@ -19,11 +19,11 @@ internal static class WorkerTurnCommitTests
     [ModuleInitializer]
     internal static void Register()
     {
-        TestRegistry.Add("worker commit: history precedes task status and SignalR; disconnected client cannot undo success",
+        TestRegistry.Add("worker commit: history precedes task status and SignalR",
             () => VerifyAsync(false, false));
         TestRegistry.Add("worker commit: history failure preserves generated answer but emits no success",
             () => VerifyAsync(true, false));
-        TestRegistry.Add("worker commit: incognito completion keeps answer out of durable task and chat",
+        TestRegistry.Add("worker commit: disconnected client cannot undo incognito success or expose the answer",
             () => VerifyAsync(false, true));
     }
 
@@ -55,7 +55,7 @@ internal static class WorkerTurnCommitTests
         using var observer = di.CreateScope();
         var db = observer.ServiceProvider.GetRequiredService<DbConexy>();
         var memory = di.GetRequiredService<IIncognitoChatStore>();
-        var hub = new TerminalHub();
+        var hub = new TerminalHub(disconnect: incognito);
         var queue = new ConexyQueue();
         var guard = new ConexyQueueGuard(queue, NullLogger<ConexyQueueGuard>.Instance);
         var scopes = di.GetRequiredService<IServiceScopeFactory>();
@@ -130,7 +130,7 @@ internal static class WorkerTurnCommitTests
         }
     }
 
-    private sealed class TerminalHub : IHubContext<ConexyHub>, IHubClients, IClientProxy
+    private sealed class TerminalHub(bool disconnect) : IHubContext<ConexyHub>, IHubClients, IClientProxy
     {
         internal readonly TaskCompletionSource<string> Terminal = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int CompletedCount, ErrorCount;
@@ -141,7 +141,7 @@ internal static class WorkerTurnCommitTests
             {
                 Interlocked.Increment(ref CompletedCount);
                 Terminal.TrySetResult(method);
-                return Task.FromException(new IOException("disconnected test client"));
+                if (disconnect) return Task.FromException(new IOException("disconnected test client"));
             }
             return Task.CompletedTask;
         }
