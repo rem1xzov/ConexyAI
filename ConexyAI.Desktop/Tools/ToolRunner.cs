@@ -144,9 +144,11 @@ public sealed class ToolRunner
                     ? ToolResult.Fail("Локальные инструменты не подключены.")
                     : await _local.CallAsync(tool, argumentsJson, _guard, ct);
 
+            var hookedRead = tool == "file_read" && !planMode && _hooks is { Enabled: true }
+                ? _files.PrepareRead(args) : null;
             var result = tool switch
             {
-                "file_read" => _files.Read(args),
+                "file_read" => hookedRead?.Invoke(TextReadPage.MaxBodyChars, false) ?? _files.Read(args),
                 // Служебные: сервер собирает/разбирает .docx/.xlsx/.pptx/.pdf, а байты живут в папке проекта.
                 "file_write_bytes" => await WriteBytesAsync(args, ct),
                 "file_read_bytes" => ReadBytes(args),
@@ -186,14 +188,16 @@ public sealed class ToolRunner
                 _ => ToolResult.Fail($"Инструмент '{tool}' не поддерживается десктопным клиентом."),
             };
             // LOOP_GUARD: считаем только реально выполненные вызовы.
-            if (!result.IsError)
+            if (!result.IsError && hookedRead == null)
             {
                 _readGuard.Record(tool, args, result.Output);
                 _churnGuard.Record(tool, args);
             }
 
             // HOOKS: контекст PreToolUse — рядом с результатом, как в Claude Code.
-            if (hookContext is { Length: > 0 })
+            var pageWithHooks = hookedRead != null && !result.IsError;
+            string? readPostNote = null;
+            if (!pageWithHooks && hookContext is { Length: > 0 })
                 result = result with { Output = hookContext.Trim() + "\n\n" + result.Output };
 
             // HOOKS: PostToolUse/PostToolUseFailure может дописать модели замечание.
@@ -202,12 +206,31 @@ public sealed class ToolRunner
                 try
                 {
                     if (await _hooks.AfterAsync(tool, argumentsJson, result.IsError, ct) is { Length: > 0 } note)
-                        result = result with { Output = result.Output + note };
+                    {
+                        if (pageWithHooks) readPostNote = note;
+                        else result = result with { Output = result.Output + note };
+                    }
                 }
                 catch (OperationCanceledException)
                 {
                     // Отмена хода не должна подменять уже полученный результат инструмента.
                 }
+            }
+            if (pageWithHooks)
+            {
+                var prefix = (string.IsNullOrWhiteSpace(hookContext) ? "" : "[PreToolUse] " + hookContext.Trim() + "\n") +
+                    (string.IsNullOrWhiteSpace(readPostNote) ? "" : "[PostToolUse] " + readPostNote.Trim() + "\n");
+                if (prefix.Length != 0)
+                {
+                    prefix += "[Содержимое файла]\n";
+                    var budget = TextReadPage.MaxBodyChars - prefix.Length;
+                    if (budget < 2)
+                        return ToolResult.Fail("Контекст хуков чтения не помещается вместе с файлом. Сократи вывод хука. Страница не передана, cursor не продвинут.");
+                    result = hookedRead!(budget, true);
+                }
+                _readGuard.Record(tool, args, result.Output);
+                _churnGuard.Record(tool, args);
+                if (prefix.Length != 0) result = result with { Output = prefix + result.Output };
             }
             return result;
         }

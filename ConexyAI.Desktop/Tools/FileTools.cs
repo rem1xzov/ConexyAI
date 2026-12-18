@@ -27,7 +27,11 @@ public sealed class FileTools
         _approver = approver;
     }
 
-    public ToolResult Read(ToolArgs args)
+    public ToolResult Read(ToolArgs args) => PrepareRead(args)(TextReadPage.MaxBodyChars, false);
+
+    // Keep a single file snapshot when hooks supply context after the read. We can then emit
+    // a shorter, cursor-correct slice without a second file read or a time-of-check race.
+    internal Func<int, bool, ToolResult> PrepareRead(ToolArgs args)
     {
         var path = _guard.Resolve(args.Required("path", "file_read"));
         if (Directory.Exists(path))
@@ -41,9 +45,14 @@ public sealed class FileTools
         if (text.Contains('\0'))
             throw new ToolException("Похоже на двоичный файл — читать как текст нельзя.");
 
-        var page = TextReadPage.Read(text, args.Int("offset") ?? 0,
-            Math.Clamp(args.Int("limit") ?? DefaultReadLines, 1, MaxReadLines), args.Str("cursor"));
-        return new ToolResult(page.Output, page.IsError);
+        var offset = args.Int("offset") ?? 0;
+        var limit = Math.Clamp(args.Int("limit") ?? DefaultReadLines, 1, MaxReadLines);
+        var cursor = args.Str("cursor");
+        return (budget, footer) =>
+        {
+            var page = TextReadPage.Read(text, offset, limit, cursor, budget, footer);
+            return new ToolResult(page.Output, page.IsError);
+        };
     }
 
     public async Task<ToolResult> WriteAsync(ToolArgs args, CancellationToken ct)

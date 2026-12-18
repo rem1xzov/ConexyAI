@@ -314,9 +314,12 @@ public static class SelfTest
             File.WriteAllText(Path.Combine(hookRoot, ".conexy", preScript), OperatingSystem.IsWindows()
                 ? "[Console]::Error.WriteLine('blocked by project hook'); exit 2\n"
                 : "echo 'blocked by project hook' >&2; exit 2\n");
+            void SetPostNote(string value) => File.WriteAllText(Path.Combine(hookRoot, ".conexy", "post-note.json"),
+                System.Text.Json.JsonSerializer.Serialize(new { hookSpecificOutput = new { hookEventName = "PostToolUse", additionalContext = value } }));
+            SetPostNote("hook-note");
             File.WriteAllText(Path.Combine(hookRoot, ".conexy", postScript), OperatingSystem.IsWindows()
-                ? "[Console]::In.ReadToEnd() | Out-Null; Write-Output '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"hook-note\"}}'\n"
-                : "cat >/dev/null; printf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"hook-note\"}}'\n");
+                ? "[Console]::In.ReadToEnd() | Out-Null; Get-Content -Raw .conexy/post-note.json\n"
+                : "cat >/dev/null; cat .conexy/post-note.json\n");
             var hookShell = OperatingSystem.IsWindows() ? "powershell" : "sh";
             File.WriteAllText(Path.Combine(hookRoot, ".conexy", "hooks.json"), System.Text.Json.JsonSerializer.Serialize(new
             {
@@ -336,6 +339,24 @@ public static class SelfTest
                     r => r.IsError && r.Output.Contains("blocked by project hook"));
                 await Check("hooks append post context", hooked, "file_read", """{"path":"data.txt"}""",
                     r => !r.IsError && r.Output.Contains("hook data") && r.Output.Contains("hook-note"));
+                // A hook must not move the cursor past characters skipped by the model transport.
+                var hookNote = new string('z', 1_700);
+                SetPostNote(hookNote);
+                File.WriteAllText(Path.Combine(hookRoot, "long.txt"), new string('x', 30_000));
+                await Check("post hook preserves first unread char and inline budget", hooked, "file_read",
+                    """{"path":"long.txt"}""", r =>
+                    {
+                        const string mark = "[Содержимое файла]\n";
+                        var begin = r.Output.IndexOf(mark, StringComparison.Ordinal);
+                        var end = r.Output.LastIndexOf("\n[... строки ", StringComparison.Ordinal);
+                        return !r.IsError && r.Output.Contains(hookNote) && r.Output.Length <= TextReadPage.InlineChars &&
+                            begin >= 0 && end > begin && int.TryParse(TextReadPage.NextCursor(r.Output), out var cursor) &&
+                            cursor == end - begin - mark.Length;
+                    });
+                SetPostNote(new string('y', TextReadPage.InlineChars));
+                await Check("oversized hook context cannot silently swallow file data", hooked, "file_read",
+                    """{"path":"long.txt","offset":0,"limit":20}""",
+                    r => r.IsError && r.Output.Contains("Страница не передана") && TextReadPage.NextCursor(r.Output) == null);
             }
             finally
             {
