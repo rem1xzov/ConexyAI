@@ -43,23 +43,27 @@ public sealed class AdminNotifier : IAdminNotifier
         {
             using var scope = _scopes.CreateScope();
             var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
-            var buyer = await DescribeAsync(users, buyerId, ct);
             var amount = Money(payment.AmountRub);
+            var isToken = string.Equals(payment.Kind, PaymentPlanKind.Token, StringComparison.OrdinalIgnoreCase);
+            var purchase = isToken
+                ? $"{Tokens(payment.TokenAmount)} токенов ({payment.Pool ?? "Coder"})"
+                : $"тариф {payment.Tier} ({payment.Months} мес.)";
 
-            string title;
-            string body;
-            if (string.Equals(payment.Kind, PaymentPlanKind.Token, StringComparison.OrdinalIgnoreCase))
+            // The one existing payment alert becomes the reminder for newly tracked receipts.
+            // Keep personal/payment contact details out of its lock-screen text.
+            if (payment.ReceiptStatus is not null)
             {
-                title = "Покупка токенов";
-                body = $"{buyer} купил {Tokens(payment.TokenAmount)} токенов ({payment.Pool ?? "Coder"}) — {amount} ₽";
-            }
-            else
-            {
-                title = "Новая оплата подписки";
-                var tier = string.IsNullOrWhiteSpace(grantedTier) ? payment.Tier : grantedTier;
-                body = $"{buyer} оплатил тариф {tier} — {amount} ₽ ({payment.Months} мес.)";
+                var receiptBody = $"Оплачено: {purchase}, {amount} ₽. Оформите чек в «Моём налоге».";
+                await SendToAdminsAsync("admin_payment", "Новая оплата: нужен чек", receiptBody, payment.Id.ToString(), users, ct);
+                return;
             }
 
+            var buyer = await DescribeAsync(users, buyerId, ct);
+            var title = isToken ? "Покупка токенов" : "Новая оплата подписки";
+            var tier = string.IsNullOrWhiteSpace(grantedTier) ? payment.Tier : grantedTier;
+            var body = isToken
+                ? $"{buyer} купил {purchase} — {amount} ₽"
+                : $"{buyer} оплатил тариф {tier} — {amount} ₽ ({payment.Months} мес.)";
             await SendToAdminsAsync("admin_payment", title, body, payment.Id.ToString(), users, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

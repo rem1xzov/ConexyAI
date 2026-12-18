@@ -4,12 +4,12 @@ import { getAdminPaymentsSummary } from '../api/conexyApi';
 import type { AdminPaymentSummary } from '../types/api';
 import { humanError } from '../utils/humanError';
 import { copyText } from '../utils/clipboard';
+import { AdminReceiptQueue } from './AdminReceiptQueue';
 
 // YOOKASSA: добавлено 2026-09-27
 /**
- * Сводка успешных оплат за период. Нужна, чтобы вручную пробить один сводный чек в приложении
- * «Мой налог»: админ выбирает период, копирует итоговую сумму и переносит её в налоговое приложение.
- * Считаются только платежи с проставленной датой оплаты (то есть подтверждённые ЮKassa).
+ * Очередь чеков не ограничена выбранными ниже датами. Сводка — только для сверки оплат,
+ * не заменяет оформление и передачу чека по каждому расчёту.
  */
 
 interface AdminPaymentsProps {
@@ -118,6 +118,8 @@ export function AdminPayments({ onToast }: AdminPaymentsProps) {
 
   return (
     <div className="admin-payments">
+      <AdminReceiptQueue />
+      <h2 className="receipt-heading">{t('receipts.admin.summary')}</h2>
       <div className="admin-payments__filters">
         <label className="admin-payments__field">
           <span className="admin-payments__label">{t('admin.payments.from')}</span>

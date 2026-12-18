@@ -78,3 +78,35 @@ test('missing server order, failed persistence and malformed reservation never s
   const broken = page(saved(), { post: async p => { assert.equal(p, '/payments/reserve'); return { data: {} }; } });
   await assert.rejects(broken.createPayment('Max'), /reservation is unavailable/);
 });
+
+test('checkout supplies the receipt email only on the account-bound initial reservation', async () => {
+  const calls = [];
+  const store = saved();
+  const api = page(store, {
+    post: async (route, body, session) => {
+      calls.push({ route, body, owner: session.expectedUserId });
+      return { data: { paymentId: first, planId: 'Max', status: 'pending' } };
+    },
+  });
+  await api.createPayment('Max', ' new-receipt@example.test ');
+  await api.createPayment('Max', 'different@example.test');
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].route, '/payments/reserve');
+  assert.equal(calls[0].body.receiptEmail, 'new-receipt@example.test');
+  assert.equal(calls[1].body.receiptEmail, undefined);
+  assert.equal(calls[2].body.receiptEmail, undefined);
+  assert.equal(calls[1].body.paymentId, calls[2].body.paymentId);
+  assert.equal(calls.every(call => call.owner === owner), true);
+});
+
+test('a checkout started under one account cannot return a redirect into another account', async () => {
+  const store = saved();
+  store.setItem(key, first);
+  let current = owner;
+  const api = page(store, { post: async () => {
+    current = 'bbbb';
+    return { data: { paymentId: first, planId: 'Max', status: 'pending' } };
+  } }, () => current);
+  await assert.rejects(api.createPayment('Max', 'receipt@example.test'), /account changed/);
+  assert.equal(store.getItem(key), first);
+});

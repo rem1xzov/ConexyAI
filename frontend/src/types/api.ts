@@ -1,3 +1,4 @@
+import type { TaxReceipt } from '../api/receiptsApi';
 // CHAT_KIND_SYNC: добавлено 2026-09-23 — тип вкладки берётся из types/chat, чтобы не заводить
 // второй источник правды (импорт type-only, поэтому цикл chat.ts ↔ api.ts безвреден).
 import type { ChatSessionKind } from './chat';
@@ -222,6 +223,7 @@ export interface PaymentStatusResponse {
   amountRub: number;
   // TOKEN_TOPUP: добавлено 2026-10-06 — 'subscription' | 'token'. У докупки токенов tier пустой.
   kind: string;
+  receipt?: TaxReceipt | null;
 }
 
 export interface DevTokenResponse {

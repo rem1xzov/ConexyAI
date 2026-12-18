@@ -1,5 +1,5 @@
 import { isAxiosError } from 'axios';
-import http, { getAuthToken } from './client';
+import http, { getAuthToken, type SessionBoundRequest } from './client';
 import { userIdFromToken } from '../utils/authToken';
 import type { CreatePaymentResponse, PaymentStatusResponse } from '../types/api';
 
@@ -24,10 +24,11 @@ export class CheckoutStorageError extends Error {}
 
 /** Reserve locally, remember the order, then contact the merchant. Even a lost response after a
  * successful webhook must not turn a retry into a second purchase. Only an opaque ID is persisted. */
-export function createPayment(plan: string): Promise<CreatePaymentResponse> {
+export function createPayment(plan: string, receiptEmail?: string): Promise<CreatePaymentResponse> {
   const owner = userIdFromToken(getAuthToken());
   if (!owner) return Promise.reject(new Error('Account is unavailable'));
   const storageKey = keyFor(owner, plan);
+  const session: SessionBoundRequest = { expectedUserId: owner };
   const running = inFlight.get(storageKey);
   if (running) return running;
   const start = async () => {
@@ -36,7 +37,10 @@ export function createPayment(plan: string): Promise<CreatePaymentResponse> {
     catch { throw new CheckoutStorageError(); }
     if (paymentId && !isOrderId(paymentId)) throw new CheckoutStorageError();
     if (!paymentId) {
-      const { data } = await http.post<{ paymentId: string }>('/payments/reserve', { plan });
+      const { data } = await http.post<{ paymentId: string }>('/payments/reserve', {
+        plan,
+        ...(receiptEmail !== undefined ? { receiptEmail: receiptEmail.trim() } : {}),
+      }, session);
       if (!isOrderId(data?.paymentId)) throw new Error('Checkout reservation is unavailable');
       paymentId = data.paymentId;
       try { window.localStorage.setItem(storageKey, paymentId); }
@@ -44,7 +48,8 @@ export function createPayment(plan: string): Promise<CreatePaymentResponse> {
     }
     if (userIdFromToken(getAuthToken()) !== owner) throw new Error('Checkout account changed');
     try {
-      const { data } = await http.post<CreatePaymentResponse>('/payments', { plan, paymentId });
+      const { data } = await http.post<CreatePaymentResponse>('/payments', { plan, paymentId }, session);
+      if (userIdFromToken(getAuthToken()) !== owner) throw new Error('Checkout account changed');
       // Even a pending redirect may succeed later; opening/closing it, reloading the app, or
       // receiving an HTTP response is NOT the buyer seeing the final receipt. Keep the ID.
       return data;
@@ -59,10 +64,12 @@ export function createPayment(plan: string): Promise<CreatePaymentResponse> {
 }
 
 /** Текущий статус своего платежа — для окна «платёж обрабатывается». */
-export async function getPaymentStatus(paymentId: string): Promise<PaymentStatusResponse> {
+export async function getPaymentStatus(paymentId: string, signal?: AbortSignal): Promise<PaymentStatusResponse> {
   const owner = userIdFromToken(getAuthToken());
-  const { data } = await http.get<PaymentStatusResponse>(`/payments/${paymentId}`);
-  if (!owner || userIdFromToken(getAuthToken()) !== owner || data.paymentId !== paymentId) throw new Error('Checkout account or receipt changed');
+  if (!owner) throw new Error('Checkout account is unavailable');
+  const session: SessionBoundRequest = { expectedUserId: owner, signal };
+  const { data } = await http.get<PaymentStatusResponse>(`/payments/${encodeURIComponent(paymentId)}`, session);
+  if (userIdFromToken(getAuthToken()) !== owner || data.paymentId !== paymentId) throw new Error('Checkout account or receipt changed');
   return data;
 }
 

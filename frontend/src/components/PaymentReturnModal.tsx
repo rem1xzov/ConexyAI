@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { getPaymentStatus, sawTerminalCheckout } from '../api/paymentsApi';
 import type { PaymentStatusResponse } from '../types/api';
 import { CheckIcon, CloseIcon } from './Icons';
+import { CustomerTaxReceipt } from './PaymentReceipts';
 
 // YOOKASSA: добавлено 2026-09-27
 /**
@@ -19,28 +20,32 @@ interface PaymentReturnModalProps {
   paymentId: string;
   requiresReview?: boolean;
   onClose: () => void;
+  onOpenHistory: () => void;
   /** Вызывается один раз при подтверждении оплаты — чтобы обновить лимиты в интерфейсе. */
   onPaid: () => void;
 }
 
-export function PaymentReturnModal({ paymentId, requiresReview, onClose, onPaid }: PaymentReturnModalProps) {
+export function PaymentReturnModal({ paymentId, requiresReview, onClose, onOpenHistory, onPaid }: PaymentReturnModalProps) {
   const { t } = useTranslation();
   const [phase, setPhase] = useState<Phase>(requiresReview ? 'review' : 'checking');
   const [status, setStatus] = useState<PaymentStatusResponse | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   const paidRef = useRef(false);
+  const onPaidRef = useRef(onPaid);
+  onPaidRef.current = onPaid;
   const deadlineRef = useRef(0);
 
-  const check = useCallback(async (): Promise<boolean> => {
+  const check = useCallback(async (signal: AbortSignal): Promise<boolean> => {
     try {
-      const result = await getPaymentStatus(paymentId);
+      const result = await getPaymentStatus(paymentId, signal);
+      if (signal.aborted) return true;
       setStatus(result);
       if (result.status === 'succeeded') {
         setPhase('succeeded');
         if (!paidRef.current) {
           paidRef.current = true;
-          onPaid();
+          onPaidRef.current();
         }
         return true;
       }
@@ -53,17 +58,17 @@ export function PaymentReturnModal({ paymentId, requiresReview, onClose, onPaid 
       // Сеть/сервер могут моргнуть — не сдаёмся сразу, покажем «ещё обрабатывается» по таймауту.
     }
     return false;
-  }, [paymentId, onPaid]);
+  }, [paymentId]);
 
   useEffect(() => {
     if (requiresReview && attempt === 0) return;
     let timer: number | null = null;
-    let stopped = false;
+    const controller = new AbortController();
     deadlineRef.current = Date.now() + POLL_TIMEOUT_MS;
 
     async function tick() {
-      const done = await check();
-      if (stopped || done) return;
+      const done = await check(controller.signal);
+      if (controller.signal.aborted || done) return;
       if (Date.now() > deadlineRef.current) {
         setPhase('timeout');
         return;
@@ -73,7 +78,7 @@ export function PaymentReturnModal({ paymentId, requiresReview, onClose, onPaid 
 
     void tick();
     return () => {
-      stopped = true;
+      controller.abort();
       if (timer !== null) window.clearTimeout(timer);
     };
   }, [check, attempt, requiresReview]);
@@ -119,9 +124,15 @@ export function PaymentReturnModal({ paymentId, requiresReview, onClose, onPaid 
                   ? t('payment.successHint', { tier: status.tier })
                   : t('payment.successHintPlain')}
             </p>
-            <button className="dialog-btn dialog-btn--primary" onClick={onClose} type="button">
-              {t('payment.close')}
-            </button>
+            <CustomerTaxReceipt receipt={status?.receipt} />
+            <div className="receipt-actions">
+              <button className="dialog-btn" onClick={onOpenHistory} type="button">
+                {t('receipts.history')}
+              </button>
+              <button className="dialog-btn dialog-btn--primary" onClick={onClose} type="button">
+                {t('payment.close')}
+              </button>
+            </div>
           </div>
         )}
 

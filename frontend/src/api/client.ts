@@ -1,7 +1,10 @@
-import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
+import axios, { type AxiosRequestConfig, AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 import { userIdFromToken } from '../utils/authToken';
 
 let bearerToken: string | null = null;
+
+// Receipt/checkout requests may not resume under a different signed-in account after 401 recovery.
+export type SessionBoundRequest = AxiosRequestConfig & { expectedUserId: string };
 
 /** Stores the JWT used by the HTTP interceptor and the SignalR hub. */
 export function setAuthToken(token: string | null): void {
@@ -118,6 +121,10 @@ const http: AxiosInstance = axios.create({
 });
 
 http.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+  const expectedUserId = (config as Partial<SessionBoundRequest>).expectedUserId;
+  if (expectedUserId && userIdFromToken(bearerToken) !== expectedUserId) {
+    throw new axios.CanceledError('Checkout account changed');
+  }
   if (bearerToken) {
     config.headers.Authorization = `Bearer ${bearerToken}`;
   }

@@ -22,6 +22,7 @@ import { AdminPayments } from './AdminPayments';
 interface AdminPanelProps {
   onBack: () => void;
   onToast: (message: string) => void;
+  initialTab?: 'users' | 'payments';
 }
 
 const PAGE_SIZE = 20;
@@ -44,7 +45,7 @@ function roleClass(u: AdminUser): string {
 
 // ADMIN_PANEL: добавлено 2026-09-19
 /** Full-page admin panel: paginated user list with promote/demote/delete actions. */
-export function AdminPanel({ onBack, onToast }: AdminPanelProps) {
+export function AdminPanel({ onBack, onToast, initialTab = 'users' }: AdminPanelProps) {
   const { t, i18n } = useTranslation();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [total, setTotal] = useState(0);
@@ -62,7 +63,7 @@ export function AdminPanel({ onBack, onToast }: AdminPanelProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   // SUPPORT: добавлено 2026-09-19
   // SHARE_ADMIN: вкладка «Жалобы» — переданные администратору чаты.
-  const [tab, setTab] = useState<'users' | 'support' | 'payments' | 'shared'>('users');
+  const [tab, setTab] = useState<'users' | 'support' | 'payments' | 'shared'>(initialTab);
 
   function roleLabel(u: AdminUser): string {
     if (u.isSuperAdmin) return t('admin.roles.super');

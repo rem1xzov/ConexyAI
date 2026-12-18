@@ -5,6 +5,7 @@ import podHttp, { setAuthToken } from './api/client';
 import { getChats, getChat, getChatTranscript, deleteChat, renameChat, setChatPinned, setChatHidden, getSubscriptionUsage, resetLimits, getTaskStatus, runTask, generateIslandWidget, createChatShareLink, shareChatWithAdmin, type VerificationChallenge } from './api/conexyApi';
 // YOOKASSA: добавлено 2026-09-27 — создание платежа и окно возврата после оплаты.
 import { CheckoutReferenceError, CheckoutStorageError, createPayment } from './api/paymentsApi';
+import { receiptErrorCode } from './api/receiptsApi';
 // USER_NAME: имя из персонализации подписывает приветствие на стартовом экране.
 import { getPreferences, DEFAULT_UI_PREFERENCES, type UiPreferences, type UserPreferences } from './api/userApi';
 import { PaymentReturnModal } from './components/PaymentReturnModal';
@@ -880,10 +881,10 @@ export default function App() {
     setSupportOpen(true);
   }
 
-  function handleUpgradeBuy(planId: string) {
+  function handleUpgradeBuy(planId: string, receiptEmail: string) {
     if (paymentBusy) return;
     setPaymentBusy(true);
-    void createPayment(planId)
+    void createPayment(planId, receiptEmail)
       .then((result) => {
         // Уходим на страницу оплаты ЮKassa; назад браузер вернётся на return_url (см. PaymentReturnModal).
         window.location.href = result.confirmationUrl;
@@ -895,14 +896,20 @@ export default function App() {
           return;
         }
         if (e instanceof CheckoutReferenceError) {
+          setUpgradeOpen(false);
           setPaymentReviewId(e.paymentId);
           setPaymentReturnId(e.paymentId);
           return;
         }
         const response = (e as { response?: { status?: number; data?: { error?: string; paymentId?: string } } })?.response;
         if (response?.status === 409 && response.data?.error === 'PAYMENT_REVIEW' && response.data.paymentId) {
+          setUpgradeOpen(false);
           setPaymentReviewId(response.data.paymentId);
           setPaymentReturnId(response.data.paymentId);
+          return;
+        }
+        if (receiptErrorCode(e) === 'RECEIPT_EMAIL_INVALID') {
+          showToast(t('receipts.invalidEmail'));
           return;
         }
         showToast(response?.status === 503 ? t('payment.notConfigured') : t('payment.createFailed'));
@@ -4279,6 +4286,10 @@ export default function App() {
   };
   useEffect(() => {
     setPhoneNotificationHandler((target) => {
+      if (target.type === 'admin_payment') {
+        window.location.hash = '#/admin/payments';
+        return;
+      }
       if (target.taskId?.startsWith('pod:')) {
         setPodTarget(target.taskId);
         setSidebarOpen(true);
@@ -4409,7 +4420,12 @@ export default function App() {
   if (isAdminRoute && user?.isAdmin) {
     return (
       <ErrorBoundary backLabel={t('admin.backToChat')} onBack={() => { window.location.hash = ''; }}>
-        <AdminPanel onBack={() => { window.location.hash = ''; }} onToast={showToast} />
+        <AdminPanel
+          key={`${userId}:${route === '#/admin/payments'}`}
+          initialTab={route === '#/admin/payments' ? 'payments' : 'users'}
+          onBack={() => { window.location.hash = ''; }}
+          onToast={showToast}
+        />
       </ErrorBoundary>
     );
   }
@@ -4993,11 +5009,19 @@ export default function App() {
           covers the chat while the agent waits for the user's decision. */}
 
       {/* SUBSCRIPTION_TIERS: добавлено 2026-09-17 */}
-      {paymentReturnId && (
+      {paymentReturnId && authenticated && (
         <PaymentReturnModal
+          key={`${userId}:${paymentReturnId}`}
           paymentId={paymentReturnId}
           requiresReview={paymentReviewId === paymentReturnId}
           onClose={() => { setPaymentReturnId(null); setPaymentReviewId(null); }}
+          onOpenHistory={() => {
+            setPaymentReturnId(null);
+            setPaymentReviewId(null);
+            setUpgradeOpen(false);
+            setSettingsSection('payments');
+            setSettingsOpen(true);
+          }}
           onPaid={() => void refreshUsage()}
         />
       )}
@@ -5015,6 +5039,8 @@ export default function App() {
             setUpgradeFromPods(false);
             setLimitExceeded(null);
           }}
+          key={userId}
+          receiptEmail={user?.email}
           onBuy={handleUpgradeBuy}
         />
         </div>
@@ -5093,6 +5119,7 @@ export default function App() {
           onLanguageChange={handleLanguageChange}
           onClose={() => setSettingsOpen(false)}
           initialSection={settingsSection}
+          receiptOwnerId={authenticated ? userId : null}
           usage={usage}
           onLimitsReset={handleLimitsReset}
           onPreferencesSaved={(p: UserPreferences) => setPreferredName(p.name.trim() ? p.name.trim() : null)}

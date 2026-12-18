@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LimitExceededInfo, SubscriptionUsage } from '../types/api';
 // LEGAL_DOCS: добавлено 2026-09-25 — акцепт Оферты прямо на экране тарифов.
@@ -106,7 +107,8 @@ interface UpgradeModalProps {
   limitInfo: LimitExceededInfo | null;
   onClose: () => void;
   /** Идентификатор плана (Pro/Max/…), цены и сумма считаются на сервере. */
-  onBuy: (planId: string) => void;
+  onBuy: (planId: string, receiptEmail: string) => void;
+  receiptEmail?: string;
   /** Идёт создание платежа: кнопки блокируем, чтобы не создать два платежа двойным кликом. */
   busy?: boolean;
   // LIMIT_RESET: текущий расход — нужен, чтобы показать акцию сброса лимитов на Pro+ и админах.
@@ -117,10 +119,21 @@ interface UpgradeModalProps {
 
 // YOOKASSA: изменено 2026-09-27 — кнопки покупки больше не заглушки: они создают реальный платёж
 // (см. App.handleUpgradeBuy) и уводят браузер на страницу оплаты ЮKassa. Сумма берётся из серверного
-// каталога планов, поэтому клиент присылает только идентификатор тарифа.
-export function UpgradeModal({ podsEntry = false, limitInfo, onClose, onBuy, busy = false, usage, onReset }: UpgradeModalProps) {
+// каталога планов; форма отправляет только выбранный тариф и адрес для чека.
+export function UpgradeModal({ podsEntry = false, limitInfo, onClose, onBuy, receiptEmail = '', busy = false, usage, onReset }: UpgradeModalProps) {
   const { t, i18n } = useTranslation();
   const lang = i18n.resolvedLanguage ?? i18n.language;
+  const [selectedPlan, setSelectedPlan] = useState<string | null>(null);
+  const [email, setEmail] = useState(receiptEmail);
+  function choose(planId: string) {
+    setEmail(receiptEmail);
+    setSelectedPlan(planId);
+  }
+  function cancelOrClose() {
+    if (busy) return;
+    if (selectedPlan) setSelectedPlan(null);
+    else onClose();
+  }
   // TIER_CURRENT: тариф, который реально действует по снимку расхода. Пусто (usage ещё не приехал) —
   // ни один план не помечается текущим, чтобы не подписывать Free как действующий по ошибке.
   const currentTier = (usage?.tier ?? '').toLowerCase().replace(/^promax$/, 'max');
@@ -134,8 +147,42 @@ export function UpgradeModal({ podsEntry = false, limitInfo, onClose, onBuy, bus
         ? t('upgrade.dailyLimit')
         : t('upgrade.limitExceeded');
 
+  if (selectedPlan) {
+    return (
+      <div className="dialog-overlay" role="dialog" aria-modal="true" aria-label={t('receipts.checkoutTitle')} onMouseDown={cancelOrClose}>
+        <form className="dialog-card receipt-checkout" onMouseDown={(event) => event.stopPropagation()} onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy && email.trim()) onBuy(selectedPlan, email.trim());
+        }}>
+          <div className="upgrade-modal__head">
+            <h2 className="dialog-title">{t('receipts.checkoutTitle')}</h2>
+            <button className="icon-btn" type="button" disabled={busy} onClick={onClose} aria-label={t('common.close')}>
+              <CloseIcon size={18} />
+            </button>
+          </div>
+          <p className="dialog-message">
+            {selectedPlan === 'TokenCoder' ? t('receipts.tokens') : t('receipts.tariff', { plan: selectedPlan })}
+          </p>
+          <label className="dialog-field">
+            <span className="dialog-field__label">{t('receipts.emailLabel')}</span>
+            <input className="dialog-input" type="email" autoComplete="email" maxLength={254} required
+              value={email} onChange={(event) => setEmail(event.target.value)} disabled={busy} />
+          </label>
+          <p className="receipt-meta">{t('receipts.emailHint')}</p>
+          <UpgradeLegalLinks />
+          <div className="dialog-actions">
+            <button className="dialog-btn" type="button" disabled={busy} onClick={cancelOrClose}>{t('common.back')}</button>
+            <button className="dialog-btn dialog-btn--primary" type="submit" disabled={busy}>
+              {busy ? t('common.loading') : t('receipts.continuePayment')}
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
+
   return (
-    <div className="dialog-overlay" role="dialog" aria-modal="true" onMouseDown={onClose}>
+    <div className="dialog-overlay" role="dialog" aria-modal="true" onMouseDown={cancelOrClose}>
       <div className="dialog-card upgrade-modal" onMouseDown={(e) => e.stopPropagation()}>
         <div className="upgrade-modal__head">
           <div className="dialog-title">{t('upgrade.title')}</div>
@@ -203,7 +250,7 @@ export function UpgradeModal({ podsEntry = false, limitInfo, onClose, onBuy, bus
                 ) : plan.ctaKey ? (
                   <button
                     className="dialog-btn dialog-btn--primary upgrade-plan__cta"
-                    onClick={() => onBuy(plan.id)}
+                    onClick={() => choose(plan.id)}
                     disabled={busy}
                     type="button"
                   >
@@ -225,7 +272,7 @@ export function UpgradeModal({ podsEntry = false, limitInfo, onClose, onBuy, bus
           <div className="upgrade-tokens__row">
             <button
               className="dialog-btn upgrade-tokens__cta"
-              onClick={() => onBuy('TokenCoder')}
+              onClick={() => choose('TokenCoder')}
               disabled={busy}
               type="button"
             >
@@ -236,22 +283,29 @@ export function UpgradeModal({ podsEntry = false, limitInfo, onClose, onBuy, bus
 
         {/* LEGAL_DOCS: добавлено 2026-09-25 — оплата Тарифа является акцептом Оферты, поэтому
             документы доступны прямо с экрана тарифов. Ссылки открываются в новой вкладке. */}
-        <div className="legal-links">
-          <p className="legal-links__note">{t('legal.acceptNote')}</p>
-          <div className="legal-links__row">
-            <a href={LEGAL_PATHS.offer} target="_blank" rel="noopener noreferrer">
-              {t('legal.offerLink')}
-            </a>
-            <span aria-hidden="true">·</span>
-            <a href={LEGAL_PATHS.refund} target="_blank" rel="noopener noreferrer">
-              {t('legal.refundTitle')}
-            </a>
-            <span aria-hidden="true">·</span>
-            <a href={LEGAL_PATHS.privacy} target="_blank" rel="noopener noreferrer">
-              {t('legal.privacyTitle')}
-            </a>
-          </div>
-        </div>
+        <UpgradeLegalLinks />
+      </div>
+    </div>
+  );
+}
+
+function UpgradeLegalLinks() {
+  const { t } = useTranslation();
+  return (
+    <div className="legal-links">
+      <p className="legal-links__note">{t('legal.acceptNote')}</p>
+      <div className="legal-links__row">
+        <a href={LEGAL_PATHS.offer} target="_blank" rel="noopener noreferrer">
+          {t('legal.offerLink')}
+        </a>
+        <span aria-hidden="true">·</span>
+        <a href={LEGAL_PATHS.refund} target="_blank" rel="noopener noreferrer">
+          {t('legal.refundTitle')}
+        </a>
+        <span aria-hidden="true">·</span>
+        <a href={LEGAL_PATHS.privacy} target="_blank" rel="noopener noreferrer">
+          {t('legal.privacyTitle')}
+        </a>
       </div>
     </div>
   );

@@ -46,7 +46,8 @@ import { useIsMobile } from '../hooks/useMediaQuery';
 import { setPlainCode, usePlainCode } from '../utils/displayPrefs';
 import { ConfirmDialog } from './Dialog';
 import { TelegramConnect } from './TelegramConnect';
-import { ChevronDownIcon, CloseIcon, DatabaseIcon, DownloadIcon, EyeIcon, EyeOffIcon, GearIcon, GitHubIcon, MonitorIcon, PhoneIcon, PlugIcon, SendIcon, ShieldIcon, TrashIcon, UserIcon } from './Icons';
+import { PaymentHistory } from './PaymentReceipts';
+import { ChevronDownIcon, CloseIcon, DatabaseIcon, DownloadIcon, EyeIcon, EyeOffIcon, FileIcon, GearIcon, GitHubIcon, MonitorIcon, PhoneIcon, PlugIcon, SendIcon, ShieldIcon, TrashIcon, UserIcon } from './Icons';
 import type { ChatSession } from '../types/chat';
 // PHONE_AGENT: раздел «Телефон» — только в Android-приложении с плагином PhoneAgent.
 import {
@@ -72,7 +73,7 @@ import {
 } from '../utils/mobile';
 import { triggerHaptic } from '../utils/haptics';
 
-export type SettingsSection = 'general' | 'limits' | 'account' | 'personalization' | 'memory' | 'github' | 'mcp' | 'telegram' | 'desktop' | 'app' | 'phone';
+export type SettingsSection = 'general' | 'limits' | 'account' | 'payments' | 'personalization' | 'memory' | 'github' | 'mcp' | 'telegram' | 'desktop' | 'app' | 'phone';
 
 // CHANGE_PASSWORD: добавлено 2026-11-21 — раздел «Аккаунт» в настройках: email и смена пароля
 // с подтверждением текущим. Остальные сессии отзываются сервером, текущее устройство остаётся.
@@ -245,6 +246,7 @@ interface SettingsModalProps {
   onClose: () => void;
   /** Section to open first (defaults to "general"). */
   initialSection?: SettingsSection;
+  receiptOwnerId?: string | null;
   // USAGE_LIMITS_SECTION: снимок расхода для раздела «Лимиты» (может быть null, пока не загружен).
   usage?: SubscriptionUsage | null;
   // LIMIT_RESET: вызвать сброс всех лимитов (акция Pro+); при наличии кнопка показывается в разделе.
@@ -345,6 +347,7 @@ const SECTIONS: { value: SettingsSection; key: string; Icon: typeof GearIcon }[]
   { value: 'limits', key: 'prefs.tabLimits', Icon: ShieldIcon },
   // CHANGE_PASSWORD: раздел «Аккаунт» — безопасность и смена пароля.
   { value: 'account', key: 'prefs.tabAccount', Icon: ShieldIcon },
+  { value: 'payments', key: 'receipts.history', Icon: FileIcon },
   { value: 'personalization', key: 'prefs.tabPersonalization', Icon: UserIcon },
   { value: 'memory', key: 'memory.tab', Icon: DatabaseIcon },
   { value: 'github', key: 'settings.githubTab', Icon: GitHubIcon },
@@ -362,7 +365,7 @@ const DESKTOP_UNSUITABLE = '(pointer: coarse), (max-width: 820px)';
 
 // SETTINGS_GROUPS: iOS/Claude-style секции вместо одного длинного списка.
 const SECTION_GROUPS: { key: string; values: SettingsSection[] }[] = [
-  { key: 'settings.groupAccount', values: ['account', 'limits', 'personalization', 'memory'] },
+  { key: 'settings.groupAccount', values: ['account', 'payments', 'limits', 'personalization', 'memory'] },
   { key: 'settings.groupIntegrations', values: ['github', 'mcp', 'telegram'] },
   { key: 'settings.groupApp', values: ['general', 'desktop', 'app', 'phone'] },
 ];
@@ -1858,6 +1861,7 @@ export function SettingsModal({
   onLanguageChange,
   onClose,
   initialSection = 'general',
+  receiptOwnerId,
   usage = null,
   onLimitsReset,
   onPreferencesSaved,
@@ -1883,9 +1887,9 @@ export function SettingsModal({
             ? !showDesktopTab
             : s.value === 'phone'
               ? isPhoneAgentAvailable()
-              : true,
+              : s.value !== 'payments' || Boolean(receiptOwnerId),
       ),
-    [showDesktopTab],
+    [showDesktopTab, receiptOwnerId],
   );
   const [prefsDirty, setPrefsDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -2034,6 +2038,8 @@ export function SettingsModal({
             <div hidden={section !== 'account'}>
               <AccountSection email={email} onChangePassword={onChangePassword} onLogoutAll={onLogoutAll} />
             </div>
+
+            {section === 'payments' && receiptOwnerId && <PaymentHistory key={receiptOwnerId} />}
 
             <div hidden={section !== 'personalization'}>
               <PersonalizationSection
