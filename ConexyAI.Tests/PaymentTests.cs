@@ -44,6 +44,8 @@ internal static class PaymentTests
             "payments SEC_PAYMENT_ATOMIC: parallel payments on Postgres never lose a grant",
             PostgresParallelPaymentsAsync,
             PostgresSkipReason);
+        TestRegistry.Add("payments: grant failure rolls back both entitlement and payment on Postgres",
+            PostgresGrantRollbackAsync, PostgresSkipReason);
     }
 
     private static void Assert(bool condition, string message) => TestRegistry.Assert(condition, message);
@@ -187,7 +189,7 @@ internal static class PaymentTests
         await context.SaveChangesAsync();
 
         var payments = new PaymentRepository(context);
-        await payments.AddAsync(new PaymentEntity
+        var payment = new PaymentEntity
         {
             UserId = userId,
             PlanId = "Max",
@@ -197,11 +199,14 @@ internal static class PaymentTests
             ProviderPaymentId = "pay_2",
             Status = "pending",
             IdempotenceKey = "key_2",
-        });
+        };
+        await payments.AddAsync(payment);
 
         // Вебхук утверждает "succeeded", но API отвечает иначе — верить вебхуку нельзя.
         var service = NewService(context, new FakeYooKassa { Status = "pending" });
         await service.HandleNotificationAsync("payment.succeeded", "pay_2", "succeeded");
+        Assert((await service.GetStatusAsync(userId, payment.Id))?.Status == "pending",
+            "the payment status endpoint must not report an unconfirmed notification as successful");
 
         var user = await context.Users.FindAsync(userId);
         Assert(user!.SubscriptionTier == SubscriptionTier.Free, "an unconfirmed payment must not grant a tier");
@@ -466,6 +471,67 @@ internal static class PaymentTests
         }
     }
 
+    private static async Task PostgresGrantRollbackAsync()
+    {
+        var databaseName = "payments_rollback_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await using (var admin = new NpgsqlConnection(AdminConnectionString()))
+            {
+                await admin.OpenAsync();
+                await using var create = admin.CreateCommand();
+                create.CommandText = $"CREATE DATABASE {databaseName}";
+                await create.ExecuteNonQueryAsync();
+            }
+
+            var userId = Guid.NewGuid();
+            Guid paymentId;
+            await using (var db = NewNpgsqlContext(databaseName))
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.Users.Add(new User { Id = userId });
+                await db.SaveChangesAsync();
+                var payments = new PaymentRepository(db);
+                await AddTokenPaymentAsync(payments, userId, "rollback", "Coder", 100_000);
+                paymentId = (await payments.GetByProviderIdAsync("rollback"))!.Id;
+                try
+                {
+                    await payments.TryActivateAsync(paymentId, DateTime.UtcNow, async ct =>
+                    {
+                        Assert(await new UserRepository(db).AddTokenTopUpAsync(userId, false, 100_000, ct),
+                            "the intermediate update must run before simulated failure");
+                        throw new InvalidOperationException("simulated failure before commit");
+                    });
+                    Assert(false, "grant failure must propagate");
+                }
+                catch (InvalidOperationException ex) when (ex.Message == "simulated failure before commit") { }
+            }
+
+            await using var verify = NewNpgsqlContext(databaseName);
+            var ungranted = await verify.Payments.AsNoTracking().SingleAsync(p => p.Id == paymentId);
+            Assert(ungranted.ActivatedAt is null && ungranted.PaidAt is null && ungranted.Status == "pending",
+                "a failed grant must leave no visible activation or payment success");
+            Assert(await verify.Users.Where(u => u.Id == userId).Select(u => u.CoderTokenTopUp).SingleAsync() == 0,
+                "the intermediate token grant must be rolled back");
+
+            var service = NewService(verify, new FakeYooKassa { Status = "succeeded" });
+            await service.HandleNotificationAsync("payment.succeeded", "rollback", "succeeded");
+            await service.HandleNotificationAsync("payment.succeeded", "rollback", "succeeded");
+            Assert((await service.GetStatusAsync(userId, paymentId))?.Status == "succeeded",
+                "the committed activation must now report success");
+            Assert(await verify.Users.Where(u => u.Id == userId).Select(u => u.CoderTokenTopUp).SingleAsync() == 100_000,
+                "retry credits the top-up once");
+        }
+        finally
+        {
+            await using var admin = new NpgsqlConnection(AdminConnectionString());
+            await admin.OpenAsync();
+            await using var drop = admin.CreateCommand();
+            drop.CommandText = $"DROP DATABASE IF EXISTS {databaseName} WITH (FORCE)";
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
     private static Task AddSubscriptionPaymentAsync(
         PaymentRepository payments, Guid userId, string providerId, string tier, int months) =>
         payments.AddAsync(new PaymentEntity
@@ -498,10 +564,12 @@ internal static class PaymentTests
         });
 
     private static string AdminConnectionString() =>
-        "Host=localhost;Port=5433;Database=postgres;Username=postgres;Password=postgres";
+        Environment.GetEnvironmentVariable("PAYMENTS_TEST_PG")
+        ?? Environment.GetEnvironmentVariable("PODS_TEST_PG")
+        ?? "Host=localhost;Port=5433;Database=postgres;Username=postgres;Password=postgres";
 
     private static string TestConnectionString(string databaseName) =>
-        $"Host=localhost;Port=5433;Database={databaseName};Username=postgres;Password=postgres";
+        new NpgsqlConnectionStringBuilder(AdminConnectionString()) { Database = databaseName }.ConnectionString;
 
     private static DbConexy NewNpgsqlContext(string databaseName) =>
         new(new DbContextOptionsBuilder<DbConexy>().UseNpgsql(TestConnectionString(databaseName)).Options);

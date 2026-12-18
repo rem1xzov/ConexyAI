@@ -103,22 +103,14 @@ public class PaymentsController : ControllerBase
         var remoteIp = HttpContext.Connection.RemoteIpAddress;
         var ipAllowed = _settings.IsNotificationIpAllowed(remoteIp);
 
-        // Читаем тело ДО проверки, чтобы залогировать содержимое даже у отклонённого запроса
-        // (это помогает ловить и подделки, и сдвиг подсетей ЮKassa).
-        // SEC_WEBHOOK_LOG: тело целиком не пишем — в нём метаданные плательщика и карты (ПДн).
-        // Для диагностики достаточно event, object.id и status.
-        var raw = await ReadBodyAsync(ct);
-        var (logEvent, logId, logStatus) = SummarizeWebhook(raw);
-        _logger.LogInformation(
-            "YooKassa webhook received from {Ip} (allowed={Allowed}): event={Event} id={PaymentId} status={Status}",
-            remoteIp?.ToString() ?? "unknown", ipAllowed, logEvent, logId, logStatus);
-
         if (!ipAllowed)
         {
             _logger.LogWarning("YooKassa webhook rejected: source {Ip} is not in the allowed ranges.", remoteIp);
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "IP_NOT_ALLOWED" });
         }
 
+        // Do not read an untrusted request body before the IP filter, nor log payment metadata.
+        var raw = await ReadBodyAsync(ct);
         if (string.IsNullOrWhiteSpace(raw))
             return BadRequest(new { error = "EMPTY_BODY" });
 
@@ -130,12 +122,13 @@ public class PaymentsController : ControllerBase
             using var doc = JsonDocument.Parse(raw);
             var root = doc.RootElement;
 
-            eventName = root.TryGetProperty("event", out var eventEl) ? eventEl.GetString() ?? string.Empty : string.Empty;
-            if (!root.TryGetProperty("object", out var obj) || obj.ValueKind != JsonValueKind.Object)
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("object", out var obj) || obj.ValueKind != JsonValueKind.Object)
                 return BadRequest(new { error = "OBJECT_MISSING" });
 
-            providerPaymentId = obj.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
-            providerStatus = obj.TryGetProperty("status", out var statusEl) ? statusEl.GetString() ?? string.Empty : string.Empty;
+            eventName = ReadString(root, "event");
+            providerPaymentId = ReadString(obj, "id");
+            providerStatus = ReadString(obj, "status");
         }
         catch (JsonException)
         {
@@ -160,29 +153,9 @@ public class PaymentsController : ControllerBase
         return Ok(new { received = true });
     }
 
-    // SEC_WEBHOOK_LOG: только нечувствительные поля для лога; неразбираемое тело помечается, но не пишется.
-    private static (string Event, string Id, string Status) SummarizeWebhook(string raw)
-    {
-        static string Cut(string? value) => value is null ? "-" : value.Length <= 64 ? value : value[..64];
-        try
-        {
-            using var doc = JsonDocument.Parse(raw);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return ("<not-object>", "-", "-");
-            var ev = root.TryGetProperty("event", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-            string? id = null, status = null;
-            if (root.TryGetProperty("object", out var obj) && obj.ValueKind == JsonValueKind.Object)
-            {
-                id = obj.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.String ? i.GetString() : null;
-                status = obj.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
-            }
-            return (Cut(ev), Cut(id), Cut(status));
-        }
-        catch (JsonException)
-        {
-            return ("<malformed>", "-", "-");
-        }
-    }
+    private static string ReadString(JsonElement obj, string key) =>
+        obj.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String
+            ? item.GetString() ?? string.Empty : string.Empty;
 
     private async Task<string> ReadBodyAsync(CancellationToken ct)
     {

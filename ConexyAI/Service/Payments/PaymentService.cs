@@ -135,7 +135,11 @@ public class PaymentService : IPaymentService
         var payment = await _payments.GetByIdAsync(paymentId, ct);
         if (payment is null || payment.UserId != userId) return null;
 
-        return new PaymentStatusResponse(payment.Id, payment.Status, SubscriptionTierNames.Canonical(payment.PlanId), SubscriptionTierNames.Canonical(payment.Tier), payment.AmountRub, payment.Kind);
+        // Only a committed grant is a success. Old rows may have a provider status written
+        // before granting, or after a webhook whose body was not confirmed by the provider.
+        var status = payment.ActivatedAt is not null && payment.PaidAt is not null
+            ? "succeeded" : payment.Status == "canceled" ? "canceled" : "pending";
+        return new PaymentStatusResponse(payment.Id, status, SubscriptionTierNames.Canonical(payment.PlanId), SubscriptionTierNames.Canonical(payment.Tier), payment.AmountRub, payment.Kind);
     }
 
     public async Task HandleNotificationAsync(
@@ -163,154 +167,75 @@ public class PaymentService : IPaymentService
             return;
         }
 
-        payment.Status = providerStatus;
+        // Treat webhook values as a hint only. The provider API is the source of truth
+        // for either terminal state; an unknown or not-yet-terminal result changes nothing.
+        if (providerStatus is not ("succeeded" or "canceled")) return;
 
-        if (providerStatus != "succeeded")
-        {
-            // canceled и прочие промежуточные статусы: просто фиксируем состояние.
-            await _payments.UpdateAsync(payment, ct);
-            return;
-        }
-
-        // Источник истины — не тело вебхука, а сам платёж в ЮKassa: даже прошедший IP-фильтр запрос
-        // может быть подделан, а подтверждение через API закрывает этот риск.
         var verified = await _client.GetPaymentAsync(providerPaymentId, ct);
-        if (verified is null || verified.Status != "succeeded")
+        if (verified is null || !string.Equals(verified.Id, providerPaymentId, StringComparison.Ordinal))
+            return;
+
+        if (verified.Status == "canceled")
         {
-            _logger.LogWarning(
-                "YooKassa webhook: payment {ProviderId} reported succeeded but API says '{Status}'.",
-                providerPaymentId, verified?.Status ?? "not found");
-            await _payments.UpdateAsync(payment, ct);
+            await _payments.SetCanceledAsync(payment.Id, ct);
+            return;
+        }
+        if (verified.Status != "succeeded")
+        {
+            _logger.LogWarning("YooKassa: payment {ProviderId} is not confirmed.", providerPaymentId);
             return;
         }
 
-        payment.PaidAt = DateTime.UtcNow;
-        await _payments.UpdateAsync(payment, ct);
         await ActivateAsync(payment, ct);
     }
 
-    /// <summary>Выдаёт (продлевает) оплаченный тариф пользователю. Идемпотентно по ActivatedAt.</summary>
     private async Task ActivateAsync(PaymentEntity payment, CancellationToken ct)
     {
-        if (payment.ActivatedAt is not null) return;
-
-        // TOKEN_TOPUP: пополнение пула токенов — не тариф: Tier у такого плана пустой, поэтому
-        // разбираем вид покупки ДО Enum.TryParse, иначе платёж отвалился бы как «неизвестный тариф».
-        if (string.Equals(payment.Kind, PaymentPlanKind.Token, StringComparison.OrdinalIgnoreCase))
-        {
-            await GrantTokensAsync(payment, ct);
-            return;
-        }
-
-        if (!SubscriptionTierNames.TryParse(payment.Tier, out var tier))
-        {
-            _logger.LogError("Payment {PaymentId}: unknown tier '{Tier}', tariff not granted.", payment.Id, payment.Tier);
-            return;
-        }
-
         var now = DateTime.UtcNow;
-        // SEC_PAYMENT_RACE: атомарно «забираем» платёж до выдачи — второй одновременный вебхук сюда не пройдёт.
-        if (!await _payments.TryClaimActivationAsync(payment.Id, now, ct))
+        var isToken = string.Equals(payment.Kind, PaymentPlanKind.Token, StringComparison.OrdinalIgnoreCase);
+        SubscriptionTier? tier = null;
+        Func<CancellationToken, Task<bool>> grant;
+        if (isToken)
         {
-            _logger.LogInformation("YooKassa: payment {ProviderId} is already being activated, skipping.", payment.ProviderPaymentId);
-            return;
+            if (payment.TokenAmount <= 0)
+            {
+                _logger.LogError("Payment {PaymentId}: token plan with non-positive amount, nothing credited.", payment.Id);
+                return;
+            }
+            var isCoworkPool = string.Equals(payment.Pool, "Cowork", StringComparison.OrdinalIgnoreCase);
+            grant = token => _users.AddTokenTopUpAsync(payment.UserId, isCoworkPool, payment.TokenAmount, token);
         }
-        payment.ActivatedAt = now;
-
-        // SEC_PAYMENT_ATOMIC: тариф и срок применяются ОДНИМ UPDATE к ТЕКУЩЕЙ строке пользователя, а не
-        // к прочитанной ранее копии. Раньше два разных платежа одного пользователя читали одну и ту же
-        // старую строку и второй UPDATE затирал первый — оплаченный срок терялся.
-        // Автопродления нет: каждый платёж — разовый и ПРОДЛЕВАЕТ доступ от текущего срока, если он
-        // ещё не истёк, иначе — от сегодняшнего дня. Активный более высокий тариф покупкой не
-        // понижается: иначе пользователь потерял бы доступ, случайно докупив младший тариф.
-        if (!await ApplyOrReleaseAsync(
-                payment, token => _users.ApplyPaidAccessAsync(payment.UserId, tier, payment.Months, now, token), ct))
+        else
         {
-            _logger.LogError("Payment {PaymentId}: user {UserId} not found, tariff not granted.", payment.Id, payment.UserId);
-            return;
+            if (!SubscriptionTierNames.TryParse(payment.Tier, out var paidTier))
+            {
+                _logger.LogError("Payment {PaymentId}: unknown tier '{Tier}', tariff not granted.", payment.Id, payment.Tier);
+                return;
+            }
+            tier = paidTier;
+            grant = token => _users.ApplyPaidAccessAsync(payment.UserId, paidTier, payment.Months, now, token);
         }
 
-        // Читаем уже применённое состояние для лога и уведомления: в строке БД теперь фактический тариф,
-        // а не тот, что был в памяти до выдачи.
-        var updated = await _users.GetByIdAsync(payment.UserId, ct);
-        var granted = updated?.SubscriptionTier ?? tier;
-        var expiresAt = updated?.SubscriptionExpiresAt;
+        if (!await _payments.TryActivateAsync(payment.Id, now, grant, ct))
+            return;
 
-        _logger.LogInformation(
-            "YooKassa: payment {ProviderId} activated — user {UserId} is on {Tier} until {Expires:u}.",
-            payment.ProviderPaymentId, payment.UserId, granted, expiresAt);
+        // All notifications are emitted only after the transaction commits.
+        string? granted = null;
+        if (tier is { } expectedTier)
+        {
+            var updated = await _users.GetByIdAsync(payment.UserId, ct);
+            granted = SubscriptionTierNames.Canonical((updated?.SubscriptionTier ?? expectedTier).ToString());
+            _logger.LogInformation("YooKassa: payment {ProviderId} activated for user {UserId} ({Tier}).",
+                payment.ProviderPaymentId, payment.UserId, granted);
+        }
+        else
+        {
+            _logger.LogInformation("YooKassa: payment {ProviderId} credited {Amount} tokens to {Pool} for user {UserId}.",
+                payment.ProviderPaymentId, payment.TokenAmount, payment.Pool ?? "Coder", payment.UserId);
+        }
 
-        // ADMIN_ALERTS: владелец узнаёт об оплате сразу, даже с закрытым приложением.
         if (_adminNotifier is not null)
-            await _adminNotifier.PaymentAsync(payment.UserId, payment, granted.ToString(), CancellationToken.None);
-    }
-
-    // TOKEN_TOPUP: добавлено 2026-10-06
-    /// <summary>
-    /// Начисляет разовую докупку токенов: тариф и срок НЕ трогает (это не подписка, а пополнение),
-    /// просто увеличивает пул пользователя. Повторная покупка добавляет ещё столько же.
-    /// </summary>
-    private async Task GrantTokensAsync(PaymentEntity payment, CancellationToken ct)
-    {
-        if (payment.TokenAmount <= 0)
-        {
-            _logger.LogError("Payment {PaymentId}: token plan with non-positive amount, nothing credited.", payment.Id);
-            return;
-        }
-
-        // SEC_PAYMENT_RACE: см. ActivateAsync — без атомарного захвата токены начислялись бы дважды.
-        var now = DateTime.UtcNow;
-        if (!await _payments.TryClaimActivationAsync(payment.Id, now, ct))
-        {
-            _logger.LogInformation("YooKassa: payment {ProviderId} is already being credited, skipping.", payment.ProviderPaymentId);
-            return;
-        }
-        payment.ActivatedAt = now;
-
-        // SEC_PAYMENT_ATOMIC: прибавка к пулу — инкремент в самой БД, поэтому параллельные пополнения
-        // складываются, а не затирают друг друга копией строки из памяти.
-        var isCoworkPool = string.Equals(payment.Pool, "Cowork", StringComparison.OrdinalIgnoreCase);
-        if (!await ApplyOrReleaseAsync(
-                payment, token => _users.AddTokenTopUpAsync(payment.UserId, isCoworkPool, payment.TokenAmount, token), ct))
-        {
-            _logger.LogError("Payment {PaymentId}: user {UserId} not found, tokens not credited.", payment.Id, payment.UserId);
-            return;
-        }
-
-        _logger.LogInformation(
-            "YooKassa: payment {ProviderId} credited {Amount} tokens to {Pool} for user {UserId}.",
-            payment.ProviderPaymentId, payment.TokenAmount, payment.Pool ?? "Coder", payment.UserId);
-
-        // ADMIN_ALERTS: пополнение токенов — тоже оплата, владелец получает push.
-        if (_adminNotifier is not null)
-            await _adminNotifier.PaymentAsync(payment.UserId, payment, null, CancellationToken.None);
-    }
-
-    // SEC_PAYMENT_RACE: если атомарная запись пользователя упала, снимаем захват — повторная доставка
-    // вебхука должна смочь выдать оплаченное. <c>false</c> значит, что строки пользователя уже нет:
-    // захват тоже отпускаем, чтобы платёж не остался «выданным» без выдачи.
-    private async Task<bool> ApplyOrReleaseAsync(
-        PaymentEntity payment,
-        Func<CancellationToken, Task<bool>> apply,
-        CancellationToken ct)
-    {
-        bool applied;
-        try
-        {
-            applied = await apply(ct);
-        }
-        catch
-        {
-            payment.ActivatedAt = null;
-            await _payments.ReleaseActivationAsync(payment.Id, CancellationToken.None);
-            throw;
-        }
-
-        if (applied) return true;
-
-        payment.ActivatedAt = null;
-        await _payments.ReleaseActivationAsync(payment.Id, CancellationToken.None);
-        return false;
+            await _adminNotifier.PaymentAsync(payment.UserId, payment, granted, CancellationToken.None);
     }
 
     private string BuildReturnUrl(Guid paymentId, string? returnUrlBase)
