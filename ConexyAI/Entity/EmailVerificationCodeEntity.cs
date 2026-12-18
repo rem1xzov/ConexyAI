@@ -36,6 +36,11 @@ public class EmailVerificationCodeEntity
     /// </summary>
     public string? PasswordHash { get; set; }
 
+    // Pending signup only; resend must preserve the evidence exactly as it was submitted.
+    public DateTime? AgeAttestedAt { get; set; }
+    public string? AgeAttestationVersion { get; set; }
+    public string? RegistrationPolicyVersion { get; set; }
+
     public DateTime ExpiresAt { get; set; }
 
     /// <summary>Wrong guesses left. At zero the code is dead and a new one must be requested.</summary>

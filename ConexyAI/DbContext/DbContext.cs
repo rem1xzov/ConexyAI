@@ -80,6 +80,7 @@ public class DbConexy : Microsoft.EntityFrameworkCore.DbContext
     // HANDOFF_PERSIST: добавлено 2026-11-29 — одноразовые коды передачи сессии живут в БД, а не
     // в статических словарях процесса (переживают рестарт и общие для всех реплик).
     public DbSet<HandoffCodeEntity> HandoffCodes => Set<HandoffCodeEntity>();
+    public DbSet<GitHubSignupTicketEntity> GitHubSignupTickets => Set<GitHubSignupTicketEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

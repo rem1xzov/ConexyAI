@@ -8,7 +8,13 @@ namespace ConexyAI.Contract;
 /// запросы входа и старые клиенты продолжают работать; регистрация без <c>true</c> отклоняется,
 /// чтобы сервер не полагался на клиентскую блокировку кнопки.
 /// </remarks>
-public record EmailPasswordRequest(string Email, string Password, bool AcceptedPolicy = false);
+public record EmailPasswordRequest(
+    string Email,
+    string Password,
+    bool AcceptedPolicy = false,
+    bool? AgeAttested = null,
+    string? AgeAttestationVersion = null,
+    string? PolicyVersion = null);
 
 // EMAIL_VERIFICATION: добавлено 2026-09-24
 /// <summary>

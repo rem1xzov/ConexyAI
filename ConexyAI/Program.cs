@@ -258,6 +258,7 @@ builder.Services.AddScoped<IChatHistoryRepository, ChatHistoryRepository>();
 // GITHUB_OAUTH: добавлено 2026-09-19
 builder.Services.AddScoped<IUserRepository, UserRepository>();
 builder.Services.AddScoped<IGitHubOAuthService, GitHubOAuthService>();
+builder.Services.AddScoped<GitHubSignupTickets>();
 // EMAIL_AUTH: добавлено 2026-09-19
 builder.Services.AddScoped<IEmailAuthService, EmailAuthService>();
 // EMAIL_VERIFICATION: добавлено 2026-09-24

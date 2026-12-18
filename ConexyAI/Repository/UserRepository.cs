@@ -69,6 +69,10 @@ public class UserRepository : IUserRepository
         // логаут, старая копия вернула бы прежний TokenVersion и «оживила» отозванные токены.
         // Поэтому версия меняется только атомарным BumpTokenVersionAsync.
         entry.Property(u => u.TokenVersion).IsModified = false;
+        // Signup evidence records the original affirmative statement and is never rewritten by login,
+        // admin updates or the subsequent verification of a previously registered email.
+        entry.Property(u => u.AgeAttestedAt).IsModified = false;
+        entry.Property(u => u.AgeAttestationVersion).IsModified = false;
 
         var adminChanged = previousAdmin != user.IsAdmin;
         await _context.SaveChangesAsync(ct);

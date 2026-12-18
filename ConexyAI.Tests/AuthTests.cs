@@ -67,6 +67,9 @@ internal static class AuthTests
         // SEC_MOBILE_PKCE: добавлено 2026-10-31
         TestRegistry.Add("auth SEC_MOBILE_PKCE: mobile handoff needs a confirmed POST and the S256 verifier (HTTP)", MobilePkceOverHttpAsync);
         TestRegistry.Add("auth: GitHub web and mobile login state uses a host-bound cookie (HTTP)", GitHubStateOverHttpAsync);
+        TestRegistry.Add("auth AGE: email signup requires both explicit versions; resend preserves evidence (HTTP)", RegistrationAgeEmailAsync);
+        TestRegistry.Add("auth AGE: first-time GitHub web signup requires a checked age box (HTTP)", () => RegistrationAgeGitHubAsync(mobile: false));
+        TestRegistry.Add("auth AGE: first-time Android GitHub signup returns its bound handoff after consent (HTTP)", () => RegistrationAgeGitHubAsync(mobile: true));
     }
 
     // ---------------------------------------------------------------- SEC_MOBILE_PKCE
@@ -80,7 +83,7 @@ internal static class AuthTests
             BaseAddress = host.Client.BaseAddress
         };
 
-        await client.PostAsJsonAsync("/api/auth/register", new { email = "pkce@example.com", password = Password, acceptedPolicy = true });
+        await client.PostAsJsonAsync("/api/auth/register", SignupForm("pkce@example.com"));
         var mail = (RecordingEmailSender)host.App.Services.GetRequiredService<IEmailSender>();
         var verify = await client.PostAsJsonAsync("/api/auth/verify-email", new { email = "pkce@example.com", code = mail.LastCode });
         Assert(verify.StatusCode == HttpStatusCode.OK, $"verify must succeed, got {(int)verify.StatusCode}");
@@ -145,6 +148,13 @@ internal static class AuthTests
     private static async Task GitHubStateOverHttpAsync()
     {
         await using var host = await AuthHost.StartAsync();
+        await using (var scope = host.App.Services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IUserRepository>().AddAsync(new User
+            {
+                GitHubId = "1", GitHubUsername = "old-account"
+            });
+        }
         using var client = new HttpClient(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false })
         { BaseAddress = host.Client.BaseAddress };
 
@@ -173,6 +183,170 @@ internal static class AuthTests
         Assert(callbackResponse.StatusCode == HttpStatusCode.OK
             && (await callbackResponse.Content.ReadAsStringAsync()).Contains("conexy.app://auth?code=", StringComparison.Ordinal),
             "the matching mobile callback should still issue the handoff page");
+        await using var accountScope = host.App.Services.CreateAsyncScope();
+        var account = await accountScope.ServiceProvider.GetRequiredService<IUserRepository>().GetByGitHubIdAsync("1");
+        Assert(account is { AgeAttestedAt: null, AgeAttestationVersion: null },
+            "existing GitHub login is not asked for and never manufactures age evidence");
+    }
+
+    private static async Task RegistrationAgeEmailAsync()
+    {
+        var time = new ManualTime(DateTimeOffset.Parse("2026-12-18T10:00:00Z"));
+        await using var host = await AuthHost.StartAsync(time);
+        var client = host.Client;
+        var mail = (RecordingEmailSender)host.App.Services.GetRequiredService<IEmailSender>();
+        const string address = "adult-statement@example.com";
+        const string oldAddress = "pending-before-update@example.com";
+
+        using var oldClient = await client.PostAsJsonAsync("/api/auth/register",
+            new { email = address, password = Password, acceptedPolicy = true });
+        Assert(await ErrorCodeAsync(oldClient) == "age_attestation_update_required",
+            "previous clients must not create registrations without the new form");
+        using var uncheckedBox = await client.PostAsJsonAsync("/api/auth/register",
+            new { email = address, password = Password, acceptedPolicy = true, ageAttested = false,
+                ageAttestationVersion = RegistrationAge.CurrentVersion, policyVersion = LegalPolicy.CurrentVersion });
+        Assert(await ErrorCodeAsync(uncheckedBox) == "age_attestation_required", "the age box is independent");
+        using var stalePolicy = await client.PostAsJsonAsync("/api/auth/register",
+            new { email = address, password = Password, acceptedPolicy = true, ageAttested = true,
+                ageAttestationVersion = RegistrationAge.CurrentVersion, policyVersion = "earlier-version" });
+        Assert(await ErrorCodeAsync(stalePolicy) == "policy_update_required", "the privacy version is checked separately");
+        Assert(mail.Sends == 0, "a refused form does not send an email");
+
+        await using (var scope = host.App.Services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<IEmailVerificationRepository>().ReplaceAsync(new()
+            {
+                Email = oldAddress, Purpose = EmailCodePurposes.SignUp, CodeHash = BCrypt.Net.BCrypt.HashPassword("123456"),
+                PasswordHash = BCrypt.Net.BCrypt.HashPassword(Password),
+                ExpiresAt = time.Now.UtcDateTime.AddMinutes(10), AttemptsLeft = 5, CreatedAt = time.Now.UtcDateTime.AddMinutes(-2),
+            });
+        }
+        using var legacyVerify = await client.PostAsJsonAsync("/api/auth/verify-email", new { email = oldAddress, code = "123456" });
+        using var legacyResend = await client.PostAsJsonAsync("/api/auth/resend-code", new { email = oldAddress });
+        Assert(await ErrorCodeAsync(legacyVerify) == "registration_restart_required"
+            && await ErrorCodeAsync(legacyResend) == "registration_restart_required",
+            "a pending registration with no checked age box must restart, including on resend");
+
+        var started = time.Now.UtcDateTime;
+        using var register = await client.PostAsJsonAsync("/api/auth/register", SignupForm(address));
+        Assert(register.StatusCode == HttpStatusCode.OK, "complete signup form can start registration");
+        time.Now = time.Now.AddMinutes(2);
+        using var resent = await client.PostAsJsonAsync("/api/auth/resend-code", new { email = address });
+        Assert(resent.StatusCode == HttpStatusCode.OK, "verified form can resend a fresh code");
+        using var verified = await client.PostAsJsonAsync("/api/auth/verify-email", new { email = address, code = mail.LastCode });
+        Assert(verified.StatusCode == HttpStatusCode.OK, "successful verification creates the account");
+
+        await using var dbScope = host.App.Services.CreateAsyncScope();
+        var repo = dbScope.ServiceProvider.GetRequiredService<IUserRepository>();
+        Assert(await repo.GetByEmailAsync(oldAddress) is null, "pre-update registration must not reach users");
+        var user = await repo.GetByEmailAsync(address);
+        Assert(user?.AgeAttestedAt == started && user.AgeAttestationVersion == RegistrationAge.CurrentVersion,
+            "original timestamp and 18+ terms version survive resend and verification");
+        Assert(user?.PolicyAcceptedAt == started && user.PolicyVersion == LegalPolicy.CurrentVersion,
+            "the independent privacy acknowledgment follows the same original timestamp");
+    }
+
+    private static async Task RegistrationAgeGitHubAsync(bool mobile)
+    {
+        await using var host = await AuthHost.StartAsync();
+        using var client = new HttpClient(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false })
+        { BaseAddress = host.Client.BaseAddress };
+
+        const string verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-test";
+        var challenge = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(
+            System.Security.Cryptography.SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        using var start = await client.GetAsync(mobile
+            ? $"/api/auth/mobile?redirect=conexy.app://auth&code_challenge={challenge}&code_challenge_method=S256"
+            : "/api/auth/github/login");
+        var oauthState = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(start.Headers.Location!.Query)["state"].ToString();
+        using var callback = new HttpRequestMessage(HttpMethod.Get,
+            "/api/auth/github/callback?code=local-test-oauth-code&state=" + oauthState);
+        callback.Headers.Add("Cookie", start.Headers.GetValues("Set-Cookie").Single().Split(';')[0]);
+        using var pending = await client.SendAsync(callback);
+        Assert(pending.StatusCode == HttpStatusCode.Found &&
+            pending.Headers.Location?.OriginalString == "/api/auth/github/signup", "first login begins separate signup");
+        var headers = pending.Headers.GetValues("Set-Cookie").ToArray();
+        Assert(!headers.Any(c => c.StartsWith("__Host-conexy_auth=", StringComparison.Ordinal)),
+            "no auth cookie is issued for the pending signup");
+        var cookie = headers.Single(c => c.StartsWith("__Host-conexy_github_signup=", StringComparison.Ordinal));
+        Assert(cookie.Contains("secure", StringComparison.OrdinalIgnoreCase)
+            && cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase)
+            && !cookie.Contains("domain=", StringComparison.OrdinalIgnoreCase),
+            "the signup cookie is host-only and not readable by script");
+        cookie = cookie.Split(';')[0];
+
+        using var formGet = new HttpRequestMessage(HttpMethod.Get, pending.Headers.Location!);
+        formGet.Headers.Add("Cookie", cookie);
+        using var formResponse = await client.SendAsync(formGet);
+        var html = await formResponse.Content.ReadAsStringAsync();
+        Assert(formResponse.StatusCode == HttpStatusCode.OK &&
+            html.Contains(RegistrationAge.AttestationRu, StringComparison.Ordinal) &&
+            html.Contains("/#/registration-terms", StringComparison.Ordinal) &&
+            html.Contains("name=\"ageAttested\" value=\"true\" required", StringComparison.Ordinal) &&
+            !html.Contains(" checked", StringComparison.Ordinal),
+            "the page shows the exact unchecked statement and links to the terms");
+        var match = System.Text.RegularExpressions.Regex.Match(html, "name=\"formId\" value=\"([0-9a-f]{64})\"");
+        Assert(match.Success, "the age form is scoped to the current pending login");
+
+        async Task<HttpResponseMessage> ConsentAsync(bool age, bool policy)
+        {
+            using var post = new HttpRequestMessage(HttpMethod.Post, "/api/auth/github/signup");
+            post.Headers.Add("Cookie", cookie);
+            post.Headers.Add("Origin", client.BaseAddress!.GetLeftPart(UriPartial.Authority));
+            post.Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["formId"] = match.Groups[1].Value,
+                ["acceptedPolicy"] = policy ? "true" : "false",
+                ["policyVersion"] = LegalPolicy.CurrentVersion,
+                ["ageAttested"] = age ? "true" : "false",
+                ["ageAttestationVersion"] = RegistrationAge.CurrentVersion,
+            });
+            return await client.SendAsync(post);
+        }
+
+        using var ageDenied = await ConsentAsync(age: false, policy: true);
+        using var privacyDenied = await ConsentAsync(age: true, policy: false);
+        Assert(ageDenied.StatusCode == HttpStatusCode.BadRequest && privacyDenied.StatusCode == HttpStatusCode.BadRequest,
+            "each statement must be checked independently");
+        await using (var beforeScope = host.App.Services.CreateAsyncScope())
+            Assert(await beforeScope.ServiceProvider.GetRequiredService<IUserRepository>().GetByGitHubIdAsync("1") is null,
+                "first login and unsuccessful consent do not create an account");
+
+        using var completed = await ConsentAsync(age: true, policy: true);
+        Assert(completed.StatusCode == (mobile ? HttpStatusCode.OK : HttpStatusCode.Found),
+            "positive consent finishes the original mobile or browser signup");
+        using var completedAgain = await ConsentAsync(age: true, policy: true);
+        Assert(completedAgain.StatusCode == HttpStatusCode.BadRequest, "a completed signup can't issue another session");
+        await using var scope = host.App.Services.CreateAsyncScope();
+        var user = await scope.ServiceProvider.GetRequiredService<IUserRepository>().GetByGitHubIdAsync("1");
+        Assert(user is { AgeAttestedAt: not null, AgeAttestationVersion: RegistrationAge.CurrentVersion,
+                PolicyAcceptedAt: not null, PolicyVersion: LegalPolicy.CurrentVersion },
+            "first signup records the two document versions and the timestamp");
+        if (mobile)
+        {
+            var returnPage = await completed.Content.ReadAsStringAsync();
+            var appCode = System.Text.RegularExpressions.Regex.Match(returnPage, "conexy.app://auth[?]code=([A-Za-z0-9_-]+)");
+            Assert(appCode.Success, "Android receives a handoff code after consent");
+            using var handoff = await client.PostAsJsonAsync("/api/auth/handoff",
+                new { code = appCode.Groups[1].Value, codeVerifier = verifier });
+            Assert(handoff.StatusCode == HttpStatusCode.OK, "the original Android verifier still works");
+        }
+    }
+
+    private static object SignupForm(string email) => new
+    {
+        email,
+        password = Password,
+        acceptedPolicy = true,
+        ageAttested = true,
+        ageAttestationVersion = RegistrationAge.CurrentVersion,
+        policyVersion = LegalPolicy.CurrentVersion,
+    };
+
+    private static async Task<GitHubOAuthResult> CompleteTestGitHubAsync(IGitHubOAuthService oauth, string code)
+    {
+        var flow = await oauth.HandleCallbackAsync(code);
+        return flow.Existing ?? await oauth.CompleteSignupAsync(flow.Signup!);
     }
 
     // ---------------------------------------------------------------- H1
@@ -191,7 +365,7 @@ internal static class AuthTests
         var admin = sp.GetRequiredService<IOptions<AdminAccountsOptions>>().Value;
 
         // Before the code is entered there is no account to promote at all.
-        await verification.StartRegistrationAsync("  Owner@Example.com ", Password, NextIp());
+        await verification.StartRegistrationAsync("  Owner@Example.com ", Password, NextIp(), RegistrationAge.CurrentVersion, LegalPolicy.CurrentVersion);
         var repo = sp.GetRequiredService<IUserRepository>();
         Assert(await repo.GetByEmailAsync(AdminEmail) is null, "no account exists before the code is confirmed");
 
@@ -229,7 +403,7 @@ internal static class AuthTests
         await using (var scope = provider.CreateAsyncScope())
         {
             var oauth = scope.ServiceProvider.GetRequiredService<IGitHubOAuthService>();
-            var result = await oauth.HandleCallbackAsync("code-1");
+            var result = await CompleteTestGitHubAsync(oauth, "code-1");
             Assert(result.IsNewUser && result.IsAdmin, "the GitHub owner with a verified ADMIN_ACCOUNTS email must become admin");
 
             var repo = scope.ServiceProvider.GetRequiredService<IUserRepository>();
@@ -248,7 +422,7 @@ internal static class AuthTests
             Assert(admin.IsSuperAdmin(squatter!), "a confirmed ADMIN_ACCOUNTS address is a superadmin");
 
             // Second login of the owner: still admin, still no unique-index crash.
-            var again = await oauth.HandleCallbackAsync("code-2");
+            var again = await CompleteTestGitHubAsync(oauth, "code-2");
             Assert(!again.IsNewUser && again.IsAdmin && again.UserId == result.UserId, "repeat login keeps the owner admin");
         }
     }
@@ -265,7 +439,7 @@ internal static class AuthTests
         await using (var provider = BuildServices(admins: AdminEmail, github: attacker))
         await using (var scope = provider.CreateAsyncScope())
         {
-            var result = await scope.ServiceProvider.GetRequiredService<IGitHubOAuthService>().HandleCallbackAsync("c");
+            var result = await CompleteTestGitHubAsync(scope.ServiceProvider.GetRequiredService<IGitHubOAuthService>(), "c");
             Assert(!result.IsAdmin, "an unverified GitHub email must not grant admin");
             var row = await scope.ServiceProvider.GetRequiredService<IUserRepository>().GetByIdAsync(result.UserId);
             Assert(row is { Email: null, EmailConfirmed: false }, "an unverified GitHub email must not be stored");
@@ -275,7 +449,7 @@ internal static class AuthTests
         await using (var provider = BuildServices(admins: "someone-else, github-id:777", github: byId))
         await using (var scope = provider.CreateAsyncScope())
         {
-            var result = await scope.ServiceProvider.GetRequiredService<IGitHubOAuthService>().HandleCallbackAsync("c");
+            var result = await CompleteTestGitHubAsync(scope.ServiceProvider.GetRequiredService<IGitHubOAuthService>(), "c");
             Assert(result.IsAdmin, "a github-id:<id> entry must grant admin to that GitHub account");
         }
     }
@@ -371,7 +545,7 @@ internal static class AuthTests
         // PRIVACY_POLICY: acceptedPolicy обязателен — без него register отвечает 400.
         var register = await client.PostAsJsonAsync(
             "/api/auth/register",
-            new { email = "http-m19@example.com", password = Password, acceptedPolicy = true });
+            SignupForm("http-m19@example.com"));
         Assert(register.StatusCode == HttpStatusCode.OK, $"register must succeed, got {(int)register.StatusCode}");
         using (var doc = JsonDocument.Parse(await register.Content.ReadAsStringAsync()))
         {
@@ -492,7 +666,7 @@ internal static class AuthTests
         Assert(mail.LastCode is null, "a refused registration must not send a code");
 
         var accepted = await client.PostAsJsonAsync(
-            "/api/auth/register", new { email = "consent@example.com", password = Password, acceptedPolicy = true });
+            "/api/auth/register", SignupForm("consent@example.com"));
         Assert(accepted.StatusCode == HttpStatusCode.OK,
             $"register with consent must succeed, got {(int)accepted.StatusCode}");
 
@@ -527,7 +701,7 @@ internal static class AuthTests
         const string NewPassword = "brand new correct horse";
 
         var register = await client.PostAsJsonAsync(
-            "/api/auth/register", new { email = Email, password = Password, acceptedPolicy = true });
+            "/api/auth/register", SignupForm(Email));
         Assert(register.StatusCode == HttpStatusCode.OK, "the sign-up must start");
         var verify = await client.PostAsJsonAsync(
             "/api/auth/verify-email", new { email = Email, code = mail.LastCode });
@@ -594,7 +768,7 @@ internal static class AuthTests
         const string Email = "lifetime@example.com";
 
         var register = await client.PostAsJsonAsync(
-            "/api/auth/register", new { email = Email, password = Password, acceptedPolicy = true });
+            "/api/auth/register", SignupForm(Email));
         Assert(register.StatusCode == HttpStatusCode.OK, "the sign-up must start");
         var verify = await client.PostAsJsonAsync(
             "/api/auth/verify-email", new { email = Email, code = mail.LastCode });
@@ -789,7 +963,7 @@ internal static class AuthTests
         const string Pass = "correct horse battery";
 
         // --- шаг 1: письмо уходит, аккаунта ещё нет ---
-        var challenge = await verification.StartRegistrationAsync("  Newbie@Example.com ", Pass, "198.51.100.7");
+        var challenge = await verification.StartRegistrationAsync("  Newbie@Example.com ", Pass, "198.51.100.7", RegistrationAge.CurrentVersion, LegalPolicy.CurrentVersion);
         Assert(challenge.Email == Email, $"the address must be normalized, got '{challenge.Email}'");
         Assert(challenge.ResendCooldownSeconds == 60, $"the client is told the cooldown, got {challenge.ResendCooldownSeconds}");
         Assert(mail.Sends == 1 && mail.LastTo == Email, "the code goes to the normalized address");
@@ -823,7 +997,7 @@ internal static class AuthTests
 
         // --- секретный код живёт 15 минут ---
         time.Now = time.Now.AddSeconds(61);
-        await verification.StartRegistrationAsync("late@example.com", Pass, "198.51.100.9");
+        await verification.StartRegistrationAsync("late@example.com", Pass, "198.51.100.9", RegistrationAge.CurrentVersion, LegalPolicy.CurrentVersion);
         var lateCode = mail.LastCode!;
         time.Now = time.Now.AddMinutes(16);
         var expired = await TryVerifyAsync(verification, "late@example.com", lateCode);
@@ -839,7 +1013,7 @@ internal static class AuthTests
 
         // --- исчерпание попыток закрывает код до новой отправки ---
         time.Now = time.Now.AddSeconds(61);
-        await verification.StartRegistrationAsync("guessing@example.com", Pass, "198.51.100.10");
+        await verification.StartRegistrationAsync("guessing@example.com", Pass, "198.51.100.10", RegistrationAge.CurrentVersion, LegalPolicy.CurrentVersion);
         var realCode = mail.LastCode!;
         AuthException? last = null;
         for (var i = 0; i < 5; i++)
@@ -862,7 +1036,7 @@ internal static class AuthTests
         _ = time;
         try
         {
-            await verification.StartRegistrationAsync(email, password, ip);
+            await verification.StartRegistrationAsync(email, password, ip, RegistrationAge.CurrentVersion, LegalPolicy.CurrentVersion);
             return null;
         }
         catch (AuthException ex)
@@ -896,7 +1070,7 @@ internal static class AuthTests
         var verification = sp.GetRequiredService<IEmailVerificationService>();
         var mail = (RecordingEmailSender)sp.GetRequiredService<IEmailSender>();
         // A fresh caller IP per registration: the cooldown is deliberately per address and per IP.
-        await verification.StartRegistrationAsync(email, password, NextIp());
+        await verification.StartRegistrationAsync(email, password, NextIp(), RegistrationAge.CurrentVersion, LegalPolicy.CurrentVersion);
         return await verification.VerifyAsync(email, mail.LastCode!);
     }
 
@@ -1047,6 +1221,7 @@ internal static class AuthTests
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddScoped<IEmailAuthService, EmailAuthService>();
         services.AddScoped<IGitHubOAuthService, GitHubOAuthService>();
+        services.AddScoped<GitHubSignupTickets>();
         // EMAIL_VERIFICATION: добавлено 2026-09-25 — как в Program.cs, только отправщик — recorder.
         services.AddScoped<IEmailVerificationRepository, EmailVerificationRepository>();
         services.AddSingleton<IEmailSender>(new RecordingEmailSender());
@@ -1081,7 +1256,7 @@ internal static class AuthTests
         public required WebApplication App { get; init; }
         public required HttpClient Client { get; init; }
 
-        public static async Task<AuthHost> StartAsync()
+        public static async Task<AuthHost> StartAsync(TimeProvider? time = null)
         {
             var contentRoot = Directory.CreateTempSubdirectory("auth-host-").FullName;
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -1093,7 +1268,7 @@ internal static class AuthTests
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Logging.ClearProviders();
 
-            AddAuthServices(builder.Services, admins: "", github: null, time: null);
+            AddAuthServices(builder.Services, admins: "", github: null, time: time);
             builder.Services.AddControllers();
             builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
             {

@@ -544,9 +544,9 @@ export function useAuth() {
   // EMAIL_VERIFICATION: изменено 2026-09-24 — регистрация возвращает задачу подтверждения, а не
   // сессию: пароль уходит на сервер, там он ждёт кода, и только confirmEmail выдаёт токен.
   const register = useCallback(
-    async (email: string, password: string, acceptedPolicy: boolean): Promise<VerificationChallenge> => {
+    async (email: string, password: string, acceptedPolicy: boolean, ageAttested: boolean): Promise<VerificationChallenge> => {
       try {
-        return await apiStartRegistration(email, password, acceptedPolicy);
+        return await apiStartRegistration(email, password, acceptedPolicy, ageAttested);
       } catch (e) {
         throw new Error(authErrorMessage(e, t));
       }
@@ -560,7 +560,7 @@ export function useAuth() {
       try {
         applyToken(await apiVerifyEmail(email, code));
       } catch (e) {
-        throw new Error(authErrorMessage(e, t));
+        throw Object.assign(new Error(authErrorMessage(e, t)), { authCode: extractAuthErrorCode(e) });
       }
     },
     [applyToken, t],
@@ -574,7 +574,7 @@ export function useAuth() {
         const res = await apiResendCode(email);
         return res.resendCooldownSeconds;
       } catch (e) {
-        throw new Error(authErrorMessage(e, t));
+        throw Object.assign(new Error(authErrorMessage(e, t)), { authCode: extractAuthErrorCode(e) });
       }
     },
     [t],

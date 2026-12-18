@@ -51,5 +51,7 @@ public class User_config : IEntityTypeConfiguration<User>
         builder.Property(x => x.PolicyAcceptedAt).IsRequired(false);
         builder.Property(x => x.PolicyVersion).IsRequired(false).HasMaxLength(32);
         // --- /PRIVACY_POLICY ---
+        builder.Property(x => x.AgeAttestedAt).IsRequired(false);
+        builder.Property(x => x.AgeAttestationVersion).IsRequired(false).HasMaxLength(32);
     }
 }

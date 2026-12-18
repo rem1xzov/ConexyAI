@@ -370,6 +370,9 @@
     "policyLink": "Personal Data Processing Policy",
     "policySuffix": "and consent to the processing of my personal data, including the cross-border transfer of my prompt text to third-party AI infrastructure providers",
     "policyRequired": "Please accept the Personal Data Processing Policy",
+    "ageAttestation": "I confirm that I am at least 18 years old",
+    "registrationTerms": "Registration terms",
+    "ageRequired": "Confirm that you are at least 18 years old",
     "policyAria": "Consent to the Personal Data Processing Policy"
   },
   "legal": {
@@ -1632,6 +1635,10 @@
     "invalid_password": "Password must be at least 8 characters.",
     "email_taken": "This email is already registered.",
     "policy_not_accepted": "Signing up requires accepting the Personal Data Processing Policy.",
+    "policy_update_required": "Open the latest registration form to review the updated Personal Data Processing Policy.",
+    "age_attestation_update_required": "Update the app or open the latest registration form on the ConexyAI website to confirm your age.",
+    "age_attestation_required": "Confirm that you are at least 18 years old",
+    "registration_restart_required": "Start registration again and confirm that you are at least 18 years old.",
     "email_not_found": "This email is not registered.",
     "email_linked_to_github": "This email is linked to GitHub login.",
     "invalid_credentials": "Invalid email or password.",

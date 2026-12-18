@@ -18,7 +18,7 @@ interface AuthModalProps {
    * PRIVACY_POLICY: <paramref name="acceptedPolicy"/> carries the consent tick; the backend refuses
    * to start a sign-up without it, so the flag has to travel with the credentials.
    */
-  onSubmit: (email: string, password: string, acceptedPolicy: boolean) => Promise<VerificationChallenge | void>;
+  onSubmit: (email: string, password: string, acceptedPolicy: boolean, ageAttested: boolean) => Promise<VerificationChallenge | void>;
   /** Confirms the emailed code — this is where the session actually appears. */
   onConfirmCode: (email: string, code: string) => Promise<void>;
   /** Asks for a fresh code; resolves with the cooldown the server enforces, in seconds. */
@@ -128,6 +128,7 @@ export function AuthModal({
   // PRIVACY_POLICY: согласие с Политикой обработки персональных данных. Обязательно при регистрации:
   // без галочки кнопка неактивна и форма не уходит на сервер.
   const [accepted, setAccepted] = useState(false);
+  const [ageAttested, setAgeAttested] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -176,9 +177,14 @@ export function AuthModal({
       return;
     }
 
+    if (isRegister && !ageAttested) {
+      setError(t('auth.ageRequired'));
+      return;
+    }
+
     setLoading(true);
     try {
-      const result = await onSubmit(email, password, accepted);
+      const result = await onSubmit(email, password, accepted, ageAttested);
       if (result) {
         setChallenge({ email: result.email });
         setCode('');
@@ -202,11 +208,20 @@ export function AuthModal({
       onClose();
     } catch (err) {
       // На неверный код сервер отдаёт, сколько попыток осталось; текст уже собран из этого числа.
+      if ((err as { authCode?: string })?.authCode === 'registration_restart_required') resetSignup();
       setError(messageOf(err, t('errors.default')));
       setCode('');
     } finally {
       setLoading(false);
     }
+  }
+
+  function resetSignup() {
+    setChallenge(null);
+    setCode('');
+    setCooldown(0);
+    setAccepted(false);
+    setAgeAttested(false);
   }
 
   async function resend(target: string) {
@@ -216,6 +231,7 @@ export function AuthModal({
     try {
       setCooldown(await onResendCode(target));
     } catch (err) {
+      if ((err as { authCode?: string })?.authCode === 'registration_restart_required') resetSignup();
       setError(messageOf(err, t('errors.default')));
     } finally {
       setResending(false);
@@ -361,10 +377,8 @@ export function AuthModal({
             className="dialog-btn"
             type="button"
             onClick={() => {
-              setChallenge(null);
-              setCode('');
+              resetSignup();
               setError(null);
-              setCooldown(0);
             }}
           >
             {t('auth.changeEmail')}
@@ -593,12 +607,37 @@ export function AuthModal({
           </label>
         )}
 
+        {isRegister && (
+          <label className="auth-modal__consent">
+            <input
+              type="checkbox"
+              checked={ageAttested}
+              onChange={(e) => {
+                setAgeAttested(e.target.checked);
+                if (e.target.checked) setError(null);
+              }}
+              aria-label={t('auth.ageAttestation')}
+            />
+            <span>
+              {t('auth.ageAttestation')}{' '}
+              <a
+                className="auth-modal__consent-link"
+                href="#/registration-terms"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {t('auth.registrationTerms')}
+              </a>
+            </span>
+          </label>
+        )}
+
         {error && <div className="auth-modal__error">{error}</div>}
 
         <button
           className="dialog-btn dialog-btn--primary auth-modal__submit"
           type="submit"
-          disabled={loading || !email.trim() || !password || (isRegister && !accepted)}
+          disabled={loading || !email.trim() || !password || (isRegister && (!accepted || !ageAttested))}
         >
           {loading ? t('auth.waiting') : isRegister ? t('auth.registerButton') : t('auth.loginButton')}
         </button>
@@ -608,29 +647,25 @@ export function AuthModal({
         <span>{t('auth.or')}</span>
       </div>
 
-      {/* PRIVACY_POLICY: вход через GitHub создаёт учётную запись в обход формы, поэтому в
-          режиме регистрации ссылка активна только после согласия с Политикой. */}
-      {isRegister && !accepted ? (
-        <div className="auth-modal__github auth-modal__github--locked" aria-disabled="true">
-          <GitHubIcon size={18} /> {t('auth.loginWithGithub')}
-        </div>
-      ) : (
-        <a
-          className="auth-modal__github"
-          href="/api/auth/github/login"
-          onClick={(event) => {
-            // MOBILE_HANDOFF: в приложении OAuth идёт в системном браузере — Google не пускает
-            // вход внутрь WebView. Браузер вернёт сессию по ссылке conexy.app://auth.
-            if (!isMobileApp()) return;
-            event.preventDefault();
-            void openMobileLogin();
-          }}
-        >
-          <GitHubIcon size={18} /> {t('auth.loginWithGithub')}
-        </a>
-      )}
+      {/* GitHub presents its own age and privacy form only before creating a new account. */}
+      <a
+        className="auth-modal__github"
+        href="/api/auth/github/login"
+        onClick={(event) => {
+          // MOBILE_HANDOFF: OAuth идёт в системном браузере, который вернёт сессию приложению.
+          if (!isMobileApp()) return;
+          event.preventDefault();
+          void openMobileLogin();
+        }}
+      >
+        <GitHubIcon size={18} /> {t('auth.loginWithGithub')}
+      </a>
 
-      <button className="auth-modal__switch" onClick={onSwitchMode} type="button">
+      <button className="auth-modal__switch" onClick={() => {
+        resetSignup();
+        setError(null);
+        onSwitchMode();
+      }} type="button">
         {isRegister ? t('auth.switchToLogin') : t('auth.switchToRegister')}
       </button>
     </>

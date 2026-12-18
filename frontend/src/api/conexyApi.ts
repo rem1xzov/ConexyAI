@@ -78,11 +78,17 @@ export interface VerificationChallenge {
   resendCooldownSeconds: number;
 }
 
+// Synchronize with RegistrationAge.CurrentVersion and the public registration terms.
+const REGISTRATION_TERMS_VERSION = '2026-12-18';
+// Synchronize with LegalPolicy.CurrentVersion, independently of the 18+ terms.
+const REGISTRATION_POLICY_VERSION = '2026-12-18';
+
 /** Starts a sign-up: validates the address and password, mails a code. No token yet. */
 export async function startRegistration(
   email: string,
   password: string,
   acceptedPolicy: boolean,
+  ageAttested: boolean,
 ): Promise<VerificationChallenge> {
   // PRIVACY_POLICY: добавлено 2026-09-25 — сервер отказывает в регистрации без явного согласия,
   // поэтому флаг обязателен в теле запроса, а не только в состоянии формы.
@@ -90,6 +96,9 @@ export async function startRegistration(
     email,
     password,
     acceptedPolicy,
+    ageAttested,
+    ageAttestationVersion: REGISTRATION_TERMS_VERSION,
+    policyVersion: REGISTRATION_POLICY_VERSION,
   });
   return data;
 }

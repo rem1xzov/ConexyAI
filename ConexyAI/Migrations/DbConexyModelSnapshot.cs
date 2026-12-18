@@ -458,6 +458,13 @@ namespace ConexyAI.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<DateTime?>("AgeAttestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("AgeAttestationVersion")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<int>("AttemptsLeft")
                         .HasColumnType("integer");
 
@@ -490,6 +497,10 @@ namespace ConexyAI.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("RegistrationPolicyVersion")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Email");
@@ -501,6 +512,26 @@ namespace ConexyAI.Migrations
                         .HasDatabaseName("IX_email_verification_codes_Email_Purpose");
 
                     b.ToTable("email_verification_codes", (string)null);
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.GitHubSignupTicketEntity", b =>
+                {
+                    b.Property<string>("CodeHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ProtectedProfile")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("CodeHash");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.ToTable("github_signup_tickets", (string)null);
                 });
 
             modelBuilder.Entity("ConexyAI.Entity.HandoffCodeEntity", b =>
@@ -1219,6 +1250,13 @@ namespace ConexyAI.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("AgeAttestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("AgeAttestationVersion")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<long>("CoderTokenTopUp")
                         .HasColumnType("bigint");

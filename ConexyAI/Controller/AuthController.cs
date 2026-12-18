@@ -24,6 +24,9 @@ public class AuthController : ControllerBase
 {
     private const string StateCookieName = "__Host-conexy_github_oauth";
     private const string LocalStateCookieName = "conexy_local_github_oauth";
+    private const string GitHubSignupPath = "/api/auth/github/signup";
+    private const string GitHubSignupCookieName = "__Host-conexy_github_signup";
+    private const string LocalGitHubSignupCookieName = "conexy_local_github_signup";
     private const string DomainSsoCookieName = "__Host-conexy_domain_sso";
     // GITHUB_OAUTH: добавлено 2026-09-19
     // SEC_COOKIE_PREFIX: префикс __Host- запрещает браузеру принимать эту cookie с Domain=, без Secure или
@@ -466,7 +469,7 @@ public class AuthController : ControllerBase
     private ContentResult MobileMessagePage(int statusCode, string message) =>
         MobileHtml(statusCode, $"<p style=\"margin:0;text-align:center;padding:0 24px\">{System.Net.WebUtility.HtmlEncode(message)}</p>");
 
-    private ContentResult MobileHtml(int statusCode, string body)
+    private ContentResult MobileHtml(int statusCode, string body, string lang = "ru")
     {
         Response.Headers.CacheControl = "no-store";
         // Страницу подтверждения нельзя встраивать во фрейм (clickjacking кнопки «Войти»).
@@ -477,7 +480,7 @@ public class AuthController : ControllerBase
             StatusCode = statusCode,
             ContentType = "text/html; charset=utf-8",
             Content =
-                "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">" +
+                $"<!DOCTYPE html><html lang=\"{lang}\"><head><meta charset=\"utf-8\">" +
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
                 "<title>ConexyAI</title></head>" +
                 "<body style=\"margin:0;height:100vh;display:flex;flex-direction:column;gap:16px;align-items:center;" +
@@ -528,6 +531,7 @@ public class AuthController : ControllerBase
     public async Task<IActionResult> GitHubCallback(
         [FromQuery] string? code,
         [FromQuery] string? state,
+        [FromServices] GitHubSignupTickets tickets,
         CancellationToken ct)
     {
         var frontendBase = FrontendBaseUrl();
@@ -550,23 +554,15 @@ public class AuthController : ControllerBase
         try
         {
             var result = await _gitHubOAuthService.HandleCallbackAsync(code, ct);
-            var token = _tokenService.CreateToken(result.UserId, result.IsAdmin, result.TokenVersion);
-
-            // GITHUB_OAUTH: добавлено 2026-09-19 — deliver the JWT via an httpOnly cookie
-            // (not a URL fragment), so a repeated callback can no longer clobber it. The SPA
-            // reads it back through GET /api/auth/session and stores it in localStorage.
-            SetAuthCookie(token);
-
-            // MOBILE_HANDOFF: вход начали из приложения — вернём сессию туда, а не на сайт.
-            if (mobileChallenge is not null)
+            if (result.Signup is { } profile)
             {
-                _logger.LogInformation("GitHub callback success: handing the session back to the app.");
-                return await MobileReturnAsync(token, mobileChallenge, result.UserId, ct);
+                var signupCode = await tickets.IssueAsync(profile, mobileChallenge, ct);
+                var (cookieName, options) = GitHubSignupCookie();
+                Response.Cookies.Append(cookieName, signupCode, options);
+                return Redirect(GitHubSignupPath);
             }
 
-            var redirectUrl = $"{frontendBase}/";
-            _logger.LogInformation("GitHub callback success: set httpOnly cookie and redirecting to '{RedirectUrl}'.", redirectUrl);
-            return Redirect(redirectUrl);
+            return await FinishGitHubLoginAsync(result.Existing!, mobileChallenge, frontendBase, ct);
         }
         catch (Exception ex)
         {
@@ -575,6 +571,142 @@ public class AuthController : ControllerBase
             // сырой ответ GitHub. Подробности только в логе, клиенту — стабильный код.
             return RedirectToFrontendError(frontendBase, "github_auth_failed");
         }
+    }
+
+    [HttpGet("github/signup")]
+    [EnableRateLimiting(AuthRateLimitPolicies.GitHubOAuth)]
+    public async Task<IActionResult> GitHubSignup([FromServices] GitHubSignupTickets tickets, CancellationToken ct)
+    {
+        var form = await ReadGitHubSignupAsync(tickets, ct);
+        return form is null
+            ? GitHubSignupExpired()
+            : GitHubSignupPage(form);
+    }
+
+    [HttpPost("github/signup")]
+    [Consumes("application/x-www-form-urlencoded")]
+    [EnableRateLimiting(AuthRateLimitPolicies.GitHubOAuth)]
+    public async Task<IActionResult> ConfirmGitHubSignup(
+        [FromServices] GitHubSignupTickets tickets,
+        [FromForm] string? formId,
+        [FromForm] bool acceptedPolicy,
+        [FromForm] string? policyVersion,
+        [FromForm] bool ageAttested,
+        [FromForm] string? ageAttestationVersion,
+        CancellationToken ct)
+    {
+        if (!IsSameOriginRequest())
+            return MobileMessagePage(StatusCodes.Status403Forbidden, "Откройте форму регистрации ConexyAI заново.");
+
+        var form = await ReadGitHubSignupAsync(tickets, ct);
+        if (form is null || form.Id != formId)
+            return GitHubSignupExpired();
+
+        if (!acceptedPolicy || !ageAttested || policyVersion != LegalPolicy.CurrentVersion
+            || ageAttestationVersion != RegistrationAge.CurrentVersion)
+            return GitHubSignupPage(form, showError: true);
+
+        if (!await tickets.TryConsumeAsync(form.Id, ct))
+            return GitHubSignupExpired();
+
+        var (cookieName, options) = GitHubSignupCookie();
+        options.MaxAge = null;
+        Response.Cookies.Delete(cookieName, options);
+
+        try
+        {
+            var result = await _gitHubOAuthService.CompleteSignupAsync(form.Signup.Profile, ct);
+            return await FinishGitHubLoginAsync(result, form.Signup.MobileChallenge, FrontendBaseUrl(), ct);
+        }
+        catch (AuthException ex) when (ex.Code == "github_signup_restart")
+        {
+            return GitHubSignupExpired();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "GitHub signup failed.");
+            return RedirectToFrontendError(FrontendBaseUrl(), "github_auth_failed");
+        }
+    }
+
+    private async Task<IActionResult> FinishGitHubLoginAsync(
+        GitHubOAuthResult user, string? mobileChallenge, string frontendBase, CancellationToken ct)
+    {
+        var token = _tokenService.CreateToken(user.UserId, user.IsAdmin, user.TokenVersion);
+        SetAuthCookie(token);
+        Response.Headers.CacheControl = "no-store";
+        if (mobileChallenge is not null)
+            return await MobileReturnAsync(token, mobileChallenge, user.UserId, ct);
+        return Redirect($"{frontendBase}/");
+    }
+
+    private (string Name, CookieOptions Options) GitHubSignupCookie()
+    {
+        var (_, options) = GitHubStateCookie();
+        options.MaxAge = GitHubSignupTickets.Lifetime;
+        return (options.Secure ? GitHubSignupCookieName : LocalGitHubSignupCookieName, options);
+    }
+
+    private async Task<GitHubSignupForm?> ReadGitHubSignupAsync(GitHubSignupTickets tickets, CancellationToken ct)
+    {
+        var (name, _) = GitHubSignupCookie();
+        return Request.Cookies[name] is { } code && IsValidCodeChallenge(code)
+            ? await tickets.ReadAsync(code, ct)
+            : null;
+    }
+
+    private bool UseEnglishSignup => Request.Headers.AcceptLanguage.ToString().StartsWith("en", StringComparison.OrdinalIgnoreCase);
+
+    private ContentResult GitHubSignupExpired()
+    {
+        var en = UseEnglishSignup;
+        return MobileHtml(StatusCodes.Status400BadRequest,
+            $"""
+            <p style="max-width:28rem;padding:0 24px;text-align:center">{(en
+                ? "This registration attempt ended. Start again from ConexyAI."
+                : "Попытка регистрации завершилась. Начните заново с сайта или из приложения ConexyAI.")}</p>
+            <a href="/" style="color:#9aa4b2">ConexyAI</a>
+            """, en ? "en" : "ru");
+    }
+
+    private ContentResult GitHubSignupPage(GitHubSignupForm form, bool showError = false)
+    {
+        var en = UseEnglishSignup;
+        var username = System.Net.WebUtility.HtmlEncode(form.Signup.Profile.Username);
+        Response.Headers["Referrer-Policy"] = "same-origin";
+        return MobileHtml(showError ? StatusCodes.Status400BadRequest : StatusCodes.Status200OK,
+            $$"""
+            <main style="width:min(28rem, calc(100% - 48px));box-sizing:border-box;padding:24px;
+                border:1px solid #2a2a2e;border-radius:20px;background:#151517">
+              <h1 style="font-size:22px;margin:0 0 8px">{{(en ? "Create your ConexyAI account" : "Создать аккаунт ConexyAI")}}</h1>
+              <p style="margin:0 0 20px;color:#aab1bf">GitHub: <b>{{username}}</b></p>
+              <form method="post" action="{{GitHubSignupPath}}" style="display:grid;gap:14px">
+                <input type="hidden" name="formId" value="{{form.Id}}">
+                <input type="hidden" name="policyVersion" value="{{LegalPolicy.CurrentVersion}}">
+                <input type="hidden" name="ageAttestationVersion" value="{{RegistrationAge.CurrentVersion}}">
+                <label style="display:flex;align-items:flex-start;gap:8px">
+                  <input style="margin-top:5px" type="checkbox" name="acceptedPolicy" value="true" required>
+                  <span>{{(en ? "I agree to the" : "Я согласен с")}}
+                    <a href="/#/privacy" target="_blank" rel="noopener noreferrer" style="color:#81d9d0">{{(en
+                        ? "Personal Data Processing Policy"
+                        : "Политикой обработки персональных данных")}}</a></span>
+                </label>
+                <label style="display:flex;align-items:flex-start;gap:8px">
+                  <input style="margin-top:5px" type="checkbox" name="ageAttested" value="true" required>
+                  <span>{{(en ? RegistrationAge.AttestationEn : RegistrationAge.AttestationRu)}}</span>
+                </label>
+                <a href="/#/registration-terms" target="_blank" rel="noopener noreferrer" style="color:#81d9d0">{{(en
+                    ? "Registration terms"
+                    : "Условия регистрации")}} · {{RegistrationAge.CurrentVersion}}</a>
+                {{(showError ? (en
+                    ? "<p role=\"alert\" style=\"margin:0;color:#ffaca7\">Review the documents and check both boxes to continue.</p>"
+                    : "<p role=\"alert\" style=\"margin:0;color:#ffaca7\">Ознакомьтесь с документами и подтвердите оба пункта.</p>") : "")}}
+                <button type="submit" style="border:0;border-radius:10px;padding:12px;background:#0e7490;
+                    color:#fff;font:inherit;font-weight:600;cursor:pointer">{{(en ? "Create account" : "Создать аккаунт")}}</button>
+                <a href="/" style="text-align:center;color:#aab1bf">{{(en ? "Cancel" : "Отмена")}}</a>
+              </form>
+            </main>
+            """, en ? "en" : "ru");
     }
 
     // GITHUB_OAUTH: добавлено 2026-09-19
@@ -628,10 +760,27 @@ public class AuthController : ControllerBase
                 400));
         }
 
+        if (request.AgeAttestationVersion != RegistrationAge.CurrentVersion)
+        {
+            return AuthError(new AuthException("age_attestation_update_required",
+                "Обновите приложение или откройте актуальную форму регистрации на сайте ConexyAI, чтобы подтвердить возраст.", 400));
+        }
+        if (request.AgeAttested != true)
+        {
+            return AuthError(new AuthException("age_attestation_required",
+                "Для регистрации подтвердите, что вам исполнилось 18 лет.", 400));
+        }
+
+        if (request.PolicyVersion != LegalPolicy.CurrentVersion)
+        {
+            return AuthError(new AuthException("policy_update_required",
+                "Откройте актуальную форму регистрации, чтобы ознакомиться с новой версией Политики обработки персональных данных.", 400));
+        }
+
         try
         {
             var challenge = await _emailVerification.StartRegistrationAsync(
-                request.Email, request.Password, ClientIp(), ct);
+                request.Email, request.Password, ClientIp(), request.AgeAttestationVersion, request.PolicyVersion, ct);
 
             return Ok(new
             {

@@ -58,10 +58,17 @@ public class User
     // --- PRIVACY_POLICY: добавлено 2026-09-25 ---
     /// <summary>
     /// UTC moment the user accepted the Personal Data Processing Policy during sign-up. NULL for
-    /// accounts that predate the consent gate (and for GitHub sign-ups, which have no form); those
+    /// accounts that predate the consent gate, including legacy GitHub sign-ups; those
     /// users keep their access and are never asked to re-accept retroactively.
     /// </summary>
     public DateTime? PolicyAcceptedAt { get; set; }
+
+    /// <summary>
+    /// UTC moment this user affirmatively attested being 18+. Not an independently verified age.
+    /// Always null on pre-existing accounts that never made this statement.
+    /// </summary>
+    public DateTime? AgeAttestedAt { get; set; }
+    public string? AgeAttestationVersion { get; set; }
 
     /// <summary>
     /// Version of the policy the user accepted (see <c>LegalPolicy.CurrentVersion</c>), so that after

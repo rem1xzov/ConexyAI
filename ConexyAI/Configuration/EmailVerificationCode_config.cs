@@ -33,6 +33,8 @@ public class EmailVerificationCode_config : IEntityTypeConfiguration<EmailVerifi
             .HasMaxLength(200)
             .IsRequired(false);
 
+        builder.Property(x => x.AgeAttestationVersion).HasMaxLength(32);
+        builder.Property(x => x.RegistrationPolicyVersion).HasMaxLength(32);
         builder.Property(x => x.LastSentIp)
             .HasMaxLength(64);
 

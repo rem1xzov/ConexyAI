@@ -19,11 +19,17 @@ public interface IGitHubOAuthService
 
     /// <summary>
     /// Exchanges the OAuth <paramref name="code"/> for a GitHub access token, loads the
-    /// user's profile (and private email when needed), then finds or creates the local user.
-    /// Returns the user id and whether the user was newly created.
+    /// user's profile (and private email when needed). New users get a pending signup instead
+    /// of an account or session until their registration form has been checked and consumed.
     /// </summary>
-    Task<GitHubOAuthResult> HandleCallbackAsync(string code, CancellationToken ct = default);
+    Task<GitHubOAuthCallback> HandleCallbackAsync(string code, CancellationToken ct = default);
+
+    /// <summary>Creates a new account after the controller confirms and consumes its signup ticket.</summary>
+    Task<GitHubOAuthResult> CompleteSignupAsync(VerifiedGitHubSignup profile, CancellationToken ct = default);
 }
+
+public sealed record GitHubOAuthCallback(GitHubOAuthResult? Existing, VerifiedGitHubSignup? Signup);
+public sealed record VerifiedGitHubSignup(string GitHubId, string Username, string? Email, bool IsSuperAdmin);
 
 // TOKEN_REVOCATION: 2026-09-24 — TokenVersion нужен, чтобы выпустить JWT с актуальным claim tv.
 public sealed record GitHubOAuthResult(Guid UserId, bool IsNewUser, bool IsAdmin, int TokenVersion);
@@ -64,7 +70,7 @@ public class GitHubOAuthService : IGitHubOAuthService
         });
     }
 
-    public async Task<GitHubOAuthResult> HandleCallbackAsync(string code, CancellationToken ct = default)
+    public async Task<GitHubOAuthCallback> HandleCallbackAsync(string code, CancellationToken ct = default)
     {
         // GITHUB_OAUTH: добавлено 2026-09-19 — debug logging (code prefix only, never the full code).
         _logger.LogInformation("GitHub OAuth callback: code prefix '{CodePrefix}'. Exchanging code...", CodePrefix(code));
@@ -87,32 +93,7 @@ public class GitHubOAuthService : IGitHubOAuthService
 
         var existing = await _userRepository.GetByGitHubIdAsync(userInfo.GitHubId, ct);
         if (existing is null)
-        {
-            // Email-колонка уникальна. Если этот email уже занят другим аккаунтом (например, кто-то
-            // зарегистрировал email владельца через email/пароль), НЕ привязываемся к тому аккаунту
-            // (его пароль знает регистрант) и не падаем на уникальном индексе — создаём GitHub-аккаунт
-            // без email. Раньше здесь вылетал unique violation, и владелец вообще не мог войти.
-            var email = await EmailIfFreeAsync(userInfo.Email, ownerId: null, ct);
-            var user = new User
-            {
-                Id = Guid.NewGuid(),
-                Email = email,
-                EmailConfirmed = email is not null,
-                GitHubId = userInfo.GitHubId,
-                GitHubUsername = userInfo.Username,
-                SubscriptionTier = isSuperAdmin ? SubscriptionTier.Admin : SubscriptionTier.Free,
-                // EMAIL_AUTH: добавлено 2026-09-19
-                IsAdmin = isSuperAdmin,
-                CreatedAt = now,
-                LastLoginAt = now
-            };
-
-            await _userRepository.AddAsync(user, ct);
-            _logger.LogInformation(
-                "GitHub OAuth callback: created new user {UserId} (email stored: {EmailStored}).",
-                user.Id, email is not null);
-            return new GitHubOAuthResult(user.Id, IsNewUser: true, IsAdmin: user.IsAdmin, user.TokenVersion);
-        }
+            return new(null, new VerifiedGitHubSignup(userInfo.GitHubId, userInfo.Username, userInfo.Email, isSuperAdmin));
 
         // Refresh the mutable profile bits and bump the last-login timestamp on every login.
         // ADMIN_VERIFIED_ONLY 2026-09-24: email обновляется только на verified-адрес GitHub и только
@@ -135,7 +116,38 @@ public class GitHubOAuthService : IGitHubOAuthService
         await _userRepository.UpdateAsync(existing, ct);
         _logger.LogInformation("GitHub OAuth callback: updated existing user {UserId} last login.", existing.Id);
 
-        return new GitHubOAuthResult(existing.Id, IsNewUser: false, IsAdmin: existing.IsAdmin, existing.TokenVersion);
+        return new(new GitHubOAuthResult(existing.Id, IsNewUser: false, IsAdmin: existing.IsAdmin, existing.TokenVersion), null);
+    }
+
+    public async Task<GitHubOAuthResult> CompleteSignupAsync(
+        VerifiedGitHubSignup profile, CancellationToken ct = default)
+    {
+        // A pending ticket must not turn into a login for an account created by another flow.
+        if (await _userRepository.GetByGitHubIdAsync(profile.GitHubId, ct) is not null)
+            throw new AuthException("github_signup_restart", "Аккаунт уже создан. Войдите через GitHub снова.", 409);
+
+        // A verified email that is already bound to another account is never used to link it.
+        var email = await EmailIfFreeAsync(profile.Email, ownerId: null, ct);
+        var now = DateTime.UtcNow;
+        var user = new User
+        {
+            Email = email,
+            EmailConfirmed = email is not null,
+            GitHubId = profile.GitHubId,
+            GitHubUsername = profile.Username,
+            SubscriptionTier = profile.IsSuperAdmin ? SubscriptionTier.Admin : SubscriptionTier.Free,
+            IsAdmin = profile.IsSuperAdmin,
+            CreatedAt = now,
+            LastLoginAt = now,
+            PolicyAcceptedAt = now,
+            PolicyVersion = LegalPolicy.CurrentVersion,
+            AgeAttestedAt = now,
+            AgeAttestationVersion = RegistrationAge.CurrentVersion,
+        };
+
+        await _userRepository.AddAsync(user, ct);
+        _logger.LogInformation("GitHub signup: created a new user {UserId}.", user.Id);
+        return new GitHubOAuthResult(user.Id, IsNewUser: true, IsAdmin: user.IsAdmin, user.TokenVersion);
     }
 
     /// <summary>

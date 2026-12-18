@@ -20,7 +20,9 @@ namespace ConexyAI.Service.Email;
 public interface IEmailVerificationService
 {
     /// <summary>Stores the pending sign-up and mails a code. Throws <see cref="AuthException"/> on conflict.</summary>
-    Task<VerificationChallenge> StartRegistrationAsync(string email, string password, string? ip, CancellationToken ct = default);
+    Task<VerificationChallenge> StartRegistrationAsync(
+        string email, string password, string? ip, string ageAttestationVersion, string policyVersion,
+        CancellationToken ct = default);
 
     /// <summary>Confirms the code and returns the (now existing, confirmed) user.</summary>
     Task<User> VerifyAsync(string email, string code, CancellationToken ct = default);
@@ -106,8 +108,12 @@ public class EmailVerificationService : IEmailVerificationService
     }
 
     public async Task<VerificationChallenge> StartRegistrationAsync(
-        string email, string password, string? ip, CancellationToken ct = default)
+        string email, string password, string? ip, string ageAttestationVersion, string policyVersion,
+        CancellationToken ct = default)
     {
+        if (ageAttestationVersion != RegistrationAge.CurrentVersion || policyVersion != LegalPolicy.CurrentVersion)
+            throw SignupRestartRequired();
+
         var settings = _options.Value;
         if (!settings.IsConfigured)
         {
@@ -144,6 +150,9 @@ public class EmailVerificationService : IEmailVerificationService
             {
                 Email = normalized,
                 Purpose = EmailCodePurposes.SignUp,
+                AgeAttestedAt = now,
+                AgeAttestationVersion = ageAttestationVersion,
+                RegistrationPolicyVersion = policyVersion,
                 CodeHash = BCrypt.Net.BCrypt.HashPassword(code),
                 PasswordHash = BCrypt.Net.BCrypt.HashPassword(password),
                 ExpiresAt = now.AddMinutes(settings.CodeTtlMinutes),
@@ -245,7 +254,6 @@ public class EmailVerificationService : IEmailVerificationService
 
     public async Task<User> VerifyAsync(string email, string code, CancellationToken ct = default)
     {
-        var settings = _options.Value;
         var normalized = EmailAuthService.NormalizeEmail(email);
         var now = _time.GetUtcNow().UtcDateTime;
 
@@ -255,6 +263,7 @@ public class EmailVerificationService : IEmailVerificationService
             throw new AuthException("code_expired", "Код не найден. Запросите новый.", 400);
         }
 
+        RequireSignupEvidence(row);
         await ConsumeCodeAsync(row, code, ct);
 
         // Confirmed: the account comes into existence here, already verified. The password hash is
@@ -275,11 +284,10 @@ public class EmailVerificationService : IEmailVerificationService
                 IsAdmin = false,
                 CreatedAt = row.CreatedAt,
                 LastLoginAt = now,
-                // PRIVACY_POLICY: добавлено 2026-09-25 — сюда попадают только подтверждённые
-                // регистрации, а сам register отклоняет запрос без согласия, так что факт согласия
-                // уже доказан. Время берём текущее — это момент создания аккаунта.
-                PolicyAcceptedAt = now,
-                PolicyVersion = LegalPolicy.CurrentVersion,
+                PolicyAcceptedAt = row.AgeAttestedAt,
+                PolicyVersion = row.RegistrationPolicyVersion,
+                AgeAttestedAt = row.AgeAttestedAt,
+                AgeAttestationVersion = row.AgeAttestationVersion,
             };
             await _users.AddAsync(user, ct);
             _logger.LogInformation("Email verification: account created for the confirmed address (user {UserId}).", user.Id);
@@ -293,8 +301,8 @@ public class EmailVerificationService : IEmailVerificationService
             user.LastLoginAt = now;
             // PRIVACY_POLICY: согласие дано в этом же потоке регистрации, но уже имеющееся не трогаем —
             // более ранняя отметка точнее говорит, с какой редакцией политики пользователь ознакомился.
-            user.PolicyAcceptedAt ??= now;
-            user.PolicyVersion ??= LegalPolicy.CurrentVersion;
+            user.PolicyAcceptedAt ??= row.AgeAttestedAt;
+            user.PolicyVersion ??= row.RegistrationPolicyVersion;
             await _users.UpdateAsync(user, ct);
         }
 
@@ -309,9 +317,20 @@ public class EmailVerificationService : IEmailVerificationService
         }
 
         await _codes.RemoveAllForEmailAsync(normalized, EmailCodePurposes.SignUp, ct);
-        _ = settings;
         return user;
     }
+
+    private static void RequireSignupEvidence(EmailVerificationCodeEntity row)
+    {
+        if (row.AgeAttestedAt is null || row.AgeAttestationVersion != RegistrationAge.CurrentVersion
+            || row.RegistrationPolicyVersion != LegalPolicy.CurrentVersion)
+            throw SignupRestartRequired();
+    }
+
+    private static AuthException SignupRestartRequired() => new(
+        "registration_restart_required",
+        "Откройте актуальную форму регистрации и подтвердите, что вам исполнилось 18 лет. Если вы в приложении, обновите его или зарегистрируйтесь на сайте.",
+        400);
 
     /// <summary>
     /// The shared half of both confirmation flows: expiry, the attempt budget and the code itself.
@@ -380,6 +399,9 @@ public class EmailVerificationService : IEmailVerificationService
             // Nothing pending: the user has to start over (or the code was already used).
             throw new AuthException("code_expired", "Регистрация не начата. Заполните форму заново.", 400);
         }
+
+        if (row.Purpose == EmailCodePurposes.SignUp)
+            RequireSignupEvidence(row);
 
         await EnforceCooldownAsync(normalized, ip, now, ct);
 

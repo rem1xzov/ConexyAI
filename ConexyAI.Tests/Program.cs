@@ -27,6 +27,19 @@ using Npgsql;
 if (args.Length > 0 && args[0] == "eval")
     return await AgentEval.RunAsync(args.Skip(1).ToArray());
 
+if (args is ["auth"])
+{
+    var failed = 0;
+    foreach (var test in TestRegistry.Tests.Where(t => t.Name.StartsWith("auth ", StringComparison.Ordinal)
+        || t.Name.StartsWith("auth:", StringComparison.Ordinal)
+        || t.Name.StartsWith("legal:", StringComparison.Ordinal)))
+    {
+        try { await test.Body(); Console.WriteLine($"PASS  {test.Name}"); }
+        catch (Exception ex) { failed++; Console.WriteLine($"FAIL  {test.Name}: {ex}"); }
+    }
+    return failed == 0 ? 0 : 1;
+}
+
 // Offline focused run: no model calls or real payment provider.
 if (args is ["plans"])
 {

@@ -822,10 +822,11 @@ export default function App() {
     email: string,
     password: string,
     acceptedPolicy: boolean,
+    ageAttested: boolean,
   ): Promise<VerificationChallenge | void> {
     if (authModal === 'register') {
       // PRIVACY_POLICY: флаг доходит до бэкенда, который сам отклоняет регистрацию без согласия.
-      return register(email, password, acceptedPolicy);
+      return register(email, password, acceptedPolicy, ageAttested);
     }
     await login(email, password);
     setAuthModal(null);
