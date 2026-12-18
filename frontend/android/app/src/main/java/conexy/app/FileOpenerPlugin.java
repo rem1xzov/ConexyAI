@@ -52,19 +52,37 @@ public class FileOpenerPlugin extends Plugin {
 
     /** Предел на один файл — как у вложений сайта (40 МБ сырых байт). */
     private static final long MAX_BYTES = 40_000_000L;
+    private static final long MAX_CACHE_BYTES = 240_000_000L;
+    private static final Object ATTACHMENT_CACHE_LOCK = new Object();
 
-    private static void pruneAttachments(File root, File keep) {
+    private static void pruneAttachments(File root) {
         File[] entries = root.listFiles();
         if (entries == null) return;
         long cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000;
         for (File entry : entries) {
-            if (entry.equals(keep) || entry.lastModified() >= cutoff) continue;
+            if (entry.lastModified() >= cutoff) continue;
             File[] files = entry.listFiles();
             if (files != null) {
                 for (File file : files) file.delete();
             }
             entry.delete();
         }
+    }
+
+    private static long attachmentCacheBytes(File root) throws IOException {
+        File[] entries = root.listFiles();
+        if (entries == null) throw new IOException("Cannot inspect the attachment cache");
+        long bytes = 0;
+        for (File entry : entries) {
+            if (entry.isFile()) {
+                bytes += entry.length();
+                continue;
+            }
+            File[] files = entry.listFiles();
+            if (files == null) throw new IOException("Cannot inspect a cached attachment");
+            for (File file : files) bytes += file.length();
+        }
+        return bytes;
     }
 
     @PluginMethod
@@ -99,16 +117,24 @@ public class FileOpenerPlugin extends Plugin {
                 call.reject("Cannot create the cache folder", "IO");
                 return;
             }
-            // The grant is for a URI path, not immutable file bytes. Never reuse that path.
-            File slot = new File(dir, java.util.UUID.randomUUID().toString());
-            if (!slot.mkdir()) {
-                call.reject("Cannot prepare the cache file", "IO");
-                return;
-            }
-            pruneAttachments(dir, slot);
-            file = new File(slot, fileName);
-            try (FileOutputStream out = new FileOutputStream(file)) {
-                out.write(bytes);
+            synchronized (ATTACHMENT_CACHE_LOCK) {
+                pruneAttachments(dir);
+                if (attachmentCacheBytes(dir) > MAX_CACHE_BYTES - bytes.length) {
+                    // Keep attachments already handed to a viewer accessible until they expire.
+                    call.reject("Attachment cache is full. Use Download or clear the app cache.", "CACHE_FULL");
+                    return;
+                }
+                // The grant is for a URI path, not immutable file bytes. Never reuse that path.
+                File slot = new File(dir, java.util.UUID.randomUUID().toString());
+                if (!slot.mkdir()) throw new IOException("Cannot prepare the cache file");
+                file = new File(slot, fileName);
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(bytes);
+                } catch (IOException e) {
+                    file.delete();
+                    slot.delete();
+                    throw e;
+                }
             }
         } catch (IllegalArgumentException | IOException e) {
             call.reject("Cannot write the file", "IO");
