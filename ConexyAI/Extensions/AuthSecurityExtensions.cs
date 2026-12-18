@@ -153,7 +153,9 @@ public static class AuthSecurityExtensions
             return false;
 
         var path = context.Request.Path;
-        if (path.StartsWithSegments("/api/admin"))
+        // Payment status/history contain receipt links and the designated email. Both checkout
+        // and receipts belong to a full app session; the desktop tool key needs neither.
+        if (path.StartsWithSegments("/api/admin") || path.StartsWithSegments("/api/payments"))
             return true;
 
         if (path.StartsWithSegments("/api/user"))
