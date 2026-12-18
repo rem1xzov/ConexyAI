@@ -4872,8 +4872,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
         WorkerPreset preset = WorkerPreset.Default)
     {
         var workerRoute = routeOverride ?? (localModel ? _routes?.Local : null);
-        if (localModel && workerRoute is null)
-            _logger.LogWarning("Local worker requested but no local route is configured; using the cloud route. task={TaskId}", job.TaskId);
+        if (localModel && workerRoute is not { Local: true })
+            throw new SafeUserFacingException("Локальная модель недоступна. Запрос не отправлен в облако.");
         // Помощник — отдельный прогон в этом экземпляре: своя личность (роль и scope), полный набор
         // инструментов и своя короткая история. Текст в основной ответ он не стримит, но его
         // действия/статусы уходят с его agentId — UI рисует их в отдельной карточке.
@@ -4882,7 +4882,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         _agent = identity;
         AgentExecutionContext.Current = identity;
         _mcpRegistry = _mcpRegistryFactory?.Create(_job.McpServers, McpTokenProviderFor);
-        _tools = await ResolveToolsAsync(ct);
+        _tools = workerRoute is { SupportsToolCalls: false } ? [] : await ResolveToolsAsync(ct);
 
         var taskId = job.TaskId;
         var chatId = job.ChatId;
@@ -4965,7 +4965,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
             }
             else
             {
-                rawTurn = await RunModelTurnAsync(taskId, messages, ct, streamToClient: false);
+                rawTurn = await RunModelTurnAsync(taskId, messages, ct, streamToClient: false, route: workerRoute);
             }
 
             var turn = rawTurn with { Message = NormalizeToolCalls(rawTurn.Message) };
@@ -4984,7 +4984,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
             if (turn.Message.ToolCalls is not { Count: > 0 })
             {
                 // ORCHESTRA_WATCHDOG: «готово» без единого файла — не готово. Один возврат.
-                if (!noWorkNudged && workerFiles.Count == 0 && step < WorkerMaxIterations &&
+                if (_tools.Count > 0 && !noWorkNudged && workerFiles.Count == 0 && step < WorkerMaxIterations &&
                     (LooksLikeEditDemand(brief) || ClaimsEdits(ExtractTextContent(turn.Message))))
                 {
                     noWorkNudged = true;
@@ -6823,7 +6823,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         }
     }
 
-    private async Task<(ChatMessage Message, int TotalTokens, LlmTokenUsage Usage, string? FinishReason)> StreamAgentTurnAsync(
+    internal async Task<(ChatMessage Message, int TotalTokens, LlmTokenUsage Usage, string? FinishReason)> StreamAgentTurnAsync(
         Guid taskId,
         List<ChatMessage> messages,
         CancellationToken ct,
@@ -6847,7 +6847,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
         string? finishReason = null;
         var yieldedAnyDelta = false;
 
-        var turnTools = disableTools ? new List<object>() : _tools;
+        var disallowTools = disableTools || route is { SupportsToolCalls: false };
+        var turnTools = disallowTools ? new List<object>() : _tools;
         var stream = _llmClient
             .StreamChatAsync(messages, _job.ModelType, _job.ReasoningEffort, turnTools, taskId: _job.TaskId, ct: ct, route: route)
             .GetAsyncEnumerator(ct);
@@ -6868,10 +6869,13 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     // Streaming is an optimisation, not a requirement: if the upstream rejects or
                     // breaks the stream before the first token, fall back to a plain completion so
                     // the agent still works (just without incremental output).
-                    if (streamToClient) await group.SendAsync(HubEvents.OnLog, $"[Stream] Incremental output unavailable ({ex.Message}); falling back to a plain completion.", ct);
+                    _logger.LogWarning("Model stream unavailable before first chunk ({ErrorType}); retrying the same route. task={TaskId}",
+                        ex.GetType().Name, taskId);
+                    if (streamToClient) await group.SendAsync(HubEvents.OnLog,
+                        "[Stream] Потоковый ответ недоступен. Повторяю запрос к той же модели.", ct);
                     var fallback = await _llmClient.SendChatAsync(
-                        _job.ModelType, messages, _tools, _job.ReasoningEffort, _job.TaskId, ct);
-                    return (fallback.Message, fallback.TotalTokens,
+                        _job.ModelType, messages, turnTools, _job.ReasoningEffort, _job.TaskId, ct, route);
+                    return (disallowTools ? fallback.Message with { ToolCalls = null } : fallback.Message, fallback.TotalTokens,
                         fallback.Usage ?? new LlmTokenUsage(UncachedInput: fallback.TotalTokens),
                         fallback.FinishReason);
                 }
@@ -6903,7 +6907,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     }
                 }
 
-                if (delta.ToolCalls is { Count: > 0 })
+                if (!disallowTools && delta.ToolCalls is { Count: > 0 })
                 {
                     toolCalls = delta.ToolCalls;
                 }
@@ -7445,7 +7449,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         var outcome = await _deviceBridge.ExecuteAsync(
             _job.UserId, taskId, "local_chat", arguments, ct, _job.DeviceProjectId, _job.RemoteApprovals);
         if (outcome.IsError)
-            throw new HttpRequestException($"Локальная модель на ПК не ответила: {Truncate(outcome.Output, 500)}");
+            throw new SafeUserFacingException("Локальная модель на ПК не ответила. Проверьте подключение устройства.");
         return outcome.Output;
     }
 

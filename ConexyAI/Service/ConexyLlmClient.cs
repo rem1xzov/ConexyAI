@@ -92,8 +92,8 @@ public class ConexyLlmClient : IConexyLlmClient
         var payload = new LlmChatRequest(
             Model: upstreamModel,
             Messages: safeMessages,
-            Tools: tools.Count > 0 ? tools : null,
-            ToolChoice: tools.Count > 0 ? "auto" : null,
+            Tools: resolved.SupportsToolCalls && tools.Count > 0 ? tools : null,
+            ToolChoice: resolved.SupportsToolCalls && tools.Count > 0 ? "auto" : null,
             ReasoningEffort: resolvedReasoningEffort,
             Thinking: resolved.Local ? null : ResolveThinking(modelType, resolvedReasoningEffort),
             MaxTokens: resolved.MaxTokens
@@ -106,23 +106,33 @@ public class ConexyLlmClient : IConexyLlmClient
 
         try
         {
-            using var response = await SendWithRetryAsync(
-                () => BuildRequest(baseUrl, apiKey, json, acceptSse: false),
-                HttpCompletionOption.ResponseContentRead,
-                taskId,
-                ct);
-
-            _logger.LogInformation("DeepSeek response status [task {TaskId}]: {Status}", taskId, (int)response.StatusCode);
-
-            if (!response.IsSuccessStatusCode)
+            string body;
+            if (resolved.RawTransport is not null)
             {
-                var responseBody = Bounded(await response.Content.ReadAsStringAsync(ct));
-                _logger.LogError("DeepSeek API Error [{StatusCode}] task {TaskId}: bodyBytes={Bytes}",
-                    (int)response.StatusCode, taskId, responseBody.Length);
-                throw new SafeUserFacingException(UserFacingError.Upstream(response.StatusCode));
+                // A device route is not an HTTP endpoint on the server. Retries must use
+                // the same device transport as the first attempt, never the default endpoint.
+                body = await resolved.RawTransport(json, ct);
             }
+            else
+            {
+                using var response = await SendWithRetryAsync(
+                    () => BuildRequest(baseUrl, apiKey, json, acceptSse: false),
+                    HttpCompletionOption.ResponseContentRead,
+                    taskId,
+                    ct);
 
-            var body = await response.Content.ReadAsStringAsync(ct);
+                _logger.LogInformation("DeepSeek response status [task {TaskId}]: {Status}", taskId, (int)response.StatusCode);
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    var responseBody = Bounded(await response.Content.ReadAsStringAsync(ct));
+                    _logger.LogError("DeepSeek API Error [{StatusCode}] task {TaskId}: bodyBytes={Bytes}",
+                        (int)response.StatusCode, taskId, responseBody.Length);
+                    throw new SafeUserFacingException(UserFacingError.Upstream(response.StatusCode));
+                }
+
+                body = await response.Content.ReadAsStringAsync(ct);
+            }
             var result = JsonSerializer.Deserialize<LlmChatResponse>(body, _jsonOptions);
             // DEEPSEEK_CACHE: promptCacheHit/Miss показывают, попал ли общий префикс (системный промпт +
             // схемы инструментов) в кэш. Если hit ≈ 0 на повторных запросах — кэш не работает и префикс
@@ -205,8 +215,8 @@ public class ConexyLlmClient : IConexyLlmClient
         var payload = new LlmChatRequest(
             Model: upstreamModel,
             Messages: safeMessages,
-            Tools: tools is { Count: > 0 } ? tools : null,
-            ToolChoice: tools is { Count: > 0 } ? toolChoice ?? "auto" : null,
+            Tools: resolved.SupportsToolCalls && tools is { Count: > 0 } ? tools : null,
+            ToolChoice: resolved.SupportsToolCalls && tools is { Count: > 0 } ? toolChoice ?? "auto" : null,
             Stream: true,
             ReasoningEffort: resolvedReasoningEffort,
             Thinking: resolved.Local ? null : ResolveThinking(modelType, resolvedReasoningEffort),
