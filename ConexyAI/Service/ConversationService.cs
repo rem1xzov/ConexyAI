@@ -87,6 +87,14 @@ public interface IConversationService
     /// </summary>
     Task PersistTurnAsync(ConversationContext context, string assistantText, TurnOutcome outcome, CancellationToken ct = default);
 
+    /// <summary>Invoke the callback after history is visible, before nonessential memory/title scheduling.</summary>
+    async Task PersistTurnAsync(ConversationContext context, string assistantText, TurnOutcome outcome,
+        CancellationToken ct, Func<Task> onStored)
+    {
+        await PersistTurnAsync(context, assistantText, outcome, ct);
+        await onStored();
+    }
+
     /// <summary>
     /// Raw history rows, newest last, trimmed to <paramref name="depth"/>. Used by
     /// <see cref="BuildRequestAsync"/> and by callers that need the messages themselves rather
@@ -352,11 +360,11 @@ public class ConversationService : IConversationService
         return history;
     }
 
-    public async Task PersistTurnAsync(
-        ConversationContext context,
-        string assistantText,
-        TurnOutcome outcome,
-        CancellationToken ct = default)
+    public Task PersistTurnAsync(ConversationContext context, string assistantText, TurnOutcome outcome,
+        CancellationToken ct = default) => PersistTurnAsync(context, assistantText, outcome, ct, static () => Task.CompletedTask);
+
+    public async Task PersistTurnAsync(ConversationContext context, string assistantText, TurnOutcome outcome,
+        CancellationToken ct, Func<Task> onStored)
     {
         var stored = ComposeStoredText(context.AssistantPrefix, assistantText);
         var isContinue = !string.IsNullOrWhiteSpace(context.AssistantPrefix);
@@ -367,6 +375,7 @@ public class ConversationService : IConversationService
         {
             _logger.LogInformation(
                 "Conversation persist skipped: chat " + context.ChatId + " was deleted during task " + context.TaskId + ".");
+            await onStored();
             return;
         }
 
@@ -420,6 +429,7 @@ public class ConversationService : IConversationService
             " assistantChars=" + stored.Length +
             " assistantStored=" + (!string.IsNullOrWhiteSpace(stored)));
 
+        await onStored();
         if (context.Incognito || isContinue)
             return;
 

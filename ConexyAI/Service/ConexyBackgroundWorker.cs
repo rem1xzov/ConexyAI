@@ -475,49 +475,9 @@ public class ConexyBackgroundWorker : BackgroundService
                     await subscriptionService.RecordRequestAsync(job.UserId, job.ModelType, taskToken);
                 }
 
-                // entity.Result mirrors exactly what the history stores, prefix included.
-                // CONVERSATION_SERVICE: both the entity and the OnCompleted payload use the same
-                // composed text, so a resumed turn reads identically in the DB, in the payload and
-                // in the chat history.
-                var storedResult = ConversationService.ComposeStoredText(job.AssistantPrefix, result);
-                entity.Result = job.Incognito ? ConexyService.IncognitoPromptPlaceholder : storedResult;
-                entity.Status = ConexyStatus.Completed;
-                entity.FinishedAt = DateTime.UtcNow;
-                await repository.SaveChangesAsync(taskToken);
-
-                // TASK_COMPLETION_DIAGNOSTICS: добавлено 2026-09-22 — без этой строки нельзя было
-                // доказать, что бэкенд реально закрыл задачу, и разбор «висит генерация» упирался
-                // в догадки. Теперь видно и завершение, и факт отправки OnCompleted.
-                _logger.LogInformation(
-                    "Task {TaskId} finished; broadcasting OnCompleted ({Chars} char(s) of result).",
-                    job.TaskId, storedResult.Length);
-
-                await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnCompleted, new
-                {
-                    TaskId = job.TaskId,
-                    Result = storedResult
-                }, taskToken);
-
-                // PHONE_AGENT: «запустил задачу и выключил телефон»: push, если приложение не на экране.
-                // Без ожидания: сбой push не должен задерживать или ронять уже закрытую задачу.
-                var notifier = scope.ServiceProvider.GetService<Phone.IPhoneNotifier>();
-                if (notifier is not null)
-                {
-                    var notifyJob = job;
-                    var notifyText = result;
-                    _ = Task.Run(async () =>
-                    {
-                        try
-                        {
-                            await notifier.NotifyCompletedAsync(
-                                notifyJob.UserId, notifyJob.TaskId, notifyJob.ChatId, notifyText, notifyJob.Incognito, CancellationToken.None);
-                        }
-                        catch (Exception pushEx)
-                        {
-                            _logger.LogWarning("Completion push for task {TaskId} failed: {Error}.", notifyJob.TaskId, pushEx.GetType().Name);
-                        }
-                    }, CancellationToken.None);
-                }
+                // Отмена до фиксации сохраняет привычный частичный ход. Сама фиксация уже
+                // принятого результата не должна прерываться отключением клиента.
+                taskToken.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException) when (workerToken.IsCancellationRequested)
             {
@@ -584,8 +544,10 @@ public class ConexyBackgroundWorker : BackgroundService
                 // Именно асимметрия «в одной ветке пишем, в другой забыли» дважды ломала контекст.
                 try
                 {
-                    var assistantText = outcome == TurnOutcome.Completed ? result : PartialAssistantText(runner, buffer) + failedDeviceDiff;
-                    await conversation.PersistTurnAsync(context, assistantText, outcome, CancellationToken.None);
+                    if (outcome == TurnOutcome.Completed)
+                        await CommitSuccessfulTurnAsync(job, context, result, entity, repository);
+                    else
+                        await conversation.PersistTurnAsync(context, PartialAssistantText(runner, buffer) + failedDeviceDiff, outcome, CancellationToken.None);
                 }
                 catch (Exception persistEx)
                 {
@@ -621,6 +583,75 @@ public class ConexyBackgroundWorker : BackgroundService
             // "Allow all for this session" must not survive into the next agent task — a fresh
             // run always starts by asking for confirmation again.
             _pendingActions.SetTaskAutoApproval(job.TaskId, false);
+        }
+    }
+
+    private async Task CommitSuccessfulTurnAsync(ConexyJob job, ConversationContext context, string result,
+        ConexyEntity entity, IConexyRepository repository)
+    {
+        // Отдельный DbContext: если запись истории упадёт, сломанная tracked-строка не
+        // должна сорвать сохранение ответа в самой задаче. Не повторяем частично записанный ход.
+        using var historyScope = _scopeFactory.CreateScope();
+        var history = historyScope.ServiceProvider.GetRequiredService<IConversationService>();
+        var storedResult = ConversationService.ComposeStoredText(job.AssistantPrefix, result).Replace("\0", string.Empty);
+        var completed = false;
+        try
+        {
+            await history.PersistTurnAsync(context, result, TurnOutcome.Completed, CancellationToken.None, async () =>
+            {
+                entity.Result = job.Incognito ? ConexyService.IncognitoPromptPlaceholder : storedResult;
+                entity.Status = ConexyStatus.Completed;
+                entity.FinishedAt = DateTime.UtcNow;
+                await repository.SaveChangesAsync(CancellationToken.None);
+                completed = true;
+
+                _logger.LogInformation("Task {TaskId} committed with history; notifying clients.", job.TaskId);
+                try
+                {
+                    await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnCompleted,
+                        new { TaskId = job.TaskId, Result = storedResult }, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    // Reconnecting clients can read the durable result. Never downgrade it.
+                    _logger.LogWarning(ex, "Completion event for task {TaskId} could not be delivered.", job.TaskId);
+                }
+                // PHONE_AGENT: «запустил задачу и выключил телефон»: push, если приложение не на экране.
+                // Без ожидания: сбой push не должен задерживать или ронять уже закрытую задачу.
+                var notifier = historyScope.ServiceProvider.GetService<Phone.IPhoneNotifier>();
+                if (notifier is not null)
+                {
+                    var notifyJob = job;
+                    var notifyText = result;
+                    _ = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            await notifier.NotifyCompletedAsync(
+                                notifyJob.UserId, notifyJob.TaskId, notifyJob.ChatId, notifyText, notifyJob.Incognito, CancellationToken.None);
+                        }
+                        catch (Exception pushEx)
+                        {
+                            _logger.LogWarning("Completion push for task {TaskId} failed: {Error}.", notifyJob.TaskId, pushEx.GetType().Name);
+                        }
+                    }, CancellationToken.None);
+                }
+            });
+        }
+        catch (Exception ex) when (completed)
+        {
+            // Only auxiliary work (memory/title scheduling) can remain after this point.
+            _logger.LogWarning(ex, "Post-completion work failed for task {TaskId}.", job.TaskId);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to commit conversation for task {TaskId}.", job.TaskId);
+            const string historyError = "Не удалось подтвердить сохранение диалога.";
+            entity.Status = ConexyStatus.Failed;
+            entity.FinishedAt = DateTime.UtcNow;
+            entity.Result = job.Incognito ? historyError : historyError + "\n\n" + storedResult;
+            await repository.SaveChangesAsync(CancellationToken.None);
+            await _hubContext.Clients.Group($"task_{job.TaskId}").SendAsync(HubEvents.OnError, historyError);
         }
     }
 
