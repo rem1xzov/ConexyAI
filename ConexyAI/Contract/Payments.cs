@@ -2,10 +2,10 @@ namespace ConexyAI.Contract;
 
 // YOOKASSA: добавлено 2026-09-27
 /// <summary>Запрос на оплату тарифа: что именно покупает пользователь.</summary>
-public record CreatePaymentRequest(string Plan, Guid? PaymentId = null);
+public record CreatePaymentRequest(string Plan, Guid? PaymentId = null, string? ReceiptEmail = null);
 
 /// <summary>Local receipt known to the buyer before any provider-side operation.</summary>
-public record PaymentReservation(Guid PaymentId, string PlanId);
+public record PaymentReservation(Guid PaymentId, string PlanId, string? ReceiptEmail = null);
 
 /// <summary>Ответ на создание платежа: на <see cref="ConfirmationUrl"/> браузер и редиректит.</summary>
 public record CreatePaymentResponse(
@@ -22,7 +22,8 @@ public record PaymentStatusResponse(
     string PlanId,
     string Tier,
     int AmountRub,
-    string Kind);
+    string Kind,
+    PaymentReceiptDetails? Receipt = null);
 
 // YOOKASSA: добавлено 2026-09-27 — админская сводка оплат для ручных чеков в «Мой налог».
 /// <summary>Одна строка сводки: дата, сумма, тариф и покупатель.</summary>

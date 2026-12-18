@@ -3,7 +3,7 @@ namespace ConexyAI.Service.Payments;
 // YOOKASSA: добавлено 2026-09-27
 /// <summary>Платёж, как его отдаёт API ЮKassa (только нужные нам поля).</summary>
 public record YooKassaPayment(string Id, string Status, string? ConfirmationUrl, decimal? Amount = null,
-    string? Currency = null, IReadOnlyDictionary<string, string>? Metadata = null, DateTimeOffset? ExpiresAt = null);
+    string? Currency = null, IReadOnlyDictionary<string, string>? Metadata = null, DateTimeOffset? ExpiresAt = null, DateTimeOffset? CapturedAt = null);
 
 /// <summary>Do not issue another payment while the earlier attempt requires reconciliation.</summary>
 public sealed class CheckoutReviewException(Guid paymentId) : Exception("Требуется проверка предыдущего платежа.")

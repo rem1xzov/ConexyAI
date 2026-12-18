@@ -45,7 +45,7 @@ public interface IPaymentRepository
         DateTime fromUtc, DateTime toUtcExclusive, CancellationToken ct = default);
 
     /// <summary>Atomically finalizes the payment and its grant in the same scoped database transaction.</summary>
-    Task<bool> TryActivateAsync(Guid paymentId, DateTime now, Func<CancellationToken, Task<bool>> grant, CancellationToken ct = default);
+    Task<bool> TryActivateAsync(Guid paymentId, DateTime now, Func<CancellationToken, Task<bool>> grant, CancellationToken ct = default, DateTime? paidAt = null);
 
     /// <summary>Records a provider-verified cancellation without overwriting a successful activation.</summary>
     Task SetCanceledAsync(Guid paymentId, CancellationToken ct = default);
@@ -163,7 +163,7 @@ public class PaymentRepository : IPaymentRepository
     }
 
     public async Task<bool> TryActivateAsync(
-        Guid paymentId, DateTime now, Func<CancellationToken, Task<bool>> grant, CancellationToken ct = default)
+        Guid paymentId, DateTime now, Func<CancellationToken, Task<bool>> grant, CancellationToken ct = default, DateTime? paidAt = null)
     {
         if (_context.Database.IsRelational())
         {
@@ -174,7 +174,7 @@ public class PaymentRepository : IPaymentRepository
                 .Where(p => p.Id == paymentId && p.ActivatedAt == null)
                 .ExecuteUpdateAsync(s => s
                     .SetProperty(p => p.Status, "succeeded")
-                    .SetProperty(p => p.PaidAt, p => p.PaidAt ?? now)
+                    .SetProperty(p => p.PaidAt, p => p.PaidAt ?? paidAt ?? now)
                     .SetProperty(p => p.ActivatedAt, now), ct);
             if (rows == 0 || !await grant(ct)) return false;
             await tx.CommitAsync(ct);
@@ -191,7 +191,7 @@ public class PaymentRepository : IPaymentRepository
         await _context.Entry(payment).ReloadAsync(ct);
         if (payment.ActivatedAt is not null || !await grant(ct)) return false;
         payment.Status = "succeeded";
-        payment.PaidAt ??= now;
+        payment.PaidAt ??= paidAt ?? now;
         payment.ActivatedAt = now;
         await _context.SaveChangesAsync(ct);
         return true;

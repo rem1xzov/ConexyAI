@@ -23,10 +23,10 @@ public interface IPaymentService
     /// хоста запроса (см. PaymentsController), поэтому покупка, начатая на conexy.ru, возвращает туда же.
     /// Пусто — адрес из настройки YooKassa:ReturnUrlBase.
     /// </param>
-    Task<CreatePaymentResponse> CreateAsync(Guid userId, string planId, CancellationToken ct = default, string? returnUrlBase = null, Guid? reservedId = null);
+    Task<CreatePaymentResponse> CreateAsync(Guid userId, string planId, CancellationToken ct = default, string? returnUrlBase = null, Guid? reservedId = null, string? receiptEmail = null);
 
     /// <summary>Get a local order ID without contacting the payment provider.</summary>
-    Task<PaymentReservation> ReserveAsync(Guid userId, string planId, CancellationToken ct = default, string? returnUrlBase = null);
+    Task<PaymentReservation> ReserveAsync(Guid userId, string planId, CancellationToken ct = default, string? returnUrlBase = null, string? receiptEmail = null);
 
     /// <summary>Статус своего платежа (для страницы возврата). <c>null</c> — платежа нет/чужой.</summary>
     Task<PaymentStatusResponse?> GetStatusAsync(Guid userId, Guid paymentId, CancellationToken ct = default);
@@ -67,7 +67,7 @@ public class PaymentService : IPaymentService
         _adminNotifier = adminNotifier;
     }
 
-    private async Task<(PaymentEntity Proposal, string[] Keys)> PrepareAsync(Guid userId, string planId, string? returnUrlBase, CancellationToken ct)
+    private async Task<(PaymentEntity Proposal, string[] Keys)> PrepareAsync(Guid userId, string planId, string? returnUrlBase, string? receiptEmail, CancellationToken ct)
     {
         planId = SubscriptionTierNames.Canonical(planId);
         var plan = _plans.Find(planId)
@@ -85,12 +85,21 @@ public class PaymentService : IPaymentService
             : new[] { planId.ToUpperInvariant() };
         var user = await _users.GetByIdAsync(userId, ct)
             ?? throw new ArgumentException("Аккаунт не найден.");
+        var normalized = NpdReceiptContact.Normalize(receiptEmail);
+        if (receiptEmail is not null && normalized is null) throw new ReceiptEmailInvalidException();
+        // Old clients do not offer a contact input. Reuse an actually verified address only;
+        // never guess from a later account profile (GitHub may refresh it independently).
+        normalized ??= user.EmailConfirmed ? NpdReceiptContact.Normalize(user.Email) : null;
+        var title = string.IsNullOrWhiteSpace(plan.Title) ? $"Тариф {plan.Tier}" : plan.Title.Trim();
         var proposal = new PaymentEntity
         {
             UserId = userId, PlanId = planId, Tier = SubscriptionTierNames.Canonical(plan.Tier),
             Months = plan.Months, AmountRub = plan.AmountRub, Kind = plan.Kind,
             TokenAmount = plan.TokenAmount, Pool = plan.Pool,
             IdempotenceKey = Guid.NewGuid().ToString("N"),
+            ReceiptStatus = normalized is null ? NpdReceiptStatus.ContactMissing : NpdReceiptStatus.Awaiting,
+            ReceiptEmail = normalized,
+            ReceiptServiceName = title.Length <= 192 ? title : title[..192],
         };
         proposal.CheckoutRequestJson = JsonSerializer.Serialize(new YooKassaPaymentRequest(
             plan.AmountRub, string.IsNullOrWhiteSpace(plan.Title) ? $"Тариф {plan.Tier}" : plan.Title,
@@ -102,19 +111,19 @@ public class PaymentService : IPaymentService
         return (proposal, keys);
     }
 
-    public async Task<PaymentReservation> ReserveAsync(Guid userId, string planId, CancellationToken ct = default, string? returnUrlBase = null)
+    public async Task<PaymentReservation> ReserveAsync(Guid userId, string planId, CancellationToken ct = default, string? returnUrlBase = null, string? receiptEmail = null)
     {
-        var (proposal, keys) = await PrepareAsync(userId, planId, returnUrlBase, ct);
+        var (proposal, keys) = await PrepareAsync(userId, planId, returnUrlBase, receiptEmail, ct);
         var order = await _payments.ReserveCheckoutAsync(proposal, keys, ct);
-        return new(order.Id, SubscriptionTierNames.Canonical(order.PlanId));
+        return new(order.Id, SubscriptionTierNames.Canonical(order.PlanId), order.ReceiptEmail);
     }
 
-    public async Task<CreatePaymentResponse> CreateAsync(Guid userId, string planId, CancellationToken ct = default, string? returnUrlBase = null, Guid? reservedId = null)
+    public async Task<CreatePaymentResponse> CreateAsync(Guid userId, string planId, CancellationToken ct = default, string? returnUrlBase = null, Guid? reservedId = null, string? receiptEmail = null)
     {
         // Modern clients persist the reservation before any provider call. A retry of that logical
         // purchase always returns its own status, even after a fast webhook has already granted it.
         (PaymentEntity Proposal, string[] Keys)? fresh = reservedId is null
-            ? await PrepareAsync(userId, planId, returnUrlBase, ct) : null;
+            ? await PrepareAsync(userId, planId, returnUrlBase, receiptEmail, ct) : null;
 
         // Multiple historical orders can exist for the same plan. Bound the number inspected per click.
         PaymentEntity? payment = null;
@@ -201,7 +210,7 @@ public class PaymentService : IPaymentService
             }
             if (verified.Status == "succeeded")
             {
-                await ActivateAsync(payment, ct);
+                await ActivateAsync(payment, verified.CapturedAt, ct);
                 var actual = await GetStatusAsync(userId, payment.Id, ct);
                 if (actual?.Status != "succeeded") throw new CheckoutReviewException(payment.Id);
                 return new(payment.Id, "succeeded", returnUrl, payment.AmountRub, planId);
@@ -244,7 +253,7 @@ public class PaymentService : IPaymentService
         var status = payment.ActivatedAt is not null && payment.PaidAt is not null
             ? "succeeded" : payment.Status is "canceled" or "expired" ? "canceled"
             : DateTime.UtcNow - payment.CreatedAt >= PendingReviewAge ? "review" : "pending";
-        return new PaymentStatusResponse(payment.Id, status, SubscriptionTierNames.Canonical(payment.PlanId), SubscriptionTierNames.Canonical(payment.Tier), payment.AmountRub, payment.Kind);
+        return new PaymentStatusResponse(payment.Id, status, SubscriptionTierNames.Canonical(payment.PlanId), SubscriptionTierNames.Canonical(payment.Tier), payment.AmountRub, payment.Kind, NpdReceiptService.OwnerDetails(payment));
     }
 
     public async Task HandleNotificationAsync(
@@ -280,10 +289,10 @@ public class PaymentService : IPaymentService
             payment.ProviderPaymentId = providerPaymentId;
         }
         if (verified.Status == "canceled") await _payments.SetCanceledAsync(payment.Id, ct);
-        else await ActivateAsync(payment, ct);
+        else await ActivateAsync(payment, verified.CapturedAt, ct);
     }
 
-    private async Task ActivateAsync(PaymentEntity payment, CancellationToken ct)
+    private async Task ActivateAsync(PaymentEntity payment, DateTimeOffset? capturedAt, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
         var isToken = string.Equals(payment.Kind, PaymentPlanKind.Token, StringComparison.OrdinalIgnoreCase);
@@ -310,14 +319,16 @@ public class PaymentService : IPaymentService
             grant = token => _users.ApplyPaidAccessAsync(payment.UserId, paidTier, payment.Months, now, token);
         }
 
-        if (!await _payments.TryActivateAsync(payment.Id, now, grant, ct))
+        if (!await _payments.TryActivateAsync(payment.Id, now, grant, ct, capturedAt?.UtcDateTime))
             return;
 
         // All notifications are emitted only after the transaction commits.
         string? granted = null;
         if (tier is { } expectedTier)
         {
-            var updated = await _users.GetByIdAsync(payment.UserId, ct);
+            // The grant is already committed: a buyer closing the browser must not suppress the
+            // existing post-settlement push (the durable queue is independent of push delivery).
+            var updated = await _users.GetByIdAsync(payment.UserId, CancellationToken.None);
             granted = SubscriptionTierNames.Canonical((updated?.SubscriptionTier ?? expectedTier).ToString());
             _logger.LogInformation("YooKassa: payment {ProviderId} activated for user {UserId} ({Tier}).",
                 payment.ProviderPaymentId, payment.UserId, granted);

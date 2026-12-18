@@ -219,7 +219,11 @@ public class YooKassaClient : IYooKassaClient
                 throw new YooKassaException("ЮKassa вернула некорректный срок платежа.");
             expiry = stamp;
         }
-        return new YooKassaPayment(id, status, confirmationUrl, amount, currency, metadata, expiry);
+        DateTimeOffset? capturedAt = null;
+        if (root.TryGetProperty("captured_at", out var rawCaptured) && rawCaptured.ValueKind == JsonValueKind.String &&
+            rawCaptured.TryGetDateTimeOffset(out var captured))
+            capturedAt = captured;
+        return new YooKassaPayment(id, status, confirmationUrl, amount, currency, metadata, expiry, capturedAt);
     }
 
     private static string Truncate(string value, int max) =>

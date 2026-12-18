@@ -62,4 +62,16 @@ public class PaymentEntity
 
     /// <summary>Когда тариф был фактически выдан. Защита от повторной выдачи по тому же платежу.</summary>
     public DateTime? ActivatedAt { get; set; }
+
+    // NPD_RECEIPTS: contact and seller's service description selected before opening the checkout.
+    // Null status means this order predates the receipt ledger and must not be re-sent from it.
+    public string? ReceiptStatus { get; set; }
+    public string? ReceiptEmail { get; set; }
+    public string? ReceiptServiceName { get; set; }
+    public string? ReceiptOfficialUrl { get; set; }
+    public Guid? ReceiptAttempt { get; set; }
+    public Guid? ReceiptLastAdminId { get; set; }
+    public DateTime? ReceiptAttemptedAt { get; set; }
+    public DateTime? ReceiptEmailAcceptedAt { get; set; }
+    public DateTime? ReceiptManuallyConfirmedAt { get; set; }
 }

@@ -137,9 +137,11 @@ services:
       # EMAIL_VERIFICATION: Gmail app password for the sign-up code. Deliberately no default — an
       # unset variable leaves mail unconfigured, and sign-up answers "email_not_configured" with a
       # log line instead of silently accepting accounts nobody can confirm.
+      Smtp__Host: ${SMTP_HOST:-smtp.gmail.com}
+      Smtp__Port: ${SMTP_PORT:-587}
       Smtp__Password: ${SMTP_PASSWORD:-}
       Smtp__User: ${SMTP_USER:-conexy.ai.ru@gmail.com}
-      Smtp__FromEmail: ${SMTP_FROM_EMAIL:-conexy.ai.ru@gmail.com}
+      Smtp__FromEmail: ${SMTP_FROM_EMAIL:-}
       # LEGAL_DOCS: реквизиты оператора для публичных правовых документов (политика ПДн, оферта,
       # политика возврата). Значения лежат только в локальном .env на сервере (он в .gitignore),
       # поэтому их можно менять без пересборки фронта. Пустые — страницы покажут пробелы вместо

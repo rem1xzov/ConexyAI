@@ -27,6 +27,13 @@ public class Payment_config : IEntityTypeConfiguration<PaymentEntity>
         builder.Property(x => x.CreatedAt).IsRequired();
         builder.Property(x => x.PaidAt).IsRequired(false);
         builder.Property(x => x.ActivatedAt).IsRequired(false);
+        builder.Property(x => x.ReceiptStatus).HasMaxLength(24);
+        builder.Property(x => x.ReceiptEmail).HasMaxLength(254);
+        builder.Property(x => x.ReceiptServiceName).HasMaxLength(192);
+        builder.Property(x => x.ReceiptOfficialUrl).HasMaxLength(256);
+        builder.HasIndex(x => x.ReceiptOfficialUrl).IsUnique().HasFilter("\"ReceiptOfficialUrl\" IS NOT NULL");
+        builder.HasIndex(x => new { x.ReceiptStatus, x.PaidAt })
+            .HasFilter("\"ReceiptStatus\" IS NOT NULL AND \"PaidAt\" IS NOT NULL");
 
         // Один платёж ЮKassa — одна запись: по этому идентификатору вебхук находит строку.
         builder.HasIndex(x => x.ProviderPaymentId).IsUnique().HasFilter("\"ProviderPaymentId\" <> ''");

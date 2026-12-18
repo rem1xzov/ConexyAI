@@ -665,6 +665,37 @@ namespace ConexyAI.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<Guid?>("ReceiptAttempt")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ReceiptAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReceiptEmail")
+                        .HasMaxLength(254)
+                        .HasColumnType("character varying(254)");
+
+                    b.Property<DateTime?>("ReceiptEmailAcceptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReceiptLastAdminId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("ReceiptManuallyConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ReceiptOfficialUrl")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("ReceiptServiceName")
+                        .HasMaxLength(192)
+                        .HasColumnType("character varying(192)");
+
+                    b.Property<string>("ReceiptStatus")
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -687,7 +718,14 @@ namespace ConexyAI.Migrations
                         .IsUnique()
                         .HasFilter("\"ProviderPaymentId\" <> ''");
 
+                    b.HasIndex("ReceiptOfficialUrl")
+                        .IsUnique()
+                        .HasFilter("\"ReceiptOfficialUrl\" IS NOT NULL");
+
                     b.HasIndex("UserId");
+
+                    b.HasIndex("ReceiptStatus", "PaidAt")
+                        .HasFilter("\"ReceiptStatus\" IS NOT NULL AND \"PaidAt\" IS NOT NULL");
 
                     b.ToTable("payments", (string)null);
                 });

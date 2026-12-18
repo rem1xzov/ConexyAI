@@ -50,7 +50,11 @@ public class PaymentsController : ControllerBase
 
         try
         {
-            return Ok(await _payments.CreateAsync(userId, request.Plan, ct, PaymentReturnBaseUrl(), request.PaymentId));
+            return Ok(await _payments.CreateAsync(userId, request.Plan, ct, PaymentReturnBaseUrl(), request.PaymentId, request.ReceiptEmail));
+        }
+        catch (ReceiptEmailInvalidException)
+        {
+            return BadRequest(new { error = "RECEIPT_EMAIL_INVALID" });
         }
         catch (CheckoutNotFoundException)
         {
@@ -77,11 +81,13 @@ public class PaymentsController : ControllerBase
 
     /// <summary>Reserve only locally. No payment or provider request is made by this endpoint.</summary>
     [HttpPost("reserve")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<PaymentReservation>> Reserve([FromBody] CreatePaymentRequest? request, CancellationToken ct)
     {
         if (!User.TryGetUserId(out var userId)) return Unauthorized();
         if (string.IsNullOrWhiteSpace(request?.Plan)) return BadRequest(new { error = "PLAN_REQUIRED" });
-        try { return Ok(await _payments.ReserveAsync(userId, request.Plan, ct, PaymentReturnBaseUrl())); }
+        try { return Ok(await _payments.ReserveAsync(userId, request.Plan, ct, PaymentReturnBaseUrl(), request.ReceiptEmail)); }
+        catch (ReceiptEmailInvalidException) { return BadRequest(new { error = "RECEIPT_EMAIL_INVALID" }); }
         catch (ArgumentException) { return BadRequest(new { error = "UNKNOWN_PLAN" }); }
         catch (InvalidOperationException) { return StatusCode(503, new { error = "PAYMENTS_DISABLED" }); }
     }
@@ -102,6 +108,7 @@ public class PaymentsController : ControllerBase
 
     /// <summary>Статус своего платежа — для страницы возврата после оплаты.</summary>
     [HttpGet("{id:guid}")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<PaymentStatusResponse>> Status(Guid id, CancellationToken ct)
     {
         if (!User.TryGetUserId(out var userId))

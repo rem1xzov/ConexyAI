@@ -241,7 +241,7 @@ internal static partial class PaymentTests
         var owner = Guid.NewGuid();
         var hit = new { id = "merchant-record", status = "pending", amount = new { value = "990.00", currency = "RUB" },
             metadata = new { paymentId = id.ToString(), userId = owner.ToString(), planId = "Pro" },
-            expires_at = "2026-04-04T12:15:00Z", confirmation = new { confirmation_url = "https://pay.example/1" } };
+            expires_at = "2026-04-04T12:15:00Z", captured_at = "2026-04-04T11:15:00Z", confirmation = new { confirmation_url = "https://pay.example/1" } };
         var calls = 0;
         using var http = new HttpClient(new WireHandler(req =>
         {
@@ -256,7 +256,7 @@ internal static partial class PaymentTests
             Options.Create(new YooKassaSettings { ShopId = "fixture", SecretKey = "fixture", ApiBaseUrl = "https://merchant.example.invalid/v3" }),
             NullLogger<YooKassaClient>.Instance);
         var result = await client.FindByLocalOrderAsync(id, DateTime.UtcNow.AddDays(-2), DateTime.UtcNow, default);
-        Assert(calls == 2 && result is { Amount: 990m, Currency: "RUB", ExpiresAt: not null } &&
+        Assert(calls == 2 && result is { Amount: 990m, Currency: "RUB", ExpiresAt: not null, CapturedAt: not null } &&
             result.Metadata?["userId"] == owner.ToString(), "parse and preserve attestation and expiry from the merchant response");
     }
 }
