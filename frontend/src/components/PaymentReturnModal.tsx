@@ -10,21 +10,22 @@ import { CheckIcon, CloseIcon } from './Icons';
  * вебхук и запись тарифа могут отставать на секунды, поэтому статус опрашивается, пока не станет
  * окончательным (или пока не выйдет время ожидания).
  */
-type Phase = 'checking' | 'succeeded' | 'canceled' | 'timeout';
+type Phase = 'checking' | 'succeeded' | 'canceled' | 'timeout' | 'review';
 
 const POLL_INTERVAL_MS = 2500;
 const POLL_TIMEOUT_MS = 90_000;
 
 interface PaymentReturnModalProps {
   paymentId: string;
+  requiresReview?: boolean;
   onClose: () => void;
   /** Вызывается один раз при подтверждении оплаты — чтобы обновить лимиты в интерфейсе. */
   onPaid: () => void;
 }
 
-export function PaymentReturnModal({ paymentId, onClose, onPaid }: PaymentReturnModalProps) {
+export function PaymentReturnModal({ paymentId, requiresReview, onClose, onPaid }: PaymentReturnModalProps) {
   const { t } = useTranslation();
-  const [phase, setPhase] = useState<Phase>('checking');
+  const [phase, setPhase] = useState<Phase>(requiresReview ? 'review' : 'checking');
   const [status, setStatus] = useState<PaymentStatusResponse | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -43,6 +44,7 @@ export function PaymentReturnModal({ paymentId, onClose, onPaid }: PaymentReturn
         }
         return true;
       }
+      if (result.status === 'review') { setPhase('review'); return true; }
       if (result.status === 'canceled') {
         setPhase('canceled');
         return true;
@@ -54,6 +56,7 @@ export function PaymentReturnModal({ paymentId, onClose, onPaid }: PaymentReturn
   }, [paymentId, onPaid]);
 
   useEffect(() => {
+    if (requiresReview && attempt === 0) return;
     let timer: number | null = null;
     let stopped = false;
     deadlineRef.current = Date.now() + POLL_TIMEOUT_MS;
@@ -73,7 +76,7 @@ export function PaymentReturnModal({ paymentId, onClose, onPaid }: PaymentReturn
       stopped = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [check, attempt]);
+  }, [check, attempt, requiresReview]);
 
   function retry() {
     setPhase('checking');
@@ -121,6 +124,16 @@ export function PaymentReturnModal({ paymentId, onClose, onPaid }: PaymentReturn
           <div className="payment-modal__body">
             <p className="payment-modal__text payment-modal__text--bad">{t('payment.canceled')}</p>
             <p className="payment-modal__hint">{t('payment.canceledHint')}</p>
+            <button className="dialog-btn dialog-btn--primary" onClick={onClose} type="button">
+              {t('payment.close')}
+            </button>
+          </div>
+        )}
+
+        {phase === 'review' && (
+          <div className="payment-modal__body">
+            <p className="payment-modal__text">{t('payment.review')}</p>
+            <p className="payment-modal__hint">{t('payment.reviewHint')} <code>{paymentId}</code></p>
             <button className="dialog-btn dialog-btn--primary" onClick={onClose} type="button">
               {t('payment.close')}
             </button>

@@ -922,6 +922,9 @@
     "retry": "Check again",
     "close": "Got it",
     "createFailed": "Could not start the payment. Please try again.",
+    "review": "Your previous payment needs a check",
+    "storageRequired": "To start checkout safely, allow site storage or use another browser.",
+    "reviewHint": "Do not pay again. If the status does not change, give support this payment reference:",
     "notConfigured": "Payments are not configured yet. Please contact support."
   },
   "support": {

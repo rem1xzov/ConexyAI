@@ -629,6 +629,9 @@ namespace ConexyAI.Migrations
                     b.Property<int>("AmountRub")
                         .HasColumnType("integer");
 
+                    b.Property<string>("CheckoutRequestJson")
+                        .HasColumnType("text");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -681,7 +684,8 @@ namespace ConexyAI.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("ProviderPaymentId")
-                        .IsUnique();
+                        .IsUnique()
+                        .HasFilter("\"ProviderPaymentId\" <> ''");
 
                     b.HasIndex("UserId");
 

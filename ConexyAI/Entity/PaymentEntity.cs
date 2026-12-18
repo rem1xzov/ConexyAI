@@ -51,6 +51,10 @@ public class PaymentEntity
     /// <summary>Idempotence-Key, с которым создавался платёж (для разбора спорных случаев).</summary>
     public string IdempotenceKey { get; set; } = string.Empty;
 
+    /// <summary>Frozen create request, including the original return URL and receipt details.
+    /// Kept only until the verified provider ID has been linked. Null for pre-migration rows.</summary>
+    public string? CheckoutRequestJson { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>Когда ЮKassa сообщила об успехе.</summary>

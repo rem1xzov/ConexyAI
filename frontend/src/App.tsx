@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import podHttp, { setAuthToken } from './api/client';
 import { getChats, getChat, getChatTranscript, deleteChat, renameChat, setChatPinned, setChatHidden, getSubscriptionUsage, resetLimits, getTaskStatus, runTask, generateIslandWidget, createChatShareLink, shareChatWithAdmin, type VerificationChallenge } from './api/conexyApi';
 // YOOKASSA: добавлено 2026-09-27 — создание платежа и окно возврата после оплаты.
-import { createPayment } from './api/paymentsApi';
+import { CheckoutStorageError, createPayment } from './api/paymentsApi';
 // USER_NAME: имя из персонализации подписывает приветствие на стартовом экране.
 import { getPreferences, DEFAULT_UI_PREFERENCES, type UiPreferences, type UserPreferences } from './api/userApi';
 import { PaymentReturnModal } from './components/PaymentReturnModal';
@@ -685,6 +685,7 @@ export default function App() {
   // Идёт создание платежа (кнопки тарифов блокируются) и id платежа, по которому мы вернулись
   // с оплаты — для него открывается окно статуса.
   const [paymentBusy, setPaymentBusy] = useState(false);
+  const [paymentReviewId, setPaymentReviewId] = useState<string | null>(null);
   const [paymentReturnId, setPaymentReturnId] = useState<string | null>(null);
   const [route, setRoute] = useState(window.location.hash);
   // SUPPORT: добавлено 2026-09-19
@@ -889,8 +890,17 @@ export default function App() {
       })
       .catch((e) => {
         setPaymentBusy(false);
-        const status = (e as { response?: { status?: number } })?.response?.status;
-        showToast(status === 503 ? t('payment.notConfigured') : t('payment.createFailed'));
+        if (e instanceof CheckoutStorageError) {
+          showToast(t('payment.storageRequired'));
+          return;
+        }
+        const response = (e as { response?: { status?: number; data?: { error?: string; paymentId?: string } } })?.response;
+        if (response?.status === 409 && response.data?.error === 'PAYMENT_REVIEW' && response.data.paymentId) {
+          setPaymentReviewId(response.data.paymentId);
+          setPaymentReturnId(response.data.paymentId);
+          return;
+        }
+        showToast(response?.status === 503 ? t('payment.notConfigured') : t('payment.createFailed'));
       });
   }
 
@@ -4981,7 +4991,8 @@ export default function App() {
       {paymentReturnId && (
         <PaymentReturnModal
           paymentId={paymentReturnId}
-          onClose={() => setPaymentReturnId(null)}
+          requiresReview={paymentReviewId === paymentReturnId}
+          onClose={() => { setPaymentReturnId(null); setPaymentReviewId(null); }}
           onPaid={() => void refreshUsage()}
         />
       )}

@@ -2,7 +2,10 @@ namespace ConexyAI.Contract;
 
 // YOOKASSA: добавлено 2026-09-27
 /// <summary>Запрос на оплату тарифа: что именно покупает пользователь.</summary>
-public record CreatePaymentRequest(string Plan);
+public record CreatePaymentRequest(string Plan, Guid? PaymentId = null);
+
+/// <summary>Local receipt known to the buyer before any provider-side operation.</summary>
+public record PaymentReservation(Guid PaymentId, string PlanId);
 
 /// <summary>Ответ на создание платежа: на <see cref="ConfirmationUrl"/> браузер и редиректит.</summary>
 public record CreatePaymentResponse(

@@ -50,7 +50,11 @@ public class PaymentsController : ControllerBase
 
         try
         {
-            return Ok(await _payments.CreateAsync(userId, request.Plan, ct, PaymentReturnBaseUrl()));
+            return Ok(await _payments.CreateAsync(userId, request.Plan, ct, PaymentReturnBaseUrl(), request.PaymentId));
+        }
+        catch (CheckoutNotFoundException)
+        {
+            return NotFound(new { error = "NOT_FOUND" });
         }
         catch (ArgumentException ex)
         {
@@ -61,10 +65,25 @@ public class PaymentsController : ControllerBase
             // Платёжный провайдер не настроен (нет shopId/секрета) — ошибка конфигурации сервера.
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = "PAYMENTS_DISABLED", message = "Оплата временно недоступна." });
         }
+        catch (CheckoutReviewException ex)
+        {
+            return Conflict(new { error = "PAYMENT_REVIEW", paymentId = ex.PaymentId });
+        }
         catch (YooKassaException)
         {
             return StatusCode(StatusCodes.Status502BadGateway, new { error = "PAYMENT_PROVIDER_ERROR", message = "Платёжный сервис временно недоступен. Попробуйте позже." });
         }
+    }
+
+    /// <summary>Reserve only locally. No payment or provider request is made by this endpoint.</summary>
+    [HttpPost("reserve")]
+    public async Task<ActionResult<PaymentReservation>> Reserve([FromBody] CreatePaymentRequest? request, CancellationToken ct)
+    {
+        if (!User.TryGetUserId(out var userId)) return Unauthorized();
+        if (string.IsNullOrWhiteSpace(request?.Plan)) return BadRequest(new { error = "PLAN_REQUIRED" });
+        try { return Ok(await _payments.ReserveAsync(userId, request.Plan, ct, PaymentReturnBaseUrl())); }
+        catch (ArgumentException) { return BadRequest(new { error = "UNKNOWN_PLAN" }); }
+        catch (InvalidOperationException) { return StatusCode(503, new { error = "PAYMENTS_DISABLED" }); }
     }
 
     /// <summary>
@@ -117,6 +136,7 @@ public class PaymentsController : ControllerBase
         string eventName;
         string providerPaymentId;
         string providerStatus;
+        Guid? localOrderHint = null;
         try
         {
             using var doc = JsonDocument.Parse(raw);
@@ -129,6 +149,10 @@ public class PaymentsController : ControllerBase
             eventName = ReadString(root, "event");
             providerPaymentId = ReadString(obj, "id");
             providerStatus = ReadString(obj, "status");
+            if (obj.TryGetProperty("metadata", out var meta) && meta.ValueKind == JsonValueKind.Object &&
+                Guid.TryParse(ReadString(meta, "paymentId"), out var localId))
+                localOrderHint = localId; // locator only; the merchant API must independently verify every field
+
         }
         catch (JsonException)
         {
@@ -141,7 +165,7 @@ public class PaymentsController : ControllerBase
 
         try
         {
-            await _payments.HandleNotificationAsync(eventName, providerPaymentId, providerStatus, ct);
+            await _payments.HandleNotificationAsync(eventName, providerPaymentId, providerStatus, ct, localOrderHint);
         }
         catch (YooKassaException ex)
         {

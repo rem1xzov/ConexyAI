@@ -19,7 +19,7 @@ using Npgsql;
 /// Приём платежей: проверка источника вебхука по IP, выдача тарифа только после подтверждения через
 /// API и учёт срока оплаты. Логика проверяется на подставном клиенте ЮKassa и БД в памяти, без сети.
 /// </summary>
-internal static class PaymentTests
+internal static partial class PaymentTests
 {
     [ModuleInitializer]
     internal static void Register()
@@ -173,8 +173,8 @@ internal static class PaymentTests
                 UserId = id, PlanId = name, Tier = name, AmountRub = 1590, Months = 1,
                 ProviderPaymentId = name, IdempotenceKey = name, Status = "pending",
             });
-        var provider = new FakeYooKassa { OverridePayment = key => key == "Max"
-            ? new(key, "canceled", null) : new(key, "pending", "https://example.test/legacy") };
+        var provider = new FakeYooKassa { Transform = p => p.Id == "Max"
+            ? p with { Status = "canceled" } : p with { Status = "pending", ConfirmationUrl = "https://example.test/legacy" } };
         var service = NewService(db, provider);
         var checkout = await service.CreateAsync(id, "ProMax");
         Assert(checkout.PlanId == "Max" && checkout.ConfirmationUrl == "https://example.test/legacy", "reuse live legacy URL and display Max");
@@ -596,7 +596,7 @@ internal static class PaymentTests
 
     private static PaymentService NewService(DbConexy context, IYooKassaClient client) =>
         new(
-            client,
+            client is FakeYooKassa { SeedExisting: true } f ? f.Seed(context) : client,
             new PaymentRepository(context),
             new UserRepository(context),
             Options.Create(new PaymentPlansOptions
@@ -610,25 +610,4 @@ internal static class PaymentTests
             Options.Create(new YooKassaSettings { ShopId = "shop", SecretKey = "secret" }),
             NullLogger<PaymentService>.Instance);
 
-    /// <summary>Подставной клиент ЮKassa: создаёт платёж и отдаёт заранее заданный статус.</summary>
-    private sealed class FakeYooKassa : IYooKassaClient
-    {
-        public Func<string, YooKassaPayment>? OverridePayment { get; set; }
-        public string Status { get; set; } = "succeeded";
-
-        /// <summary>Адрес возврата последнего созданного платежа — проверяется в тесте доменов.</summary>
-        public string? LastReturnUrl { get; private set; }
-
-        public bool IsConfigured => true;
-
-        public Task<YooKassaPayment> CreatePaymentAsync(
-            YooKassaPaymentRequest request, string idempotenceKey, CancellationToken ct = default)
-        {
-            LastReturnUrl = request.ReturnUrl;
-            return Task.FromResult(new YooKassaPayment("pay_created_" + Guid.NewGuid().ToString("N"), "pending", "https://pay.example/1"));
-        }
-
-        public Task<YooKassaPayment?> GetPaymentAsync(string paymentId, CancellationToken ct = default) =>
-            Task.FromResult<YooKassaPayment?>(OverridePayment?.Invoke(paymentId) ?? new YooKassaPayment(paymentId, Status, null));
-    }
 }

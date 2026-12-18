@@ -28,11 +28,14 @@ public interface IPaymentRepository
     /// <summary>Платёж по его идентификатору в ЮKassa — так вебхук находит нашу строку.</summary>
     Task<PaymentEntity?> GetByProviderIdAsync(string providerPaymentId, CancellationToken ct = default);
 
-    /// <summary>
-    /// Незавершённый платёж пользователя по этому плану — чтобы двойной клик не создавал второй
-    /// платёж, а вернул уже созданную ссылку на оплату.
-    /// </summary>
-    Task<PaymentEntity?> GetLatestPendingAsync(Guid userId, string planId, CancellationToken ct = default);
+    /// <summary>In one short transaction, reuse an open order or commit its immutable create request.</summary>
+    Task<PaymentEntity> ReserveCheckoutAsync(PaymentEntity proposal, string[] planKeys, CancellationToken ct);
+
+    /// <summary>May fill in an absent provider ID, never change an existing binding or terminal state.</summary>
+    Task<bool> TryBindProviderAsync(Guid id, string providerId, CancellationToken ct);
+
+    /// <summary>Retire only an unbound order whose absence was confirmed after the safe retry window.</summary>
+    Task<bool> ExpireUnboundAsync(Guid id, CancellationToken ct);
 
     /// <summary>
     /// Успешные платежи за период (для админской сводки). Диапазон — <paramref name="fromUtc"/> включительно,
@@ -40,8 +43,6 @@ public interface IPaymentRepository
     /// </summary>
     Task<IReadOnlyList<AdminPaymentRow>> GetSucceededForPeriodAsync(
         DateTime fromUtc, DateTime toUtcExclusive, CancellationToken ct = default);
-
-    Task UpdateAsync(PaymentEntity payment, CancellationToken ct = default);
 
     /// <summary>Atomically finalizes the payment and its grant in the same scoped database transaction.</summary>
     Task<bool> TryActivateAsync(Guid paymentId, DateTime now, Func<CancellationToken, Task<bool>> grant, CancellationToken ct = default);
@@ -66,16 +67,69 @@ public class PaymentRepository : IPaymentRepository
     }
 
     public Task<PaymentEntity?> GetByIdAsync(Guid id, CancellationToken ct = default) =>
-        _context.Payments.FirstOrDefaultAsync(p => p.Id == id, ct);
+        _context.Payments.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id, ct);
 
     public Task<PaymentEntity?> GetByProviderIdAsync(string providerPaymentId, CancellationToken ct = default) =>
-        _context.Payments.FirstOrDefaultAsync(p => p.ProviderPaymentId == providerPaymentId, ct);
+        _context.Payments.AsNoTracking().FirstOrDefaultAsync(p => p.ProviderPaymentId == providerPaymentId, ct);
 
-    public Task<PaymentEntity?> GetLatestPendingAsync(Guid userId, string planId, CancellationToken ct = default) =>
-        _context.Payments
-            .Where(p => p.UserId == userId && p.PlanId == planId && p.Status == "pending" && p.ActivatedAt == null)
-            .OrderByDescending(p => p.CreatedAt)
-            .FirstOrDefaultAsync(ct);
+    public async Task<PaymentEntity> ReserveCheckoutAsync(PaymentEntity proposal, string[] planKeys, CancellationToken ct)
+    {
+        async Task<PaymentEntity> SelectOrInsertAsync()
+        {
+            var active = await _context.Payments.AsNoTracking()
+                .Where(p => p.UserId == proposal.UserId && planKeys.Contains(p.PlanId.ToUpper()) &&
+                    p.ActivatedAt == null && (p.Status == "pending" || p.Status == "waiting_for_capture" || p.Status == "succeeded"))
+                .OrderByDescending(p => p.CreatedAt).ThenBy(p => p.Id).FirstOrDefaultAsync(ct);
+            if (active is not null) return active;
+            await AddAsync(proposal, ct);
+            return proposal;
+        }
+
+        // All production replicas use PostgreSQL. Serialize reservation, NOT network calls, on the
+        // existing user row. READ COMMITTED's next statement observes the preceding reservation.
+        if (!_context.Database.IsRelational()) return await SelectOrInsertAsync();
+        await using var tx = await _context.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
+        await _context.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT 1 FROM users WHERE \"Id\" = {proposal.UserId} FOR UPDATE", ct);
+        // A concurrently deleted account has no user row to lock: do not reserve an orphan order.
+        if (!await _context.Users.AnyAsync(u => u.Id == proposal.UserId, ct))
+            throw new ArgumentException("Аккаунт не найден.");
+        var chosen = await SelectOrInsertAsync();
+        await tx.CommitAsync(ct);
+        return chosen;
+    }
+
+    public async Task<bool> TryBindProviderAsync(Guid id, string providerId, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(providerId) || providerId.Length > 64) return false;
+        var query = _context.Payments.Where(p => p.Id == id &&
+            (p.ProviderPaymentId == "" || p.ProviderPaymentId == providerId));
+        if (_context.Database.IsRelational())
+            return await query.ExecuteUpdateAsync(s => s.SetProperty(p => p.ProviderPaymentId, providerId)
+                .SetProperty(p => p.CheckoutRequestJson, (string?)null), ct) == 1;
+
+        var row = await query.SingleOrDefaultAsync(ct);
+        if (row is null) return false;
+        row.ProviderPaymentId = providerId;
+        row.CheckoutRequestJson = null;
+        await _context.SaveChangesAsync(ct);
+        return true;
+    }
+
+    public async Task<bool> ExpireUnboundAsync(Guid id, CancellationToken ct)
+    {
+        var query = _context.Payments.Where(p => p.Id == id && p.ProviderPaymentId == "" &&
+            p.Status == "pending" && p.PaidAt == null && p.ActivatedAt == null);
+        if (_context.Database.IsRelational())
+            return await query.ExecuteUpdateAsync(s => s.SetProperty(p => p.Status, "expired")
+                .SetProperty(p => p.CheckoutRequestJson, (string?)null), ct) == 1;
+        var row = await query.SingleOrDefaultAsync(ct);
+        if (row is null) return false;
+        row.Status = "expired";
+        row.CheckoutRequestJson = null;
+        await _context.SaveChangesAsync(ct);
+        return true;
+    }
 
     public async Task<IReadOnlyList<AdminPaymentRow>> GetSucceededForPeriodAsync(
         DateTime fromUtc, DateTime toUtcExclusive, CancellationToken ct = default)
@@ -106,15 +160,6 @@ public class PaymentRepository : IPaymentRepository
                     p.Id, p.PaidAt!.Value, p.AmountRub, Model.SubscriptionTierNames.Canonical(p.PlanId), Model.SubscriptionTierNames.Canonical(p.Tier), p.UserId, user?.Email, user?.GitHubUsername);
             })
             .ToList();
-    }
-
-    public async Task UpdateAsync(PaymentEntity payment, CancellationToken ct = default)
-    {
-        _context.Payments.Update(payment);
-        // SEC_PAYMENT_RACE: ActivatedAt пишется ТОЛЬКО через TryActivateAsync. Иначе параллельный вебхук со
-        // старой копией строки затирал бы флаг обратно в NULL и выдавал тариф повторно.
-        _context.Entry(payment).Property(p => p.ActivatedAt).IsModified = false;
-        await _context.SaveChangesAsync(ct);
     }
 
     public async Task<bool> TryActivateAsync(

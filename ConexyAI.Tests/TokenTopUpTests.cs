@@ -58,10 +58,10 @@ internal static class TokenTopUpTests
         context.Users.Add(new User { Id = userId });
         await context.SaveChangesAsync();
 
-        var service = NewPaymentService(context, "succeeded");
         await AddTokenPaymentAsync(context, userId, "pay_t1", "TokenCoder");
-        await service.HandleNotificationAsync("payment.succeeded", "pay_t1", "succeeded");
         await AddTokenPaymentAsync(context, userId, "pay_t2", "TokenCoder");
+        var service = NewPaymentService(context, "succeeded");
+        await service.HandleNotificationAsync("payment.succeeded", "pay_t1", "succeeded");
         await service.HandleNotificationAsync("payment.succeeded", "pay_t2", "succeeded");
 
         var user = (await context.Users.FindAsync(userId))!;
@@ -81,10 +81,10 @@ internal static class TokenTopUpTests
         context.Users.Add(new User { Id = userId });
         await context.SaveChangesAsync();
 
-        var service = NewPaymentService(context, "succeeded");
         await AddTokenPaymentAsync(context, userId, "pay_coder", "TokenCoder");
-        await service.HandleNotificationAsync("payment.succeeded", "pay_coder", "succeeded");
         await AddTokenPaymentAsync(context, userId, "pay_cowork", "TokenCowork");
+        var service = NewPaymentService(context, "succeeded");
+        await service.HandleNotificationAsync("payment.succeeded", "pay_coder", "succeeded");
         await service.HandleNotificationAsync("payment.succeeded", "pay_cowork", "succeeded");
 
         var user = (await context.Users.FindAsync(userId))!;
@@ -191,7 +191,7 @@ internal static class TokenTopUpTests
 
     private static PaymentService NewPaymentService(DbConexy context, string status) =>
         new(
-            new FakeYooKassa { Status = status },
+            new FakeYooKassa { Status = status }.Seed(context),
             new PaymentRepository(context),
             new UserRepository(context),
             Options.Create(new PaymentPlansOptions
@@ -223,18 +223,4 @@ internal static class TokenTopUpTests
                 Pro = new TierLimits { FlashRequestsPerWindow = 250, ProRequestsPerWindow = 150, AgentTokenBudget = 2_000_000, CoworkTokenBudget = 1_000_000, CoworkEnabled = true },
             }));
 
-    /// <summary>Подставной клиент ЮKassa: отдаёт заранее заданный статус проверки платежа.</summary>
-    private sealed class FakeYooKassa : IYooKassaClient
-    {
-        public string Status { get; set; } = "succeeded";
-
-        public bool IsConfigured => true;
-
-        public Task<YooKassaPayment> CreatePaymentAsync(
-            YooKassaPaymentRequest request, string idempotenceKey, CancellationToken ct = default) =>
-            Task.FromResult(new YooKassaPayment("pay_created", "pending", "https://pay.example/1"));
-
-        public Task<YooKassaPayment?> GetPaymentAsync(string paymentId, CancellationToken ct = default) =>
-            Task.FromResult<YooKassaPayment?>(new YooKassaPayment(paymentId, Status, null));
-    }
 }

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -25,9 +26,6 @@ public class YooKassaClient : IYooKassaClient
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
-
-    // Ограничиваем то, что попадает в лог из чужого ответа.
-    private const int MaxErrorBodyChars = 800;
 
     public YooKassaClient(
         HttpClient httpClient,
@@ -97,9 +95,9 @@ public class YooKassaClient : IYooKassaClient
 
         if (!response.IsSuccessStatusCode)
         {
-            // Секретный ключ сюда не попадает: тело ошибки — ответ ЮKassa, не наш запрос.
-            _logger.LogError("YooKassa create payment failed [{Status}]: {Body}", (int)response.StatusCode, Truncate(payload, MaxErrorBodyChars));
-            throw new YooKassaException($"ЮKassa отклонила создание платежа ({(int)response.StatusCode}). {Truncate(payload, MaxErrorBodyChars)}");
+            // Provider error bodies can include customer/receipt details; never log or echo them.
+            _logger.LogError("YooKassa create payment failed [{Status}].", (int)response.StatusCode);
+            throw new YooKassaException($"Не удалось подтвердить создание платежа в ЮKassa ({(int)response.StatusCode}).");
         }
 
         return ParsePayment(payload);
@@ -109,6 +107,9 @@ public class YooKassaClient : IYooKassaClient
     {
         EnsureConfigured();
 
+        // The webhook supplies this path segment before authentication by the merchant API.
+        if (paymentId.Length is 0 or > 64 || !paymentId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            return null;
         using var message = new HttpRequestMessage(HttpMethod.Get, $"{BaseUrl()}/payments/{Uri.EscapeDataString(paymentId)}");
         message.Headers.Authorization = BasicAuthHeader();
 
@@ -118,11 +119,43 @@ public class YooKassaClient : IYooKassaClient
         var payload = await response.Content.ReadAsStringAsync(ct);
         if (!response.IsSuccessStatusCode)
         {
-            _logger.LogError("YooKassa get payment failed [{Status}]: {Body}", (int)response.StatusCode, Truncate(payload, MaxErrorBodyChars));
+            _logger.LogError("YooKassa get payment failed [{Status}].", (int)response.StatusCode);
             throw new YooKassaException($"Не удалось прочитать платёж в ЮKassa ({(int)response.StatusCode}).");
         }
 
         return ParsePayment(payload);
+    }
+
+    public async Task<YooKassaPayment?> FindByLocalOrderAsync(Guid orderId, DateTime fromUtc, DateTime untilUtc, CancellationToken ct)
+    {
+        EnsureConfigured();
+        static string Stamp(DateTime instant) => Uri.EscapeDataString(instant.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        var range = $"{BaseUrl()}/payments?limit=100&created_at.gte={Stamp(fromUtc)}&created_at.lte={Stamp(untilUtc)}";
+        string? cursor = null;
+        // A capped scan is not evidence that an invoice does not exist. Escalate that case without POSTing.
+        for (var page = 0; page < 10; page++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                cursor is null ? range : range + "&cursor=" + Uri.EscapeDataString(cursor));
+            request.Headers.Authorization = BasicAuthHeader();
+            using var response = await _httpClient.SendAsync(request, ct);
+            if (!response.IsSuccessStatusCode)
+                throw new YooKassaException($"Не удалось сверить платёж с ЮKassa ({(int)response.StatusCode}).");
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            if (!doc.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                throw new YooKassaException("ЮKassa не вернула список платежей.");
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.TryGetProperty("metadata", out var meta) && meta.ValueKind == JsonValueKind.Object &&
+                    Guid.TryParse(ReadString(meta, "paymentId"), out var local) && local == orderId)
+                    return ParsePayment(item);
+            }
+            if (!doc.RootElement.TryGetProperty("next_cursor", out var next) || next.ValueKind == JsonValueKind.Null)
+                return null;
+            if (next.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(cursor = next.GetString()))
+                throw new YooKassaException("ЮKassa вернула некорректный указатель страницы.");
+        }
+        throw new CheckoutReviewException(orderId);
     }
 
     private void EnsureConfigured()
@@ -142,23 +175,51 @@ public class YooKassaClient : IYooKassaClient
     private static YooKassaPayment ParsePayment(string payload)
     {
         using var doc = JsonDocument.Parse(payload);
-        var root = doc.RootElement;
+        return ParsePayment(doc.RootElement);
+    }
 
-        var id = root.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
-        var status = root.TryGetProperty("status", out var statusEl) ? statusEl.GetString() ?? string.Empty : string.Empty;
+    private static string? ReadString(JsonElement obj, string name) =>
+        obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static YooKassaPayment ParsePayment(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+            throw new YooKassaException("ЮKassa не вернула объект платежа.");
+        var id = ReadString(root, "id");
+        var status = ReadString(root, "status");
 
         string? confirmationUrl = null;
         if (root.TryGetProperty("confirmation", out var confirmation) &&
             confirmation.ValueKind == JsonValueKind.Object &&
             confirmation.TryGetProperty("confirmation_url", out var urlEl))
         {
-            confirmationUrl = urlEl.GetString();
+            confirmationUrl = urlEl.ValueKind == JsonValueKind.String ? urlEl.GetString() : null;
         }
 
         if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(status))
             throw new YooKassaException("ЮKassa вернула ответ без id/статуса платежа.");
 
-        return new YooKassaPayment(id, status, confirmationUrl);
+        decimal? amount = null;
+        string? currency = null;
+        if (root.TryGetProperty("amount", out var money) && money.ValueKind == JsonValueKind.Object)
+        {
+            if (decimal.TryParse(ReadString(money, "value"), NumberStyles.AllowDecimalPoint,
+                                  CultureInfo.InvariantCulture, out var value)) amount = value;
+            currency = ReadString(money, "currency");
+        }
+        var metadata = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (root.TryGetProperty("metadata", out var meta) && meta.ValueKind == JsonValueKind.Object)
+            foreach (var name in new[] { "paymentId", "userId", "planId" })
+                if (ReadString(meta, name) is { } value) metadata[name] = value;
+
+        DateTimeOffset? expiry = null;
+        if (root.TryGetProperty("expires_at", out var rawExpiry) && rawExpiry.ValueKind != JsonValueKind.Null)
+        {
+            if (rawExpiry.ValueKind != JsonValueKind.String || !rawExpiry.TryGetDateTimeOffset(out var stamp))
+                throw new YooKassaException("ЮKassa вернула некорректный срок платежа.");
+            expiry = stamp;
+        }
+        return new YooKassaPayment(id, status, confirmationUrl, amount, currency, metadata, expiry);
     }
 
     private static string Truncate(string value, int max) =>

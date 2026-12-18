@@ -29,7 +29,7 @@ public class Payment_config : IEntityTypeConfiguration<PaymentEntity>
         builder.Property(x => x.ActivatedAt).IsRequired(false);
 
         // Один платёж ЮKassa — одна запись: по этому идентификатору вебхук находит строку.
-        builder.HasIndex(x => x.ProviderPaymentId).IsUnique();
+        builder.HasIndex(x => x.ProviderPaymentId).IsUnique().HasFilter("\"ProviderPaymentId\" <> ''");
         // Статус последнего платежа пользователя читается при поллинге и поддержкой.
         builder.HasIndex(x => x.UserId);
     }
