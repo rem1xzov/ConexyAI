@@ -312,13 +312,15 @@ public sealed class PreviewService : IPreviewService, IDisposable
     public async Task SweepAsync(CancellationToken ct)
     {
         await _operations.WaitAsync(ct);
-        try { await SweepCoreAsync(ct, retiring: false); }
+        try { await SweepCoreAsync(ct); }
         finally { ReleaseOperation(); }
     }
 
-    private async Task SweepCoreAsync(CancellationToken ct, bool retiring)
+    private async Task SweepCoreAsync(CancellationToken ct)
     {
-        if (!TryAcquireOwnership(create: !retiring && _options.Value.Enabled)) return;
+        // With no ownership marker this volume hasn't started a labelled preview yet.
+        // Leave Docker alone on fresh or disabled backends until a real preview is requested.
+        if (!TryAcquireOwnership(create: false)) return;
         HashSet<string> active;
         lock (_state)
         {
@@ -341,7 +343,7 @@ public sealed class PreviewService : IPreviewService, IDisposable
     {
         _retired = true;
         await _operations.WaitAsync(ct);
-        try { await SweepCoreAsync(ct, retiring: true); }
+        try { await SweepCoreAsync(ct); }
         finally { ReleaseOperation(); }
     }
 

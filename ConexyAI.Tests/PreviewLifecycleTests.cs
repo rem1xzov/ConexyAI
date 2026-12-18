@@ -22,6 +22,8 @@ internal static class PreviewLifecycleTests
     {
         using var fixture = new Fixture();
         using var previews = fixture.Service();
+        await previews.SweepAsync(default);
+        TestRegistry.Assert(fixture.Docker.ListCalls == 0, "a fresh deployment leaves Docker alone until it owns a preview");
         var chat = fixture.NewChat();
         var started = await previews.StartAsync(chat, "serve", 3000);
         TestRegistry.Assert(started.Success && started.Info != null, "preview starts");
@@ -172,6 +174,7 @@ internal static class PreviewLifecycleTests
     {
         public Dictionary<string, string> Containers { get; } = new(StringComparer.Ordinal);
         public bool Alive { get; set; } = true;
+        public int ListCalls { get; private set; }
         public bool AllowRemoval { get; set; } = true;
         public Func<string, CancellationToken, Task>? OnStart { get; set; }
 
@@ -187,8 +190,11 @@ internal static class PreviewLifecycleTests
         public Task<string> TailLogsAsync(string containerName, int lines, CancellationToken ct) => Task.FromResult("fake");
         public Task<bool> IsRunningAsync(string containerName, CancellationToken ct) =>
             Task.FromResult(Alive && Containers.ContainsKey(containerName));
-        public Task<IReadOnlyList<string>> ListOwnedPreviewsAsync(string scope, CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<string>>(Containers.Where(pair => pair.Value == scope).Select(pair => pair.Key).ToArray());
+        public Task<IReadOnlyList<string>> ListOwnedPreviewsAsync(string scope, CancellationToken ct)
+        {
+            ListCalls++;
+            return Task.FromResult<IReadOnlyList<string>>(Containers.Where(pair => pair.Value == scope).Select(pair => pair.Key).ToArray());
+        }
         public Task<bool> RemoveOwnedPreviewAsync(string scope, string containerName, CancellationToken ct)
         {
             if (!AllowRemoval) return Task.FromResult(false);
