@@ -3,24 +3,27 @@ import { useOperatorProfile } from '../../hooks/useOperatorProfile';
 import { PrivacyPolicy } from './PrivacyPolicy';
 import { PublicOffer } from './PublicOffer';
 import { RefundPolicy } from './RefundPolicy';
+import { RegistrationTerms } from './RegistrationTerms';
 
 // LEGAL_DOCS: добавлено 2026-09-25
 /**
- * Три правовых документа Сервиса, доступные по прямым адресам. Так как адреса хешевые, каждый
+ * Правовые документы Сервиса, доступные по прямым адресам. Так как адреса хешевые, каждый
  * документ можно открыть в новой вкладке, не теряя введённые данные и не сбрасывая состояние
  * модалок (тарифы, настройки, регистрация).
  */
-export type LegalDoc = 'privacy' | 'offer' | 'refund';
+export type LegalDoc = 'privacy' | 'offer' | 'refund' | 'registrationTerms';
 
 /** Адрес каждого документа — единственное место, где он объявлен; ссылки в UI ведут на `#/…`. */
 export const LEGAL_PATHS: Record<LegalDoc, string> = {
   privacy: '#/privacy',
   offer: '#/offer',
   refund: '#/refund',
+  registrationTerms: '#/registration-terms',
 };
 
 /** Разбирает текущий хеш маршрута в документ; `null`, если открыт не правовой раздел. */
 export function legalDocFromHash(hash: string): LegalDoc | null {
+  if (hash === LEGAL_PATHS.registrationTerms) return 'registrationTerms';
   if (hash.startsWith(LEGAL_PATHS.privacy)) return 'privacy';
   if (hash.startsWith(LEGAL_PATHS.offer)) return 'offer';
   if (hash.startsWith(LEGAL_PATHS.refund)) return 'refund';
@@ -69,6 +72,7 @@ export function LegalPage({ doc, onBack }: LegalPageProps) {
     );
   }
 
+  if (doc === 'registrationTerms') return <RegistrationTerms operator={operator} onBack={onBack} />;
   if (doc === 'offer') return <PublicOffer operator={operator} onBack={onBack} />;
   if (doc === 'refund') return <RefundPolicy operator={operator} onBack={onBack} />;
   return <PrivacyPolicy operator={operator} onBack={onBack} />;
