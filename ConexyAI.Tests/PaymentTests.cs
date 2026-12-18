@@ -9,6 +9,7 @@ using ConexyAI.Repository;
 using ConexyAI.Service;
 using ConexyAI.Service.Payments;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Npgsql;
@@ -572,7 +573,8 @@ internal static class PaymentTests
         new NpgsqlConnectionStringBuilder(AdminConnectionString()) { Database = databaseName }.ConnectionString;
 
     private static DbConexy NewNpgsqlContext(string databaseName) =>
-        new(new DbContextOptionsBuilder<DbConexy>().UseNpgsql(TestConnectionString(databaseName)).Options);
+        new(new DbContextOptionsBuilder<DbConexy>().UseNpgsql(TestConnectionString(databaseName))
+            .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning)).Options);
 
     // Skip-причина для тестов, которым нужен реальный Postgres из docker-compose.
     private static string? PostgresSkipReason()
