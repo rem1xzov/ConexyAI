@@ -9,13 +9,14 @@ namespace ConexyAI.Desktop.Tools;
 /// <summary>
 /// Инструменты ПК за пределами рабочей папки: фоновые процессы (dev-серверы, БД, docker), HTTP к localhost,
 /// скриншот страницы в браузере ПК, чтение файлов по всему диску (только чтение), копирование в проект,
-/// скачивание, установка и запуск программ. Чтение вне проекта — без подтверждения; всё, что меняет
-/// систему или запускает код, — с подтверждением.
+/// скачивание, установка и запуск программ. Чтение вне проекта требует отдельного подтверждения.
 /// </summary>
 public sealed class PcTools : IDisposable
 {
     private const int MaxHttpBody = 20_000;
     private const int MaxReadChars = 60_000;
+    private const int MaxReadFileBytes = 8 * 1024 * 1024;
+    private const int MaxCopyEntries = 5000;
     private const int MaxLogLines = 3000;
 
     private static readonly StringComparison Cmp =
@@ -461,74 +462,87 @@ public sealed class PcTools : IDisposable
         path = Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'));
         if (path.StartsWith('~'))
             path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), path[1..].TrimStart('\\', '/'));
-        if (!Path.IsPathRooted(path))
+        if (!Path.IsPathFullyQualified(path))
             throw new ToolException("Нужен абсолютный путь (например C:\\Users\\me\\AppData\\Local\\app\\log.txt). Для файлов проекта используй file_read.");
         return Path.GetFullPath(path);
     }
 
-    private bool IsInsideProject(string full) =>
-        full.Equals(_guard.Root, Cmp) || full.StartsWith(_guard.Root + Path.DirectorySeparatorChar, Cmp);
-
-    /// <summary>
-    /// Реальный путь: ссылки/junction в любом сегменте разворачиваются (как в PathGuard), чтобы «безобидная»
-    /// ссылка не вела в ~/.ssh и разрешение не выдавалось на имя ссылки.
-    /// </summary>
-    private static string RealPath(string full)
+    // Explicitly refuse filesystem indirection for these PC tools. Never grant access based on a
+    // displayed path that may point elsewhere; check existing components even for a new target.
+    private static void RejectLinks(string full)
     {
-        var root = Path.GetPathRoot(full) ?? string.Empty;
+        if (CommandPolicy.SecretPathReason(full) is { } secret)
+            throw new ToolException(secret);
+        var root = Path.GetPathRoot(full)!;
+        if (OperatingSystem.IsWindows() && (root.Length != 3 || root[1] != ':' || full.AsSpan(root.Length).Contains(':')))
+            throw new ToolException("Здесь принимаются только обычные пути на локальном диске.");
         var current = root;
         foreach (var part in full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
+            if (part.Equals(".env", StringComparison.OrdinalIgnoreCase)
+                || part.StartsWith(".env.", StringComparison.OrdinalIgnoreCase)
+                   && !part.EndsWith(".example", StringComparison.OrdinalIgnoreCase)
+                   && !part.EndsWith(".sample", StringComparison.OrdinalIgnoreCase)
+                || part.Equals(".update-signing-key.pem", StringComparison.OrdinalIgnoreCase))
+                throw new ToolException("Доступ к файлу с учётными данными запрещён.");
             current = Path.Combine(current, part);
-            FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
-            if (!info.Exists || info.LinkTarget is null)
-                continue;
-            if (info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
-                current = Path.GetFullPath(target.FullName);
+            if (new FileInfo(current).LinkTarget is not null)
+                throw new ToolException("Ссылки, точки перенаправления и устройства здесь не поддерживаются.");
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(current); }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return;
+            }
+
+            if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
+                throw new ToolException("Ссылки, точки перенаправления и устройства здесь не поддерживаются.");
         }
-        return Path.TrimEndingDirectorySeparator(current.Length == 0 ? full : current);
     }
 
-    // READ_OUTSIDE_FREE: добавлено 2026-12-13 — чтение вне проекта больше не спрашивает подтверждение:
-    // модель свободно читает логи и конфиги на ПК (как в DeepSeek Harness, где чтение не гейтится).
-    // Запрет остаётся только на места с ключами/учётными данными (SECRET_PATHS). Изменение вне проекта
-    // по-прежнему идёт через подтверждение (download_file / pc_copy_to_project / install_software / app_launch).
-    private void EnsureReadable(string full)
+    private async Task AllowReadAsync(string path, CancellationToken ct)
     {
-        var real = RealPath(full);
-        if (IsInsideProject(full) && IsInsideProject(real))
+        RejectLinks(path);
+        if (_guard.IsInsideRoot(path))
+        {
+            _guard.Resolve(path);
             return;
-        if (CommandPolicy.ForbiddenReason(full) is not null || CommandPolicy.SecretPathReason(real + Path.DirectorySeparatorChar) is not null)
-            throw new ToolException("Чтение этого места запрещено политикой (ключи, учётные данные).");
+        }
+
+        if (!await _approver.ApproveSensitiveAsync("Чтение вне проекта", path, _guard.Root, ct))
+            throw new ToolException("Пользователь не разрешил чтение вне рабочей папки.");
+        // The confirmation may have been open while the path changed.
+        RejectLinks(path);
     }
 
-    public ToolResult ListDir(ToolArgs args)
+    public async Task<ToolResult> ListDirAsync(ToolArgs args, CancellationToken ct)
     {
         var dir = Absolute(args.Required("path", "pc_list_dir"));
+        var pattern = args.Str("pattern") is { Length: > 0 } p ? p : "*";
+        if (pattern is "." or ".." || pattern.Contains('/') || pattern.Contains('\\') || pattern.Contains(':'))
+            return ToolResult.Fail("Укажите шаблон имени файла без пути.");
+        await AllowReadAsync(dir, ct);
         if (!Directory.Exists(dir))
             return ToolResult.Fail($"Папка не найдена: {dir}");
-        EnsureReadable(dir);
 
-        var pattern = args.Str("pattern") is { Length: > 0 } p ? p : "*";
         var sb = new StringBuilder(dir).AppendLine();
         var count = 0;
-        try
+        var entries = Directory.EnumerateDirectories(dir).Select(path => (Path: path, Directory: true))
+            .Concat(Directory.EnumerateFiles(dir, pattern).Select(path => (Path: path, Directory: false)))
+            .Take(501);
+        foreach (var (path, directory) in entries)
         {
-            foreach (var d in Directory.EnumerateDirectories(dir, "*").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            ct.ThrowIfCancellationRequested();
+            if (++count > 500) { sb.AppendLine("  … (обрезано на 500)"); break; }
+            try { RejectLinks(path); }
+            catch (ToolException) { continue; }
+            if (directory)
+                sb.AppendLine($"  [dir]  {Path.GetFileName(path)}/");
+            else
             {
-                if (++count > 500) break;
-                sb.AppendLine($"  [dir]  {Path.GetFileName(d)}/");
-            }
-            foreach (var f in Directory.EnumerateFiles(dir, pattern).OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
-            {
-                if (++count > 500) { sb.AppendLine("  … (обрезано на 500)"); break; }
-                var info = new FileInfo(f);
+                var info = new FileInfo(path);
                 sb.AppendLine($"  {info.Length,10:N0}  {info.LastWriteTime:yyyy-MM-dd HH:mm}  {info.Name}");
             }
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            return ToolResult.Fail("Нет доступа: " + ex.Message);
         }
         return ToolResult.Ok(sb.ToString().TrimEnd());
     }
@@ -536,99 +550,136 @@ public sealed class PcTools : IDisposable
     public async Task<ToolResult> ReadFileAsync(ToolArgs args, CancellationToken ct)
     {
         var file = Absolute(args.Required("path", "pc_read_file"));
+        await AllowReadAsync(file, ct);
         if (!File.Exists(file))
             return ToolResult.Fail($"Файл не найден: {file}");
-        EnsureReadable(file);
 
-        // Логи часто держит открытыми их программа — читаем с общим доступом.
-        string[] lines;
-        await using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        const string tooLarge = "Файл больше 8 МиБ. Выберите меньший журнал или выгрузите нужный фрагмент.";
+        var text = new StringBuilder();
+        await using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
+                         bufferSize: 4096, useAsync: true))
         using (var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
         {
-            var text = await reader.ReadToEndAsync(ct);
-            if (text.Contains('\0'))
-                return ToolResult.Fail("Файл бинарный — текст не прочитать. Скопируй его в проект (pc_copy_to_project), если он нужен.");
-            lines = text.Replace("\r\n", "\n").Split('\n');
-        }
-
-        IEnumerable<(string Line, int No)> selected = lines.Select((l, i) => (l, i + 1));
-        if (args.Int("tail_lines") is { } tail and > 0)
-            selected = selected.Skip(Math.Max(0, lines.Length - tail));
-        else
-            selected = selected.Skip(Math.Max(0, (args.Int("offset") ?? 1) - 1)).Take(Math.Clamp(args.Int("limit") ?? 2000, 1, 10000));
-
-        var sb = new StringBuilder();
-        foreach (var (line, no) in selected)
-        {
-            sb.Append(no.ToString().PadLeft(6)).Append('\t').AppendLine(line);
-            if (sb.Length > MaxReadChars)
+            if (stream.Length > MaxReadFileBytes)
+                return ToolResult.Fail(tooLarge);
+            var buffer = new char[4096];
+            int count;
+            while ((count = await reader.ReadAsync(buffer.AsMemory(), ct)) != 0)
             {
-                sb.AppendLine($"[… обрезано; всего строк: {lines.Length}. Используй offset/limit или tail_lines]");
-                break;
+                if (stream.Position > MaxReadFileBytes || text.Length + count > MaxReadFileBytes)
+                    return ToolResult.Fail(tooLarge);
+                if (Array.IndexOf(buffer, '\0', 0, count) >= 0)
+                    return ToolResult.Fail("Файл бинарный — текст не прочитать.");
+                text.Append(buffer, 0, count);
             }
         }
-        return ToolResult.Ok($"{file} ({lines.Length} строк)\n{sb}");
+
+        return FormatRead(file, text.ToString(), args);
+    }
+
+    private static ToolResult FormatRead(string file, string text, ToolArgs args)
+    {
+        // Count lines without allocating a proportional array, and copy only the requested text.
+        var total = 1;
+        foreach (var character in text)
+            if (character == '\n') total++;
+        var tail = args.Int("tail_lines") is { } requestedTail and > 0
+            ? Math.Clamp(requestedTail, 1, 10000)
+            : 0;
+        var first = tail > 0 ? Math.Max(1, total - tail + 1) : Math.Max(1, args.Int("offset") ?? 1);
+        var limit = tail > 0 ? tail : Math.Clamp(args.Int("limit") ?? 2000, 1, 10000);
+        var output = new StringBuilder();
+        var cursor = 0;
+        for (var line = 1; line <= total && line - first < limit; line++)
+        {
+            var next = text.IndexOf('\n', cursor);
+            if (next < 0) next = text.Length;
+            if (line >= first)
+            {
+                var end = next > cursor && text[next - 1] == '\r' ? next - 1 : next;
+                output.Append(line.ToString().PadLeft(6)).Append('\t');
+                var remaining = Math.Max(0, MaxReadChars - output.Length);
+                var count = Math.Min(remaining, end - cursor);
+                output.Append(text, cursor, count).AppendLine();
+                if (count < end - cursor || output.Length >= MaxReadChars)
+                {
+                    output.AppendLine("[… обрезано; используйте offset/limit или tail_lines]");
+                    break;
+                }
+            }
+
+            cursor = next + 1;
+        }
+        return ToolResult.Ok($"{file} ({total} строк)\n{output}");
     }
 
     public async Task<ToolResult> CopyToProjectAsync(ToolArgs args, CancellationToken ct)
     {
         var source = Absolute(args.Required("source", "pc_copy_to_project"));
-        var destination = _guard.ResolveForWrite(args.Required("destination", "pc_copy_to_project"));
-        var isDir = Directory.Exists(source);
-        if (!isDir && !File.Exists(source))
+        var destination = _guard.ResolveForWrite(args.Required("destination", "pc_copy_to_project"), snapshot: false);
+        RejectLinks(source);
+        RejectLinks(destination);
+        var isDirectory = Directory.Exists(source);
+        if (!isDirectory && !File.Exists(source))
             return ToolResult.Fail($"Не найдено: {source}");
-        if (CommandPolicy.ForbiddenReason(source) is not null
-            || CommandPolicy.SecretPathReason(RealPath(source) + Path.DirectorySeparatorChar) is not null)
-            return ToolResult.Fail("Копирование этого места запрещено политикой (ключи, учётные данные).");
-
-        await Require("Копирование в проект", $"{source}\n→ {_guard.Relative(destination)}", ct);
-
-        if (isDir)
-        {
-            var copied = 0;
-            foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
-            {
-                var target = Path.Combine(destination, Path.GetRelativePath(source, file));
-                _guard.BeforeWrite?.Invoke(target);
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.Copy(file, target, overwrite: true);
-                if (++copied > 5000)
-                    return ToolResult.Fail("Слишком много файлов (> 5000) — скопировано частично.");
-            }
-            return ToolResult.Ok($"Скопировано файлов: {copied} → {_guard.Relative(destination)}");
-        }
-
-        if (Directory.Exists(destination))
-        {
+        if (!isDirectory && Directory.Exists(destination))
             destination = Path.Combine(destination, Path.GetFileName(source));
-            _guard.BeforeWrite?.Invoke(destination);
+        if (source.Equals(destination, Cmp) || (isDirectory && destination.StartsWith(source + Path.DirectorySeparatorChar, Cmp)))
+            return ToolResult.Fail("Нельзя копировать файл на себя или папку в саму себя.");
+
+        var files = new List<(string Source, string Target)>();
+        void AddFile(string path, string target)
+        {
+            ct.ThrowIfCancellationRequested();
+            RejectLinks(path);
+            var checkedTarget = _guard.ResolveForWrite(target, snapshot: false);
+            RejectLinks(checkedTarget);
+            files.Add((path, checkedTarget));
         }
-        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        File.Copy(source, destination, overwrite: true);
-        return ToolResult.Ok($"Скопировано → {_guard.Relative(destination)} ({new FileInfo(destination).Length:N0} байт)");
+
+        if (isDirectory)
+        {
+            var dirs = new Stack<string>();
+            dirs.Push(source);
+            var count = 0;
+            while (dirs.TryPop(out var dir))
+            {
+                ct.ThrowIfCancellationRequested();
+                RejectLinks(dir);
+                foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (++count > MaxCopyEntries)
+                        return ToolResult.Fail($"Слишком много объектов (> {MaxCopyEntries}); ничего не скопировано.");
+                    RejectLinks(entry);
+                    if (Directory.Exists(entry))
+                    {
+                        dirs.Push(entry);
+                        continue;
+                    }
+                    AddFile(entry, Path.Combine(destination, Path.GetRelativePath(source, entry)));
+                }
+            }
+        }
+        else
+            AddFile(source, destination);
+
+        if (!await _approver.ApproveSensitiveAsync("Копирование в проект",
+                $"{source}\n→ {_guard.Relative(destination)} ({files.Count} файлов)", _guard.Root, ct))
+            return ToolResult.Fail("Пользователь отклонил копирование.");
+
+        foreach (var (input, target) in files)
+        {
+            ct.ThrowIfCancellationRequested();
+            RejectLinks(input);
+            RejectLinks(target);
+            _guard.ResolveForWrite(target);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            RejectLinks(target);
+            File.Copy(input, target, overwrite: true);
+        }
+        return ToolResult.Ok($"Скопировано файлов: {files.Count} → {_guard.Relative(destination)}");
     }
-
-    // ── Скачивание и установка ──────────────────────────────────────────────
-
-    // DOWNLOAD_RESUME: добавлено 2026-12-07 — скачивание больших файлов (модели, архивы) обрывалось:
-    // жёсткий таймаут 30 минут и запись только внутри проекта. Клиент — с редиректами (GitHub/CDN),
-    // таймаутом 6 часов на попытку и докачкой `Range` с места обрыва; до 3 повторов на сетевые сбои.
-    private const int DownloadRetries = 3;
-
-    /// <summary>
-    /// Клиент скачивания: редиректы включены (иначе ссылка на релиз не отдаёт файл), длинный таймаут —
-    /// не 30 минут, как у коротких HTTP-запросов; прокси берётся системный, как и у остальных запросов.
-    /// </summary>
-    private static HttpClient CreateDownloadClient()
-    {
-        var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = true }) { Timeout = TimeSpan.FromHours(6) };
-        // Часть CDN (в т.ч. GitHub) отдаёт 403 без User-Agent — представляемся обычным клиентом.
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (compatible; ConexyAI)");
-        return http;
-    }
-
-    private static bool IsTransientDownloadError(Exception ex) =>
-        ex is HttpRequestException or IOException;
 
     public async Task<ToolResult> DownloadAsync(ToolArgs args, CancellationToken ct)
     {

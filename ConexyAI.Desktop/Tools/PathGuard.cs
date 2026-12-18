@@ -56,7 +56,9 @@ public sealed class PathGuard
     }
 
     /// <summary>Разрешает путь для записи: дополнительно запрещает трогать служебную папку .git.</summary>
-    public string ResolveForWrite(string? path)
+    public string ResolveForWrite(string? path) => ResolveForWrite(path, snapshot: true);
+
+    internal string ResolveForWrite(string? path, bool snapshot)
     {
         if (UnsafeReason is not null)
             throw new ToolException(
@@ -68,7 +70,8 @@ public sealed class PathGuard
             .Any(part => part.Equals(".git", Cmp)))
             throw new ToolException("Запись внутрь .git запрещена.");
 
-        BeforeWrite?.Invoke(full);
+        if (snapshot)
+            BeforeWrite?.Invoke(full);
         return full;
     }
 

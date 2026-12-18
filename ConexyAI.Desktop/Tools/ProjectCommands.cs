@@ -1,15 +1,13 @@
 namespace ConexyAI.Desktop.Tools;
 
 /// <summary>
-/// run_tests / get_diagnostics: тип проекта определяется по файлам в корне, команда строится самим
-/// клиентом (поэтому без подтверждения). Явная 'command' от модели идёт через обычный гейт bash.
-/// BUILD_FILES_GUARD: но сами команды запускают скрипты проекта (scripts в package.json, цели MSBuild,
-/// Makefile, conftest.py…). Если агент в этом сеансе менял такие файлы, запуск — только с подтверждения.
+/// run_tests / get_diagnostics: явная команда идёт через обычный гейт оболочки.
+/// Определённая клиентом команда запускает код проекта, поэтому также требует разрешения.
 /// </summary>
 public static class ProjectCommands
 {
     public static async Task<ToolResult> RunAsync(string root, ShellTool shell, ToolArgs args, bool test, CancellationToken ct,
-        bool requireApproval = false, Action? onApproved = null)
+        bool buildFilesTouched = false, Action? onApproved = null)
     {
         if (args.Str("command") is { Length: > 0 } explicitCommand)
             return await shell.RunAsync(args, test ? "run_tests" : "get_diagnostics", ct);
@@ -17,23 +15,22 @@ public static class ProjectCommands
         // STATIC_WEB: статический сайт/PWA без манифеста сборки — тестов нет, но синтаксис JS/JSON и
         // PWA-файлы проверить можно (и поведение — отдельно через web_verify).
         var detected = Detect(root, test);
-        if (detected is null && StaticWebProject.IsStaticWeb(root))
-            return await StaticWebProject.RunChecksAsync(root, shell, test, ct);
-
-        var command = detected
+        var staticWeb = detected is null && StaticWebProject.IsStaticWeb(root);
+        var command = detected ?? (staticWeb ? "Проверка синтаксиса JavaScript и файлов PWA" : null)
                       ?? throw new ToolException(
                           "Не удалось определить тип проекта (нет .sln/.csproj, package.json, pyproject.toml/requirements.txt, " +
                           "Cargo.toml, go.mod, pytest-тестов test_*.py и HTML-страниц). Передай явную 'command'.");
 
-        if (requireApproval)
-        {
-            if (!await shell.ApproveAsync(test ? "Запуск тестов" : "Сборка/диагностика",
-                    $"{command}\n(в этом сеансе агент менял файлы сборки/тестов — скрипты проекта выполнят его код)", ct))
-                return ToolResult.Fail("Пользователь отклонил запуск: агент менял файлы сборки/тестов. Не повторяй; спроси, что делать.");
-            onApproved?.Invoke();
-        }
+        var context = buildFilesTouched
+            ? "Агент менял файлы сборки/тестов; команда может выполнить код проекта."
+            : "Команда может выполнить код проекта и его зависимостей.";
+        if (!await shell.ApproveAsync(test ? "Запуск тестов" : "Сборка/диагностика", $"{command}\n{context}", ct))
+            return ToolResult.Fail("Пользователь отклонил запуск. Не повторяй; спроси, что делать.");
+        onApproved?.Invoke();
 
-        return await shell.RunTrustedAsync(command, timeoutSeconds: 1800, ct);
+        return staticWeb
+            ? await StaticWebProject.RunChecksAsync(root, shell, test, ct)
+            : await shell.RunTrustedAsync(command, timeoutSeconds: 1800, ct);
     }
 
     private static readonly HashSet<string> BuildFileNames = new(StringComparer.OrdinalIgnoreCase)

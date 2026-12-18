@@ -341,12 +341,12 @@ public class ConexyAgentRunner : IConexyAgentRunner
                 steps = new { type = "array", description = "Шаги проверки по порядку (до 15). Пример: [{\"action\":\"fill\",\"selector\":\"#name\",\"value\":\"Роза\"},{\"action\":\"click\",\"selector\":\"#add\"},{\"action\":\"expect_count\",\"selector\":\".plant-card\",\"count\":1}]", items = new { type = "object", description = "Действие: click / fill / press / expect_text / expect_visible / expect_count / expect_value / expect_url" } },
                 timeout_seconds = new { type = "integer", description = "Общий таймаут проверки (по умолчанию 60, макс 180)" }
             }, required = new[] { "url" } }),
-        Function("pc_list_dir", "Содержимое любой папки на ПК (абсолютный путь, например C:\\Users\\me\\Downloads). Только чтение, без подтверждения.",
+        Function("pc_list_dir", "Содержимое любой папки на ПК (абсолютный путь, например C:\\Users\\me\\Downloads). Только чтение; вне проекта нужно одноразовое подтверждение.",
             new { type = "object", properties = new {
                 path = new { type = "string" },
                 pattern = new { type = "string", description = "Фильтр, например *.log" }
             }, required = new[] { "path" } }),
-        Function("pc_read_file", "Читает текстовый файл в любом месте ПК (логи, конфиги). Только чтение, без подтверждения. Для больших логов используй tail_lines.",
+        Function("pc_read_file", "Читает текстовый файл в любом месте ПК (логи, конфиги). Только чтение; вне проекта нужно одноразовое подтверждение. Файл до 8 МиБ; tail_lines ограничивает вывод.",
             new { type = "object", properties = new {
                 path = new { type = "string" },
                 tail_lines = new { type = "integer", description = "Только последние N строк" },

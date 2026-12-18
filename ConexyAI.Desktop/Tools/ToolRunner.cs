@@ -99,7 +99,8 @@ public sealed class ToolRunner
                     : ToolResult.Fail("turn_diff: неизвестна задача.");
             if (tool == "ask_user")
                 return await AskUserAsync(args, ct);
-            if (PlanMode && PlanBlockReason(tool, args, _guard.Root) is { } blocked)
+            var planMode = PlanMode;
+            if (planMode && PlanBlockReason(tool, args) is { } blocked)
                 return ToolResult.Fail(blocked);
             // EDIT_AFTER_READ + BASH_FILE_OPS: проверки до выполнения — правка непрочитанного файла
             // и файловые операции через оболочку отклоняются с точным следующим шагом.
@@ -127,7 +128,7 @@ public sealed class ToolRunner
 
             // HOOKS: PreToolUse может заблокировать вызов до любых действий и добавить контекст.
             string? hookContext = null;
-            if (_hooks is { Enabled: true } && tool is not ("project_rules" or "turn_diff"))
+            if (!planMode && _hooks is { Enabled: true } && tool is not ("project_rules" or "turn_diff"))
             {
                 if (await _hooks.BeforeAsync(tool, argumentsJson, ct) is { } hookDecision)
                 {
@@ -174,7 +175,7 @@ public sealed class ToolRunner
                 "window_keys" => await _windows.KeysAsync(args, ct),
                 // PC_CONTROL: мышь, клавиатура, запуск программ — как человек за компьютером.
                 _ when ComputerTools.IsComputerTool(tool) => await _computer.RunAsync(tool, args, ct),
-                "pc_list_dir" => _pc.ListDir(args),
+                "pc_list_dir" => await _pc.ListDirAsync(args, ct),
                 "pc_read_file" => await _pc.ReadFileAsync(args, ct),
                 "pc_copy_to_project" => await _pc.CopyToProjectAsync(args, ct),
                 "download_file" => await _pc.DownloadAsync(args, ct),
@@ -196,7 +197,7 @@ public sealed class ToolRunner
                 result = result with { Output = hookContext.Trim() + "\n\n" + result.Output };
 
             // HOOKS: PostToolUse/PostToolUseFailure может дописать модели замечание.
-            if (_hooks is { Enabled: true } && tool is not ("project_rules" or "turn_diff"))
+            if (!planMode && _hooks is { Enabled: true } && tool is not ("project_rules" or "turn_diff"))
             {
                 try
                 {
@@ -244,35 +245,22 @@ public sealed class ToolRunner
             : ToolResult.Ok("Ответ пользователя: " + answer);
     }
 
-    private static readonly HashSet<string> PlanWriteTools = new(StringComparer.Ordinal)
+    // PLAN_MODE: no shell, project/extension code, external services, or device actions.
+    // Unknown tools are denied until explicitly approved for read-only mode.
+    private static readonly HashSet<string> PlanReadTools = new(StringComparer.Ordinal)
     {
-        "file_write", "file_patch", "apply_patch", "file_write_bytes", "bg_start", "install_software",
-        "download_file", "pc_copy_to_project", "window_keys", "app_launch",
-        "computer_click", "computer_move", "computer_drag", "computer_scroll", "computer_type", "computer_key", "computer_open",
+        "file_read", "file_read_bytes", "workspace_list_files", "repo_map", "grep", "glob",
     };
 
-    /// <summary>Почему инструмент запрещён в режиме плана (null — разрешён: чтение, поиск, просмотр).</summary>
-    private static string? PlanBlockReason(string tool, ToolArgs args, string root)
-    {
-        const string why = "РЕЖИМ ПЛАНА: изменения запрещены. Ничего не меняй — изучи проект и опиши этот шаг в плане.";
-        if (PlanWriteTools.Contains(tool))
-            return why;
-        if (tool == "str_replace_editor" && args.Str("command") != "view")
-            return why;
-        if (tool is "bash" or "terminal_exec" or "cmd_exec" && !CommandPolicy.IsReadOnly(args.Str("command") ?? string.Empty, root))
-            return why + " В плане разрешены только команды чтения (ls, cat, git status/log/diff).";
-        if (tool.StartsWith("local__", StringComparison.Ordinal)
-            && !(tool.StartsWith("local__google__", StringComparison.Ordinal) || tool.StartsWith("local__mail__", StringComparison.Ordinal))
-            || tool.EndsWith("_send", StringComparison.Ordinal) || tool.EndsWith("__send", StringComparison.Ordinal)
-            || tool.EndsWith("attachment", StringComparison.Ordinal) || tool.EndsWith("drive_download", StringComparison.Ordinal))
-            return why;
-        return null;
-    }
+    private static string? PlanBlockReason(string tool, ToolArgs args) =>
+        PlanReadTools.Contains(tool) || (tool == "str_replace_editor" && args.Str("command") == "view")
+            ? null
+            : "РЕЖИМ ПЛАНА: разрешено только чтение в рабочей папке. Для команд и других действий отключите режим плана.";
 
     private Task<ToolResult> RunProjectAsync(ToolArgs args, bool test, CancellationToken ct)
     {
         var touched = _buildFilesTouched || ProjectCommands.Fingerprint(_guard.Root) != _buildFingerprint;
-        return ProjectCommands.RunAsync(_guard.Root, _shell, args, test, ct, requireApproval: touched, onApproved: () =>
+        return ProjectCommands.RunAsync(_guard.Root, _shell, args, test, ct, buildFilesTouched: touched, onApproved: () =>
         {
             // Пользователь видел текущее состояние — следующая правка файлов сборки снова потребует вопроса.
             _buildFilesTouched = false;

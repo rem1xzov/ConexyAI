@@ -14,7 +14,7 @@ internal static class DesktopToolHarnessTests
     {
         TestRegistry.Add("desktop tools: files, search and editors", FilesAsync);
         TestRegistry.Add("desktop tools: shell, background processes and project commands", ShellAsync);
-        TestRegistry.Add("desktop tools: pc_* tools reach outside the project", PcAsync);
+        TestRegistry.Add("desktop tools: pc file approval, bounded reads and nested copy", PcAsync);
         TestRegistry.Add("desktop tools: service tools and guards (paths, unknown tools, plan mode)", GuardsAsync);
         TestRegistry.Add("desktop tools: static site syntax and PWA checks", StaticWebAsync);
         TestRegistry.Add("desktop tools: re-reading the same file is stopped until an edit", ReadLoopAsync);
@@ -49,10 +49,10 @@ internal static class DesktopToolHarnessTests
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "conexy_tools_" + Guid.NewGuid().ToString("N"));
         public DesktopToolRunner Runner { get; }
 
-        public Harness()
+        public Harness(ICommandApprover? approver = null)
         {
             Directory.CreateDirectory(Root);
-            Runner = new DesktopToolRunner(Root, new AutoApprover(), _ => { });
+            Runner = new DesktopToolRunner(Root, approver ?? new AutoApprover(), _ => { });
         }
 
         public async Task<string> Ok(string tool, object args, Func<string, bool>? check = null)
@@ -126,16 +126,39 @@ internal static class DesktopToolHarnessTests
     private static async Task PcAsync()
     {
         using var h = new Harness();
-        var outside = Path.Combine(Path.GetTempPath(), "conexy_outside_" + Guid.NewGuid().ToString("N") + ".txt");
-        File.WriteAllText(outside, "outside");
+        using var deny = new Harness(new ConexyAI.Desktop.HeadlessApprover(auto: true));
+        var outsideDir = Path.Combine(Path.GetTempPath(), "conexy_outside_" + Guid.NewGuid().ToString("N"));
+        var outside = Path.Combine(outsideDir, "sub", "readme.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(outside)!);
+        File.WriteAllText(outside, "alpha\r\nbeta\r\ngamma");
         try
         {
-            await h.Ok("pc_list_dir", new { path = Path.GetDirectoryName(outside) });
-            await h.Ok("pc_read_file", new { path = outside }, o => o.Contains("outside"));
-            await h.Ok("pc_copy_to_project", new { source = outside, destination = "copied.txt" });
-            Assert(File.ReadAllText(Path.Combine(h.Root, "copied.txt")) == "outside", "pc_copy_to_project must copy the content");
+            await deny.Fail("pc_list_dir", new { path = outsideDir });
+            await deny.Fail("pc_read_file", new { path = outside });
+            await deny.Fail("pc_copy_to_project", new { source = outside, destination = "not-copied.txt" });
+            Assert(!File.Exists(Path.Combine(deny.Root, "not-copied.txt")), "copy requires explicit approval");
+
+            await h.Ok("pc_list_dir", new { path = outsideDir });
+            await h.Ok("pc_read_file", new { path = outside, offset = 2, limit = 1 },
+                o => o.Contains("beta") && !o.Contains("alpha") && !o.Contains("gamma"));
+            await h.Ok("pc_read_file", new { path = outside, tail_lines = 2 },
+                o => o.Contains("beta") && o.Contains("gamma") && !o.Contains("alpha"));
+            await h.Ok("pc_copy_to_project", new { source = outsideDir, destination = "copied" });
+            var copied = Path.Combine(h.Root, "copied", "sub", "readme.txt");
+            Assert(File.ReadAllText(copied) == File.ReadAllText(outside), "copy preserves ordinary nested files");
+
+            var large = Path.Combine(h.Root, "large.log");
+            using (var stream = File.Create(large)) stream.SetLength(9 * 1024 * 1024);
+            var outcome = await h.Run("pc_read_file", new { path = large });
+            Assert(outcome.IsError && outcome.Output.Contains("8 МиБ"), "oversized logs are refused before reading");
+            var longLine = Path.Combine(h.Root, "single.log");
+            File.WriteAllText(longLine, new string('x', 100_000));
+            await h.Ok("pc_read_file", new { path = longLine }, o => o.Length < 61_000 && o.Contains("обрезано"));
+
+            File.WriteAllText(Path.Combine(deny.Root, "ordinary.txt"), "readable");
+            await deny.Ok("pc_read_file", new { path = Path.Combine(deny.Root, "ordinary.txt") }, o => o.Contains("readable"));
         }
-        finally { File.Delete(outside); }
+        finally { Directory.Delete(outsideDir, true); }
     }
 
     // APP_LAUNCH: классификатор цели общий с computer_open — проверяем, что опасные формы отклоняются,
@@ -266,6 +289,12 @@ internal static class DesktopToolHarnessTests
         h.Runner.PlanMode = true;
         await h.Fail("file_write", new { path = "plan.txt", content = "x" });
         await h.Fail("bash", new { command = "rm AGENTS.md" });
+        var commands = new[] { "run_tests", "get_diagnostics", "http_request", "bg_stop" };
+        foreach (var command in commands)
+        {
+            var result = await h.Run(command, new { });
+            Assert(result.IsError && result.Output.Contains("РЕЖИМ ПЛАНА"), command + " must stop at the plan gate");
+        }
         await h.Ok("file_read", new { path = "AGENTS.md" }, o => o.Contains("rule"));
         Assert(!File.Exists(Path.Combine(h.Root, "plan.txt")), "plan mode must not write files");
     }
