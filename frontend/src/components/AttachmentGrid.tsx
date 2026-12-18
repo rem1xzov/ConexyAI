@@ -12,15 +12,9 @@ function originalLoader(attachment: MessageAttachment): () => Promise<Blob | und
   return () => (attachment.originalId ? loadOriginal(attachment.originalId) : Promise.resolve(undefined));
 }
 
-// ATTACHMENT_GRID: добавлено 2026-09-22 — раньше каждое вложение рендерилось отдельной
-// полноширинной строкой, и сообщение с 4 фото растягивалось на весь экран. Теперь раскладка
-// считается по количеству картинок: 1 / 2 (в ряд) / 3-4 (2x2) / 5+ (2x2 + оверлей "+N").
-
-/** Сколько плиток рисуется, прежде чем остальные сворачиваются в оверлей "+N". */
-const MAX_TILES = 4;
-
-interface AttachmentGridProps {
+interface SentAttachmentRailProps {
   attachments: MessageAttachment[];
+  isMobile: boolean;
 }
 
 interface ViewerPosition {
@@ -29,12 +23,6 @@ interface ViewerPosition {
   top: number;
   rail: HTMLDivElement | null;
   left: number;
-}
-
-function imageLayoutModifier(imageCount: number): string {
-  if (imageCount === 1) return 'attachment-grid--single';
-  if (imageCount === 2) return 'attachment-grid--duo';
-  return 'attachment-grid--quad';
 }
 
 // I18N_L2: добавлено 2026-09-24 — единицы размера («B/KB/MB») переводятся (Б/КБ/МБ).
@@ -213,17 +201,8 @@ function Lightbox({ images, index, onClose, onNavigate }: LightboxProps) {
   );
 }
 
-/** Existing desktop grid, unchanged in placement and layout. */
-export function AttachmentGrid(props: AttachmentGridProps) {
-  return <Attachments {...props} />;
-}
-
-/** Compact sent media, rendered as a sibling above a chat bubble on mobile. */
-export function SentAttachmentRail(props: AttachmentGridProps) {
-  return <Attachments {...props} rail />;
-}
-
-function Attachments({ attachments, rail = false }: AttachmentGridProps & { rail?: boolean }) {
+/** Compact media rendered above the message bubble on every screen. */
+export function SentAttachmentRail({ attachments, isMobile }: SentAttachmentRailProps) {
   const { t } = useTranslation();
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -260,107 +239,56 @@ function Attachments({ attachments, rail = false }: AttachmentGridProps & { rail
   }
 
   const images = attachments.filter((a) => Boolean(a.previewUrl));
-  const files = attachments.filter((a) => !a.previewUrl);
 
   if (attachments.length === 0) return null;
 
-  const tiles = images.slice(0, MAX_TILES);
-  const hiddenCount = images.length - tiles.length;
-  const singleDocument = attachments.length === 1 && files.length === 1;
+  const singleDocument = attachments.length === 1 && images.length === 0;
   let railImageIndex = 0;
 
   return (
     <>
-      {rail && (
-        <div className={`sent-attachments${singleDocument ? ' sent-attachments--single-document' : ''}`}>
-          <div className="sent-attachments__rail" ref={railRef} data-no-drawer-swipe>
-            {attachments.map((attachment, i) => {
-              const key = `${attachment.originalId ?? attachment.fileName}-${i}`;
-              if (attachment.previewUrl) {
-                const imageIndex = railImageIndex++;
-                return (
-                  <button
-                    type="button"
-                    key={key}
-                    className="sent-attachments__photo"
-                    title={attachment.fileName}
-                    aria-label={`${t('attachment.view')}: ${attachment.fileName}`}
-                    onClick={(event) => openViewer(imageIndex, event)}
-                  >
-                    <img src={attachment.previewUrl} alt={attachment.fileName} loading="lazy" decoding="async" draggable={false} />
-                  </button>
-                );
-              }
-              const size = formatSize(attachment.sizeBytes, t);
-              const extension = /\.([a-z\d]{1,8})$/i.exec(attachment.fileName)?.[1]?.toUpperCase();
-              const details = [extension, size].filter(Boolean).join(' · ');
+      <div className={`sent-attachments${!isMobile ? ' sent-attachments--desktop' : ''}${singleDocument ? ' sent-attachments--single-document' : ''}`}>
+        <div className="sent-attachments__rail" ref={railRef} data-no-drawer-swipe>
+          {attachments.map((attachment, i) => {
+            const key = `${attachment.originalId ?? attachment.fileName}-${i}`;
+            if (attachment.previewUrl) {
+              const imageIndex = railImageIndex++;
               return (
                 <button
                   type="button"
                   key={key}
-                  className="sent-attachments__document"
+                  className="sent-attachments__photo"
                   title={attachment.fileName}
-                  aria-label={t('attachment.openFile', { name: attachment.fileName })}
-                  onClick={() => void openFile(attachment)}
+                  aria-label={`${t('attachment.view')}: ${attachment.fileName}`}
+                  onClick={(event) => openViewer(imageIndex, event)}
                 >
-                  <span className="sent-attachments__file-icon" aria-hidden="true"><FileIcon size={16} /></span>
-                  <span className="sent-attachments__file-text">
-                    <span className="sent-attachments__file-name" dir="auto">{attachment.fileName}</span>
-                    {details && <span className="sent-attachments__file-details">{details}</span>}
-                  </span>
+                  <img src={attachment.previewUrl} alt={attachment.fileName} loading="lazy" decoding="async" draggable={false} />
                 </button>
               );
-            })}
-          </div>
-          {fileError && <div className="attachment-files__error" role="status">{fileError}</div>}
-        </div>
-      )}
-      {!rail && tiles.length > 0 && (
-        <div className={`attachment-grid ${imageLayoutModifier(tiles.length)}`}>
-          {tiles.map((image, i) => {
-            const isLastTile = i === tiles.length - 1;
-            const showOverlay = isLastTile && hiddenCount > 0;
+            }
+            const size = formatSize(attachment.sizeBytes, t);
+            const extension = /\.([a-z\d]{1,8})$/i.exec(attachment.fileName)?.[1]?.toUpperCase();
+            const details = [extension, size].filter(Boolean).join(' · ');
             return (
               <button
                 type="button"
-                key={`${image.fileName}-${i}`}
-                className="attachment-grid__cell"
-                title={image.fileName}
-                aria-label={t('attachment.view')}
-                onClick={(event) => openViewer(i, event)}
+                key={key}
+                className="sent-attachments__document"
+                title={attachment.fileName}
+                aria-label={t('attachment.openFile', { name: attachment.fileName })}
+                onClick={() => void openFile(attachment)}
               >
-                <img className="attachment-grid__img" src={image.previewUrl} alt={image.fileName} />
-                {showOverlay && (
-                  <span className="attachment-grid__more">+{hiddenCount}</span>
-                )}
+                <span className="sent-attachments__file-icon" aria-hidden="true"><FileIcon size={16} /></span>
+                <span className="sent-attachments__file-text">
+                  <span className="sent-attachments__file-name" dir="auto">{attachment.fileName}</span>
+                  {details && <span className="sent-attachments__file-details">{details}</span>}
+                </span>
               </button>
             );
           })}
         </div>
-      )}
-
-      {!rail && files.length > 0 && (
-        <div className="attachment-files">
-          {files.map((file, i) => {
-            const size = formatSize(file.sizeBytes, t);
-            return (
-              <button
-                type="button"
-                key={`${file.fileName}-${i}`}
-                className="attachment-files__chip"
-                title={file.fileName}
-                aria-label={t('attachment.openFile', { name: file.fileName })}
-                onClick={() => void openFile(file)}
-              >
-                <FileIcon size={14} />
-                <span className="attachment-files__name">{file.fileName}</span>
-                {size && <span className="attachment-files__size">{size}</span>}
-              </button>
-            );
-          })}
-        </div>
-      )}
-      {!rail && fileError && <div className="attachment-files__error" role="status">{fileError}</div>}
+        {fileError && <div className="sent-attachments__error" role="status">{fileError}</div>}
+      </div>
 
       {lightboxIndex !== null && images.length > 0 && (
         <Lightbox

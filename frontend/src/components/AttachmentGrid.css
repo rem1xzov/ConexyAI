@@ -1,11 +1,13 @@
-/* The mobile media row is a sibling of the message bubble. Native scrolling means
-   no per-frame gesture updates, with the document just peeking on common widths. */
+/* The media row is a sibling of the message bubble. Native scrolling needs no
+   per-frame gesture updates. Desktop shows more of the same tiles when there is room. */
 .sent-attachments {
   width: max-content;
   max-width: min(85%, 270px);
   margin-bottom: 5px;
   min-width: 0;
 }
+
+.sent-attachments--desktop { max-width: min(85%, 440px); }
 
 .sent-attachments__rail {
   display: flex;
@@ -82,6 +84,8 @@
 }
 
 .sent-attachments__rail button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.sent-attachments__error { margin: -4px 0 8px; color: var(--muted); font-size: 12px; }
 
 /* Override the UA's dialog margins and sizing. Existing zoom/download/gallery UI stays intact. */
 .attachment-lightbox--modal {

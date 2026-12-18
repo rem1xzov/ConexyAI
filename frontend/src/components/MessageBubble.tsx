@@ -10,7 +10,7 @@ import { triggerHaptic } from '../utils/haptics';
 import { ConexyLogo } from './ConexyLogo';
 import { ThinkingStep } from './ThinkingStep';
 import { VisionGallery } from './VisionGallery';
-import { AttachmentGrid, SentAttachmentRail } from './AttachmentGrid';
+import { SentAttachmentRail } from './AttachmentGrid';
 import { AgentTimeline, feedSummary } from './AgentTimeline';
 import { blocksFromLegacy, isTerminalToolStatus } from '../utils/turnBlocks';
 import { TodoPanel } from './TodoPanel';
@@ -247,7 +247,7 @@ function MessageBubbleBase({
       : null;
   const showActions = message.status !== 'streaming';
   const stopped = message.status === 'stopped';
-  const directRetry = isMobile && isLast && !dimmed && stopped ? onRegenerate : undefined;
+  const directRetry = isLast && !dimmed && stopped ? onRegenerate : undefined;
   // FILE_CARDS: files the agent wrote during this turn, derived from its logs and editor events.
   const logs = message.logs;
   const files = useMemo(
@@ -369,11 +369,11 @@ function MessageBubbleBase({
 
   // User message: pushed to the right edge of the centered column.
   if (isUser) {
-    const showUserBubble = !isMobile || editing || content.trim().length > 0 || attachments.length === 0;
+    const showUserBubble = editing || content.trim().length > 0 || attachments.length === 0;
     return (
       <div className={`w-full max-w-3xl mx-auto my-4 flex flex-col items-end px-2${enterMotion ? ' msg-enter' : ''}${dimmed ? ' msg--dimmed' : ''}`}>
-        {isMobile && attachments.length > 0 && !editing && (
-          <SentAttachmentRail attachments={attachments} />
+        {attachments.length > 0 && !editing && (
+          <SentAttachmentRail attachments={attachments} isMobile={isMobile} />
         )}
 
         {showUserBubble && (
@@ -394,7 +394,6 @@ function MessageBubbleBase({
             onTouchEnd={cancelPress}
             onTouchCancel={cancelPress}
           >
-            {!isMobile && attachments.length > 0 && !editing && <AttachmentGrid attachments={attachments} />}
             {editing ? (
               <div className="w-full min-w-0">
                 <textarea
@@ -543,21 +542,19 @@ function MessageBubbleBase({
       {/* CONTINUE_GENERATION: the stop marker is derived from the status, not baked into the
           text, so the stored content stays exactly the partial answer to resume from. */}
       {stopped && (
-        isMobile ? (
-          <div className="msg-stop-mobile">
-            <div className="msg-stop-mobile__label" role="status">{t('message.answerStopped')}</div>
-            {directRetry && (
-              <button
-                type="button"
-                className="msg-stop-mobile__retry"
-                onClick={() => directRetry(message.id)}
-              >
-                <RefreshIcon size={15} />
-                {t('message.retryAnswer')}
-              </button>
-            )}
-          </div>
-        ) : <div className="msg-stopped">{t('agent.generationStopped')}</div>
+        <div className="msg-stop">
+          <div className="msg-stop__label" role="status">{t('message.answerStopped')}</div>
+          {directRetry && (
+            <button
+              type="button"
+              className="msg-stop__retry"
+              onClick={() => directRetry(message.id)}
+            >
+              <RefreshIcon size={15} />
+              {t('message.retryAnswer')}
+            </button>
+          )}
+        </div>
       )}
       {hasIncompleteArtifact && !stopped && (
         <div className="msg-stopped msg-stopped--error">{t('render.artifactInterruptedHint')}</div>
@@ -566,7 +563,7 @@ function MessageBubbleBase({
       {showActions && (
         <MessageActions
           content={exportContent}
-          onRegenerate={isLast && onRegenerate && !directRetry && !(isMobile && stopped && dimmed)
+          onRegenerate={isLast && onRegenerate && !directRetry && !(stopped && dimmed)
             ? () => onRegenerate(message.id)
             : undefined}
           onContinue={
