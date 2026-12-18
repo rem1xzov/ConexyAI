@@ -8,6 +8,9 @@ payment ID; an empty ID means the local order is reserved but has not been linke
 * The web client first reserves a local order (no provider call), saves its ID per
   account/plan, then starts that exact order. If a webhook settles before a lost
   response can be retried, reopening its ID returns the original terminal status.
+  The client retains that reference across redirects/reloads until this buyer
+  actually sees the matching paid/canceled receipt. A missing reference at the
+  server requires review; it is not permission to issue another order.
   Older API clients that send only a plan should adopt this two-step flow to
   distinguish a new intentional purchase from a retry of an already settled one.
 * A checkout owns one immutable merchant request and one idempotence key. Replicas

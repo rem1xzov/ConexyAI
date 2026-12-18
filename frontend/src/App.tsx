@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import podHttp, { setAuthToken } from './api/client';
 import { getChats, getChat, getChatTranscript, deleteChat, renameChat, setChatPinned, setChatHidden, getSubscriptionUsage, resetLimits, getTaskStatus, runTask, generateIslandWidget, createChatShareLink, shareChatWithAdmin, type VerificationChallenge } from './api/conexyApi';
 // YOOKASSA: добавлено 2026-09-27 — создание платежа и окно возврата после оплаты.
-import { CheckoutStorageError, createPayment } from './api/paymentsApi';
+import { CheckoutReferenceError, CheckoutStorageError, createPayment } from './api/paymentsApi';
 // USER_NAME: имя из персонализации подписывает приветствие на стартовом экране.
 import { getPreferences, DEFAULT_UI_PREFERENCES, type UiPreferences, type UserPreferences } from './api/userApi';
 import { PaymentReturnModal } from './components/PaymentReturnModal';
@@ -892,6 +892,11 @@ export default function App() {
         setPaymentBusy(false);
         if (e instanceof CheckoutStorageError) {
           showToast(t('payment.storageRequired'));
+          return;
+        }
+        if (e instanceof CheckoutReferenceError) {
+          setPaymentReviewId(e.paymentId);
+          setPaymentReturnId(e.paymentId);
           return;
         }
         const response = (e as { response?: { status?: number; data?: { error?: string; paymentId?: string } } })?.response;

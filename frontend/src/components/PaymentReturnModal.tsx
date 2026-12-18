@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getPaymentStatus } from '../api/paymentsApi';
+import { getPaymentStatus, sawTerminalCheckout } from '../api/paymentsApi';
 import type { PaymentStatusResponse } from '../types/api';
 import { CheckIcon, CloseIcon } from './Icons';
 
@@ -77,6 +77,11 @@ export function PaymentReturnModal({ paymentId, requiresReview, onClose, onPaid 
       if (timer !== null) window.clearTimeout(timer);
     };
   }, [check, attempt, requiresReview]);
+
+  useEffect(() => {
+    if ((phase === 'succeeded' || phase === 'canceled') && status?.paymentId === paymentId && status.status === phase)
+      sawTerminalCheckout(status);
+  }, [phase, status, paymentId]);
 
   function retry() {
     setPhase('checking');
