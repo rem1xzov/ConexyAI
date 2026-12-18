@@ -254,6 +254,8 @@ export interface AdminUser {
   // полей не отдаёт, поэтому UI обязан читать их через `?? 0`.
   coderTokenTopUp: number;
   coworkTokenTopUp: number;
+  ageAttestedAt?: string | null;
+  ageAttestationVersion?: string | null;
 }
 
 export interface AdminUsersResponse {

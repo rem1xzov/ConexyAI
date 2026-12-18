@@ -749,6 +749,7 @@
     "delegating": "Delegating to {{role}}…"
   },
   "admin": {
+    "ageEvidence": {"title": "18+ attestation", "recorded": "Self-attested: {{at}} · revision {{revision}}. Age was not verified against an identity document.", "missing": "No attestation on record."},
     "title": "Admin panel",
     "usersTab": "Users",
     "supportTab": "Support requests",

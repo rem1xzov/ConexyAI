@@ -12,7 +12,9 @@ public record AdminUserDto(
     bool IsSuperAdmin,
     // ADMIN_TOKEN_CREDIT: добавлено 2026-11-19 — купленный (и выданный админом) объём токенов.
     long CoderTokenTopUp = 0,
-    long CoworkTokenTopUp = 0);
+    long CoworkTokenTopUp = 0,
+    DateTime? AgeAttestedAt = null,
+    string? AgeAttestationVersion = null);
 
 /// <summary>Paginated admin-panel user list.</summary>
 public record AdminUsersResponse(

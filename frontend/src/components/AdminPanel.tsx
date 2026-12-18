@@ -282,6 +282,14 @@ export function AdminPanel({ onBack, onToast }: AdminPanelProps) {
                   )}
                   <span className="admin-user__date">{t('admin.since', { date: formatDate(u.createdAt, i18n.language) })}</span>
                 </div>
+                <details className="admin-user__date">
+                  <summary>{t('admin.ageEvidence.title')}</summary>
+                  {u.ageAttestedAt && u.ageAttestationVersion ? (
+                    <span>
+                      {t('admin.ageEvidence.recorded', { at: u.ageAttestedAt, revision: u.ageAttestationVersion })}
+                    </span>
+                  ) : <span>{t('admin.ageEvidence.missing')}</span>}
+                </details>
               </div>
 
               {u.isSuperAdmin ? (

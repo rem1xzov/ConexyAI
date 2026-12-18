@@ -282,5 +282,7 @@ public class AdminController : ControllerBase
         IsSuperAdmin(u),
         // ADMIN_TOKEN_CREDIT: добавлено 2026-11-19 — сколько токенов куплено/выдано пользователю.
         u.CoderTokenTopUp,
-        u.CoworkTokenTopUp);
+        u.CoworkTokenTopUp,
+        u.AgeAttestedAt,
+        u.AgeAttestationVersion);
 }
