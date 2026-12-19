@@ -12,6 +12,19 @@ internal static class UpdaterApplyTests
     [ModuleInitializer]
     internal static void Register()
     {
+        TestRegistry.Add("updater: mirror and binary follow the configured proxy only", () =>
+        {
+            var proxy = new System.Net.WebProxy("http://127.0.0.1:8888");
+            foreach (var redirects in new[] { true, false })
+            {
+                using var direct = Updater.UpdateHandler(null, redirects);
+                using var explicitProxy = Updater.UpdateHandler(proxy, redirects);
+                Assert(!direct.UseProxy && direct.Proxy == null, "must not inherit a system proxy");
+                Assert(explicitProxy.UseProxy && ReferenceEquals(explicitProxy.Proxy, proxy), "respect explicit proxy");
+                Assert(direct.AllowAutoRedirect == redirects && explicitProxy.AllowAutoRedirect == redirects, "redirect policy");
+            }
+            return Task.CompletedTask;
+        });
         TestRegistry.Add("updater: apply-update is a hidden flag, not a public subcommand",
             HiddenCommandAsync);
         TestRegistry.Add("updater: apply-update validates pid and absolute same-directory paths",

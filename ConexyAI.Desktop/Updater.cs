@@ -46,7 +46,7 @@ public static class Updater
     /// </summary>
     private static async Task<string?> ExpectedSha256Async(string url, string version, CancellationToken ct)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        using var http = CreateHttpClient(TimeSpan.FromSeconds(20));
         http.DefaultRequestHeaders.UserAgent.ParseAdd("ConexyAI-Desktop/" + Ui.Version);
         http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         using var doc = JsonDocument.Parse(await http.GetStringAsync(ReleasesApi, ct));
@@ -118,8 +118,6 @@ public static class Updater
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-            var info = await server.GetClientInfoAsync(cts.Token);
             if (!Version.TryParse(Ui.Version, out var currentVersion))
                 return null;
             var current = Norm(currentVersion);
@@ -127,7 +125,7 @@ public static class Updater
             // UPDATE_MIRROR: подписанный манифест важнее того, что ответил сервер.
             try
             {
-                if (await MirrorAsync(server.BaseUrl, current, cts.Token) is { } mirror)
+                if (await MirrorAsync(server.BaseUrl, current, CancellationToken.None) is { } mirror)
                     return mirror;
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
@@ -135,6 +133,8 @@ public static class Updater
                 // Зеркала нет / оно недоступно — работаем как раньше, через GitHub.
             }
 
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            var info = await server.GetClientInfoAsync(cts.Token);
             if (info?.Version is null || info.DownloadUrl is null)
                 return null;
             return Version.TryParse(info.Version, out var latest) && Norm(latest) > current
@@ -178,16 +178,17 @@ public static class Updater
         return new ClientInfo(file.Url, manifest.Version, Sha256: file.Sha256.ToLowerInvariant());
     }
 
-    private static HttpClient CreateHttpClient(TimeSpan timeout)
+    // Match ServerClient: use only the proxy explicitly configured in Conexy.
+    internal static SocketsHttpHandler UpdateHandler(System.Net.IWebProxy? proxy, bool redirects) => new()
     {
-        var handler = new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10), AllowAutoRedirect = true };
-        if (NetProxy.FromUrl(ClientConfig.LoadHttpProxy()) is { } proxy)
-        {
-            handler.Proxy = proxy;
-            handler.UseProxy = true;
-        }
-        return new HttpClient(handler) { Timeout = timeout };
-    }
+        ConnectTimeout = TimeSpan.FromSeconds(20),
+        AllowAutoRedirect = redirects,
+        UseProxy = proxy != null,
+        Proxy = proxy
+    };
+
+    private static HttpClient CreateHttpClient(TimeSpan timeout) =>
+        new(UpdateHandler(NetProxy.FromUrl(ClientConfig.LoadHttpProxy()), true)) { Timeout = timeout };
 
     /// <summary>Служебный вход для проверки докачки: conexy downloadtest &lt;url&gt; &lt;файл&gt; &lt;версия&gt;.</summary>
     public static Task<bool> TestDownload(string url, string target, string version) => DownloadResumableAsync(url, target, version);
@@ -816,13 +817,7 @@ public static class Updater
         File.WriteAllText(marker, version);
 
         // UPDATE_INTEGRITY: редиректы (github.com → *.githubusercontent.com) вручную, каждый хост по белому списку.
-        var handler = new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(20), AllowAutoRedirect = false };
-        // HTTP_PROXY: скачивание обновлений тоже идёт через прокси, если он задан.
-        if (NetProxy.FromUrl(ClientConfig.LoadHttpProxy()) is { } proxy)
-        {
-            handler.Proxy = proxy;
-            handler.UseProxy = true;
-        }
+        var handler = UpdateHandler(NetProxy.FromUrl(ClientConfig.LoadHttpProxy()), false);
         using var http = new HttpClient(handler)
         {
             Timeout = Timeout.InfiniteTimeSpan, // зависание ловит IdleTimeout на каждом чтении
