@@ -10,6 +10,7 @@ public class ReleasePod
     public Guid Owner { get; set; }
     public string Instructions { get; set; } = "";
     public string Memory { get; set; } = "";
+    public bool AutoMemory { get; set; }
     public bool MemoryOff { get; set; }
     public bool BackgroundPaused { get; set; }
     public int Avatar { get; set; }

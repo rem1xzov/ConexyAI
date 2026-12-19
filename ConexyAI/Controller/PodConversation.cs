@@ -17,6 +17,7 @@ public partial class PodsController
         var pod = await Mine.Where(p => p.Id == id).Select(p => new
         {
             p.Instructions,
+            p.AutoMemory,
             p.MemoryOff,
             Memory = thread == null ? p.Memory : "",
             p.BackgroundPaused
@@ -59,7 +60,7 @@ public partial class PodsController
         return Ok(new { pod, messages, schedules, grants, githubChecks });
     }
 
-    public record Notes(string Instructions, string Memory, bool MemoryOff);
+    public record Notes(string Instructions, string Memory, bool MemoryOff, bool AutoMemory = false);
 
     [HttpPut("{id:guid}/memory")]
     public async Task<IActionResult> Remember(Guid id, Notes input, CancellationToken ct)
@@ -68,6 +69,7 @@ public partial class PodsController
         if (input.Instructions.Length > 4000 || input.Memory.Length > 8000) return BadRequest();
         return await Mine.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
             .SetProperty(p => p.Instructions, input.Instructions)
+            .SetProperty(p => p.AutoMemory, input.AutoMemory && !input.MemoryOff)
             .SetProperty(p => p.Memory, input.Memory).SetProperty(p => p.MemoryOff, input.MemoryOff), ct) == 1
             ? NoContent() : NotFound();
     }

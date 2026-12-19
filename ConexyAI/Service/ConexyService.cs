@@ -226,7 +226,7 @@ public class ConexyService : IConexyService
             // так задача работает и с другого устройства, и из фоновых/оркестровых запусков.
             var githubToken = request.GitHubToken;
             var mcpServers = request.McpServers;
-            if (string.IsNullOrWhiteSpace(githubToken) || mcpServers is null || mcpServers.Count == 0)
+            if (!request.SkipStoredIntegrations && (string.IsNullOrWhiteSpace(githubToken) || mcpServers is null || mcpServers.Count == 0))
             {
                 var stored = await _integrations.GetForRunAsync(userId, ct);
                 if (string.IsNullOrWhiteSpace(githubToken))

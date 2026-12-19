@@ -54,7 +54,10 @@ public record ConexyRequest(
     bool UsePhone = false,
     // ISLAND: добавлено 2026-12-10 — запрос пришёл из узкого окна-островка Conexy (Windows).
     bool Island = false
-);
+)
+{
+    internal bool SkipStoredIntegrations { get; init; }
+}
 
 // LOCAL_MCP: схема инструмента, которую прислал десктоп. Имя всегда local__<server>__<tool>.
 public class DeviceToolSpec

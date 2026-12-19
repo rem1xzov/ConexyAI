@@ -143,6 +143,7 @@ internal static partial class PodTests
             var id = (Guid)((OkObjectResult)await api.Create(new("Test", "org/repo", "build.yml", 1), default)).Value!;
             db.ChangeTracker.Clear();
             var other = Api(otherId);
+            await ProjectFlow(db, api, other, id);
             Check(await other.Run(id, Guid.NewGuid(), default) is NotFoundResult &&
                 !((System.Collections.IEnumerable)((OkObjectResult)await other.List(default)).Value!).Cast<object>().Any(), "ownership");
             Check(await other.Edit(id, new("Other", 12), default) is NotFoundResult, "profile ownership");
@@ -243,6 +244,20 @@ internal static partial class PodTests
             Check(await other.Conversation(person, null, default) is NotFoundResult, "foreign conversation");
             Check(await api.Remember(person, new("brief", "private fact", false), default) is NoContentResult, "memory");
             Check(await api.Send(person, new(Guid.NewGuid(), "image", File: new("fake.png", "SGVsbG8=", "image/png")), default) is BadRequestResult, "spoofed image");
+            var memoryModel = new ToolLlm();
+            const string preference = "Я предпочитаю короткие ответы";
+            memoryModel.Replies.Enqueue(memoryModel.Reply("Хорошо"));
+            memoryModel.Replies.Enqueue(memoryModel.Reply(preference));
+            await api.Remember(person, new("brief", "private fact", false, true), default);
+            var memoryJob = new PodsController.Message(Guid.NewGuid(), preference);
+            Check(await api.Send(person, memoryJob, default) is AcceptedResult, "memory consent");
+            db.ChangeTracker.Clear();
+            Check(await new PodAssistant(db, memoryModel, new FakeSubscriptionService(), push,
+                new PodSources(db, config, protector, http)).Process(default), "learn from chat");
+            Check(await db.Pods.AnyAsync(x => x.Id == person && x.Memory.Contains(preference)), "preference stored");
+            await db.PodWork.Where(x => x.Request == memoryJob.Request).ExecuteDeleteAsync();
+            await api.Remember(person, new("brief", "private fact", false), default);
+            db.ChangeTracker.Clear();
             var message = new PodsController.Message(Guid.NewGuid(), "Summarize", "task", null,
                 new("notes.txt", Convert.ToBase64String("Hello world"u8), "text/plain"));
             Check(await other.Send(person, message, default) is NotFoundResult, "foreign send");

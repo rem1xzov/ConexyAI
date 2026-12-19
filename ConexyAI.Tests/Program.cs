@@ -155,7 +155,7 @@ await RunAsync("str_replace_editor: unique match + undo", TestEditorStrReplaceSu
 await RunAsync("str_replace_editor: path traversal is blocked", TestEditorPathTraversalBlockedAsync);
 await RunAsync("str_replace_editor: large file view is truncated", TestEditorLargeFileViewAsync);
 await RunAsync("str_replace_editor: create -> ambiguous -> refine -> undo chain", TestEditorCreateReplaceUndoChainAsync);
-await RunOrSkipAsync("bash: >80 lines output is truncated", TestBashTruncationAsync, skip: !dockerUp, skipReason: bashSandboxSkipReason);
+await RunOrSkipAsync("bash: truncation respects the character budget", TestBashTruncationAsync, skip: !dockerUp, skipReason: bashSandboxSkipReason);
 await RunOrSkipAsync("bash: timeout kills the process", TestBashTimeoutAsync, skip: !dockerUp, skipReason: bashSandboxSkipReason);
 await RunOrSkipAsync("bash: process tree is killed on timeout", TestBashKillsProcessTreeAsync, skip: !dockerUp, skipReason: bashSandboxSkipReason);
 await RunAsync("bash: workspace_not_found for a missing session", TestBashWorkspaceNotFoundAsync);
@@ -710,12 +710,15 @@ async Task TestBashTruncationAsync()
         var bash = CreateBashService(root);
         Directory.CreateDirectory(Path.Combine(root, taskId.ToString("N")));
 
-        var res = await bash.ExecuteAsync(taskId, new BashToolRequest { Command = "for i in $(seq 1 200); do echo \"line $i\"; done" });
+        var exact = new string('x', BashOutputCompressor.MaxChars);
+        Assert(!BashOutputCompressor.Compress(exact, "echo").Truncated, "exact budget must be preserved");
+        Assert(BashOutputCompressor.Compress(exact + "x", "echo").Truncated, "over budget must truncate");
+        var res = await bash.ExecuteAsync(taskId, new BashToolRequest { Command = "for i in $(seq 1 3000); do echo \"line $i\"; done" });
         Assert(res.Success, "bash command should succeed");
-        Assert(res.WasTruncated, "output longer than 80 lines should be truncated");
+        Assert(res.WasTruncated, "output longer than the character budget should be truncated");
         Assert(res.Output.Contains("line 1") && res.Output.Contains("line 40"), "head should contain the first lines");
-        Assert(res.Output.Contains("truncated"), "output should contain a truncation marker");
-        Assert(res.Output.Contains("line 200"), "tail should contain the last line");
+        Assert(res.Output.Contains("вывод обрезан"), "output should contain a truncation marker");
+        Assert(res.Output.Contains("line 3000"), "tail should contain the last line");
     }
     finally { DeleteDirBestEffort(root); }
 }

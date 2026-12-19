@@ -18,6 +18,7 @@ public class DbConexy : Microsoft.EntityFrameworkCore.DbContext
     public DbSet<ChatEntity> Chats => Set<ChatEntity>();
 
 
+    public DbSet<PodProject> PodProjects => Set<PodProject>();
     public DbSet<PodWork> PodWork => Set<PodWork>();
     public DbSet<PodGrant> PodGrants => Set<PodGrant>();
     public DbSet<PodSchedule> PodSchedules => Set<PodSchedule>();

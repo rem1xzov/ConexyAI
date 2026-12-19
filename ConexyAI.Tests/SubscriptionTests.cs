@@ -1031,7 +1031,8 @@ internal static class SubscriptionTests
         "Host=localhost;Port=5433;Database=postgres;Username=postgres;Password=postgres";
 
     private static string TestConnectionString(string databaseName) =>
-        $"Host=localhost;Port=5433;Database={databaseName};Username=postgres;Password=postgres";
+        // Keep 230 concurrent charge attempts without exhausting the shared local PostgreSQL server.
+        $"Host=localhost;Port=5433;Database={databaseName};Username=postgres;Password=postgres;Maximum Pool Size=32";
 
     /// <summary>Skip-причина для тестов, которым нужен реальный Postgres из docker-compose.</summary>
     private static string? PostgresSkipReason()

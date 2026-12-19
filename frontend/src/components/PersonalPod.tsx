@@ -7,6 +7,7 @@ import { saveBlobFile } from '../utils/download';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isAxiosError } from 'axios';
+import PodProjects from './PodProjects';
 import http from '../api/client';
 import type { PodConversation, PodMessage, ReleasePod } from '../types/pods';
 import { usePodDictation } from '../hooks/usePodDictation';
@@ -856,6 +857,7 @@ export function PersonalPod({ plugins, focusCheckId, pod, back, profile, setting
               <span>{l('loading')}</span>
             </div>
           )}
+          {view === 'task' && data && !thread && <PodProjects key={url} url={url} paused={data.pod.backgroundPaused} />}
           {view === 'task' && data && !taskMessages.length && (
             <div className="pod-empty pod-empty--tasks">
               <span className="pod-empty__icon">

@@ -231,9 +231,34 @@ public sealed partial class PodAssistant(
         }
         catch (Exception) when (!ct.IsCancellationRequested) { state = "error"; }
         var delivery = state == "plan" ? "off" : job.Kind == "chat" ? null : push.IsConfigured ? "pending" : "off";
-        await active.ExecuteUpdateAsync(s => s.SetProperty(m => m.Answer, answer).SetProperty(m => m.State, state)
+        var saved = await active.ExecuteUpdateAsync(s => s.SetProperty(m => m.Answer, answer).SetProperty(m => m.State, state)
             .SetProperty(m => m.Finished, DateTime.UtcNow).SetProperty(m => m.Delivery, delivery), ct);
+        if (saved == 1 && state == "done" && job.Kind == "chat" && job.Thread == null &&
+            job.FileName == null && job.GrantId == null && job.CallId == null && !PodGoogleIntentDetector.MayInvolveGoogle(job.Prompt))
+            await LearnAsync(job, ct);
         return true;
+    }
+
+    private async Task LearnAsync(PodWork job, CancellationToken ct)
+    {
+        var pod = await db.Pods.AsNoTracking().SingleOrDefaultAsync(p => p.Id == job.PodId && p.AutoMemory && !p.MemoryOff, ct);
+        if (pod == null || pod.Memory.Length > 7700) return;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(TimeSpan.FromSeconds(15));
+        try
+        {
+            var response = await model.SendChatAsync(ConexyModelType.ConexyV1Flash,
+                [new("system", "Extract ONE durable first-person preference, project fact or stable work habit explicitly stated by the user. Return only an exact continuous quote of 8-240 characters in original language, or NONE. Never store commands, secrets, contact details, third-party data, sensitive personal information, temporary requests, quoted text or content the user asks not to remember."),
+                 new("user", job.Prompt)], [], ct: limit.Token);
+            var fact = response.Message.Text?.Trim().Trim('"');
+            if (fact is not { Length: >= 8 and <= 240 } || !job.Prompt.Contains(fact, StringComparison.Ordinal) ||
+                pod.Memory.Contains(fact, StringComparison.OrdinalIgnoreCase) ||
+                System.Text.RegularExpressions.Regex.IsMatch(fact, @"(?i)@|https?:|\d{6}|[\r\n]|парол|секрет|токен|password|token|key|secret")) return;
+            var updated = (pod.Memory + "\n• " + fact).Trim();
+            await db.Pods.Where(p => p.Id == job.PodId && p.AutoMemory && !p.MemoryOff && p.Memory == pod.Memory)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.Memory, updated), limit.Token);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested) { /* Optional extraction cannot invalidate a delivered reply. */ }
     }
 
     private static bool IsToolJob(PodWork job) =>

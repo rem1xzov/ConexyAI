@@ -1,0 +1,65 @@
+.pod-projects {
+  flex: none;
+  width: min(100%, 740px);
+  margin: 8px auto 20px;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  grid-template-columns: minmax(0, 1fr);
+}
+.pod-projects form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.pod-projects small {
+  color: var(--pod-muted, inherit);
+  line-height: 1.5;
+}
+.pod-projects p {
+  white-space: pre-wrap;
+  line-height: 1.55;
+  margin: 6px 0;
+}
+.pod-projects summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: 6px;
+}
+.pod-projects progress {
+  width: 100%;
+  accent-color: var(--pod-accent, #5181ef);
+}
+.pod-projects a {
+  color: inherit;
+  text-decoration: underline;
+}
+.pod-project-row {
+  background: transparent;
+  border: 1px solid var(--pod-border);
+  border-radius: 14px;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  display: grid;
+  padding: 12px;
+  gap: 4px;
+  cursor: pointer;
+}
+.pod-project-row:hover {
+  background: var(--pod-surface);
+}
+.pod-project-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pod-projects .pod-btn {
+  height: auto;
+  min-height: 40px;
+  white-space: normal;
+}
+.pod-projects textarea {
+  width: 100%;
+  box-sizing: border-box;
+}

@@ -353,6 +353,8 @@ builder.Services.AddHttpClient<PodGitHub>(c => c.MaxResponseContentBufferSize = 
 builder.Services.AddHttpClient<PodSources>(c => { c.MaxResponseContentBufferSize = 2 * 1024 * 1024; c.Timeout = TimeSpan.FromSeconds(15); })
     .RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddScoped<PodAssistant>();
+builder.Services.AddScoped<PodProjectRunner>();
+builder.Services.AddHostedService<PodProjectWorker>();
 builder.Services.AddHostedService<PersonalPodWorker>();
 builder.Services.AddScoped<PodJobs>();
 builder.Services.AddScoped<PodGitHubCheckJobs>();

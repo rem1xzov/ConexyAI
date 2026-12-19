@@ -24,17 +24,39 @@ namespace ConexyAI.Migrations
 
             modelBuilder.Entity("ConexyAI.Entity.AdminPaymentPushEntity", b =>
                 {
-                    b.Property<Guid>("PaymentId").HasColumnType("uuid");
-                    b.Property<Guid>("AdminId").HasColumnType("uuid");
-                    b.Property<int>("Attempts").HasColumnType("integer");
-                    b.Property<Guid?>("ClaimId").HasColumnType("uuid");
-                    b.Property<DateTime?>("DueAt").HasColumnType("timestamp with time zone");
-                    b.Property<DateTime>("EnqueuedAt").HasColumnType("timestamp with time zone");
-                    b.Property<DateTime?>("FinishedAt").HasColumnType("timestamp with time zone");
-                    b.Property<string>("Outcome").HasMaxLength(32).HasColumnType("character varying(32)");
+                    b.Property<Guid>("PaymentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("AdminId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("ClaimId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("DueAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("EnqueuedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("FinishedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.HasKey("PaymentId", "AdminId");
-                    b.HasIndex("DueAt").HasFilter("\"DueAt\" IS NOT NULL");
-                    b.HasIndex("FinishedAt").HasFilter("\"FinishedAt\" IS NOT NULL");
+
+                    b.HasIndex("DueAt")
+                        .HasFilter("\"DueAt\" IS NOT NULL");
+
+                    b.HasIndex("FinishedAt")
+                        .HasFilter("\"FinishedAt\" IS NOT NULL");
+
                     b.ToTable("admin_payment_pushes", (string)null);
                 });
 
@@ -477,12 +499,12 @@ namespace ConexyAI.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<DateTime?>("AgeAttestedAt")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<string>("AgeAttestationVersion")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("AgeAttestedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<int>("AttemptsLeft")
                         .HasColumnType("integer");
@@ -837,39 +859,6 @@ namespace ConexyAI.Migrations
                     b.ToTable("PodBlob");
                 });
 
-            modelBuilder.Entity("ConexyAI.Entity.PodGrant", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("Account")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<Guid>("PodId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("Resource")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<string>("Secret")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.Property<string>("Source")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("PodId", "Source")
-                        .IsUnique();
-
-                    b.ToTable("PodGrants");
-                });
-
             modelBuilder.Entity("ConexyAI.Entity.PodGitHubCheck", b =>
                 {
                     b.Property<Guid>("PodId")
@@ -921,6 +910,79 @@ namespace ConexyAI.Migrations
                     b.HasIndex("Status", "Due");
 
                     b.ToTable("PodGitHubChecks");
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.PodGrant", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Account")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("PodId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Resource")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Secret")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PodId", "Source")
+                        .IsUnique();
+
+                    b.ToTable("PodGrants");
+                });
+
+            modelBuilder.Entity("ConexyAI.Entity.PodProject", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("Created")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("Due")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Goal")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("Journal")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("PodId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<int>("Version")
+                        .IsConcurrencyToken()
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PodId", "Created");
+
+                    b.HasIndex("State", "Due");
+
+                    b.ToTable("PodProjects");
                 });
 
             modelBuilder.Entity("ConexyAI.Entity.PodRun", b =>
@@ -1090,6 +1152,9 @@ namespace ConexyAI.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<bool>("AutoMemory")
+                        .HasColumnType("boolean");
 
                     b.Property<int>("Avatar")
                         .HasColumnType("integer");
@@ -1270,12 +1335,12 @@ namespace ConexyAI.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<DateTime?>("AgeAttestedAt")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<string>("AgeAttestationVersion")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("AgeAttestedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<long>("CoderTokenTopUp")
                         .HasColumnType("bigint");
@@ -1697,6 +1762,17 @@ namespace ConexyAI.Migrations
                     b.Navigation("PodWork");
                 });
 
+            modelBuilder.Entity("ConexyAI.Entity.PodGitHubCheck", b =>
+                {
+                    b.HasOne("ConexyAI.Entity.ReleasePod", "Pod")
+                        .WithMany()
+                        .HasForeignKey("PodId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Pod");
+                });
+
             modelBuilder.Entity("ConexyAI.Entity.PodGrant", b =>
                 {
                     b.HasOne("ConexyAI.Entity.ReleasePod", "Pod")
@@ -1708,7 +1784,7 @@ namespace ConexyAI.Migrations
                     b.Navigation("Pod");
                 });
 
-            modelBuilder.Entity("ConexyAI.Entity.PodGitHubCheck", b =>
+            modelBuilder.Entity("ConexyAI.Entity.PodProject", b =>
                 {
                     b.HasOne("ConexyAI.Entity.ReleasePod", "Pod")
                         .WithMany()

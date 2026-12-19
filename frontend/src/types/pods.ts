@@ -44,7 +44,7 @@ export interface PodSchedule {
   paused: boolean;
 }
 export interface PodConversation {
-  pod: { instructions: string; memory: string; memoryOff: boolean; backgroundPaused: boolean };
+  pod: { instructions: string; memory: string; memoryOff: boolean; autoMemory?: boolean; backgroundPaused: boolean };
   messages: PodMessage[];
   githubChecks?: (GitHubCheck & {prompt: string; created: string})[];
   schedules: PodSchedule[];

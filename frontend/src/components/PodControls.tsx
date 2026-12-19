@@ -93,6 +93,7 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
               memory,
               instructions: f.get('instructions'),
               memoryOff: !f.has('enabled'),
+              autoMemory: f.has('autoMemory'),
             }),
           );
         }}
@@ -126,6 +127,10 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
           <label className="pod-check-row">
             <input type="checkbox" name="enabled" defaultChecked={!data.pod.memoryOff} />
             <span>{l('remember')}</span>
+          </label>
+          <label className="pod-check-row">
+            <input type="checkbox" name="autoMemory" defaultChecked={data.pod.autoMemory} />
+            <span>Автоматически добавлять факты и предпочтения из моих сообщений в заметки этого Pod</span>
           </label>
           <label className="pod-field">
             <span className="pod-field__label">{l('memory')}</span>
