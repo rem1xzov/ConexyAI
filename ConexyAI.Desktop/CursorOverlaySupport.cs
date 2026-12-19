@@ -15,33 +15,25 @@ namespace ConexyAI.Desktop;
 internal static class CursorOverlayGeometry
 {
     /// <summary>
-    /// Силуэт классической стрелки в «единицах дизайна» 18×28; остриё — (0,0), поэтому точка указателя
-    /// совпадает с реальной позицией мыши. Тело уходит вниз/вправо, как у системного курсора.
+    /// Силуэт «Перо». Остриё (0,0) совпадает с точкой указателя.
     /// </summary>
     internal static readonly (float X, float Y)[] ArrowPoints =
     [
         (0f, 0f),
-        (0f, 22f),
-        (5.5f, 16.5f),
-        (10.4f, 28f),
-        (14.6f, 26.2f),
-        (9.8f, 15f),
-        (18f, 15f),
+        (22.5f, 12f),
+        (12.5f, 14.5f),
+        (8f, 23.5f),
     ];
 
-    internal const float BaseWidth = 18f;
-    internal const float BaseHeight = 28f;
+    internal const float BaseWidth = 22.5f;
+    internal const float BaseHeight = 23.5f;
+    internal const float ActiveScale = 0.96f;
 
-    /// <summary>Активная стрелка ≈ 14.8×23 px (было ~21×32): меньше, но всё ещё читаемо на экране.</summary>
-    internal const float ActiveScale = 0.82f;
+    // Сохраняем соотношение размеров фонового и активного указателя.
+    internal const float PassiveScale = ActiveScale * (0.62f / 0.82f);
 
-    /// <summary>Фоновые агенты рисуются заметно мельче, чтобы не спорить с настоящей стрелкой.</summary>
-    internal const float PassiveScale = 0.62f;
-
-    internal const float ActiveOutlineWidth = 1.5f;
-    internal const float PassiveOutlineWidth = 1.25f;
-
-
+    internal const float ActiveOutlineWidth = 1.68f;
+    internal const float PassiveOutlineWidth = ActiveOutlineWidth * (PassiveScale / ActiveScale);
 
     /// <summary>33 мс ≈ 30 fps: движение как у настоящей мыши, а не рывки раз в 150 мс.</summary>
     internal const int FastTickMs = 33;

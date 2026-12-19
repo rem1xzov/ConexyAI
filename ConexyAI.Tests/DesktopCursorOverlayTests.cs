@@ -6,7 +6,7 @@ using ConexyAI.Service;
 // AGENT_CURSOR: тесты курсоров агентов на экране. Формат cursors.txt (цвет|X|Y|роль|changed|at),
 // политика протухания по метке времени и то, что оверлей рисует стрелку-полигон, а не кружок.
 // CURSOR_REAL: добавлены проверки «настоящего» курсора — активный агент выбирается по самой свежей метке,
-// геометрия стрелки уменьшена (≈15×23), а скрипт оверлея подменяет системные курсоры невидимым
+// геометрия «Пера» — около 22×23, а скрипт оверлея подменяет системные курсоры невидимым
 // (SetSystemCursor), следует за [System.Windows.Forms.Cursor]::Position на быстром тике и восстанавливает
 // курсоры через маркер/heartbeat/watchdog/ProcessExit. Сам PowerShell-рендеринг и реальное скрытие курсора
 // в тестах НЕ исполняются (нужен рабочий стол и нельзя трогать курсор пользователя): проверяются маркеры
@@ -46,7 +46,7 @@ internal static class DesktopCursorOverlayTests
             ArrowScriptAsync);
         TestRegistry.Add("desktop cursor overlay: the active agent is the freshest cursor, others are passive",
             ActiveSelectionAsync);
-        TestRegistry.Add("desktop cursor overlay: arrows are small (15x23) and have no labels",
+        TestRegistry.Add("desktop cursor overlay: the feather has the approved geometry and hotspot",
             GeometryAsync);
         TestRegistry.Add("desktop cursor overlay: the script hides the system cursor and follows the real mouse",
             RealCursorScriptAsync);
@@ -171,16 +171,26 @@ internal static class DesktopCursorOverlayTests
     {
         var script = CursorOverlay.Script;
 
-        Assert(script.Contains("DrawPolygon", StringComparison.Ordinal),
-            "the cursor body is filled as a polygon");
+        var drawStart = script.IndexOf("function Draw-AgentCursor {", StringComparison.Ordinal);
+        var drawEnd = script.IndexOf("$script:refresh = {", StringComparison.Ordinal);
+        Assert(drawStart >= 0 && drawEnd > drawStart, "the cursor renderer is present");
+        var draw = script[drawStart..drawEnd];
+        Assert(draw.Contains("FillPolygon([System.Drawing.Brushes]::Black, $points)", StringComparison.Ordinal)
+               && draw.Contains("DrawPolygon((Get-CursorOutlinePen $outlineWidth), $points)", StringComparison.Ordinal),
+            "every cursor uses an opaque black fill and one outline");
+        Assert(!draw.Contains("$Cursor", StringComparison.Ordinal)
+               && !draw.Contains("Changed", StringComparison.Ordinal)
+               && !script.Contains("Get-DimColor", StringComparison.Ordinal),
+            "the cursor renderer cannot tint by agent identity or screenshot change");
         Assert(script.Contains("$script:arrow", StringComparison.Ordinal),
-            "the classic mouse-pointer silhouette points are defined");
+            "the feather silhouette points are defined");
         Assert(!script.Contains("DrawEllipse", StringComparison.Ordinal)
                && !script.Contains("FillEllipse", StringComparison.Ordinal),
             "no circle-only cursor drawing remains");
-        Assert(script.Contains("$script:outline", StringComparison.Ordinal)
-               && script.Contains("#101010", StringComparison.Ordinal),
-            "the outline is thick near-black, as in the reference image");
+        Assert(script.Contains("Pen]::new([System.Drawing.Color]::White, $Width)", StringComparison.Ordinal)
+               && script.Contains("LineJoin]::Round", StringComparison.Ordinal)
+               && !script.Contains("DashStyle", StringComparison.Ordinal),
+            "the rim is white, solid and has round joins");
         Assert(script.Contains("CONEXY_CURSOR_TTL_MS", StringComparison.Ordinal),
             "the overlay applies the configurable TTL");
         Assert(script.Contains("FromUnixTimeMilliseconds", StringComparison.Ordinal)
@@ -188,8 +198,7 @@ internal static class DesktopCursorOverlayTests
             "the overlay reads the per-line timestamp and falls back to the file time for old lines");
         Assert(!script.Contains("DrawString", StringComparison.Ordinal)
                && script.Contains("DrawPath($frame.Pen", StringComparison.Ordinal)
-               && script.Contains("Screen]::AllScreens", StringComparison.Ordinal)
-               && script.Contains("DashStyle", StringComparison.Ordinal),
+               && script.Contains("Screen]::AllScreens", StringComparison.Ordinal),
             "no labels under agent pointers");
         return Task.CompletedTask;
     }
@@ -233,18 +242,23 @@ internal static class DesktopCursorOverlayTests
         return Task.CompletedTask;
     }
 
-    // CURSOR_REAL: стрелка стала меньше, подпись — компактнее; остриё остаётся в точке указателя.
+    // Сверяем утверждённую форму; остриё остаётся в точке указателя.
     private static Task GeometryAsync()
     {
         var width = CursorOverlayGeometry.ActiveWidth;
         var height = CursorOverlayGeometry.ActiveHeight;
-        Assert(width is >= 14f and <= 16f, $"the active arrow is ~15 px wide, got {width}");
-        Assert(height is >= 22f and <= 24f, $"the active arrow is ~23 px tall, got {height}");
+        Assert(Math.Abs(width - 21.6f) < 0.01f, $"the active feather is 21.6 px wide, got {width}");
+        Assert(Math.Abs(height - 22.56f) < 0.01f, $"the active feather is 22.56 px tall, got {height}");
         Assert(CursorOverlayGeometry.PassiveWidth < width && CursorOverlayGeometry.PassiveHeight < height,
             "passive agents are drawn smaller than the real cursor");
-        Assert(CursorOverlayGeometry.ActiveOutlineWidth <= 1.5f, "thin inner outline");
-        Assert(CursorOverlayGeometry.ArrowPoints[0] == (0f, 0f), "the hotspot tip is exactly the pointer position");
-        Assert(CursorOverlayGeometry.ArrowPoints.Length >= 7, "the silhouette is a polygon, not a rectangle");
+        Assert(Math.Abs(CursorOverlayGeometry.PassiveScale / CursorOverlayGeometry.ActiveScale - 0.62f / 0.82f) < 0.001f,
+            "the passive pointer keeps its relative size");
+        Assert(CursorOverlayGeometry.ActiveOutlineWidth == 1.68f
+               && CursorOverlayGeometry.PassiveOutlineWidth < CursorOverlayGeometry.ActiveOutlineWidth,
+            "thin white rim scales with the pointer size");
+        Assert(CursorOverlayGeometry.ArrowPoints.SequenceEqual(new (float X, float Y)[]
+            { (0f, 0f), (22.5f, 12f), (12.5f, 14.5f), (8f, 23.5f) }),
+            "exact approved feather vertices; the first vertex is the hotspot");
 
         Assert(CursorOverlayGeometry.FastTickMs is >= 30 and <= 40,
             $"the real-mouse timer is 30-40 ms, got {CursorOverlayGeometry.FastTickMs}");
@@ -296,14 +310,12 @@ internal static class DesktopCursorOverlayTests
             "the drawn arrow eases toward the real pointer and snaps when close");
 
         // Геометрия/подпись из C#-констант (те же числа, что проверяет GeometryAsync).
-        Assert(script.Contains("$script:activeScale = 0.82", StringComparison.Ordinal)
-               && script.Contains("$script:passiveScale = 0.62", StringComparison.Ordinal),
-            "the script uses the small active arrow scale and the smaller passive one");
+        Assert(script.Contains("$script:activeScale = 0.96", StringComparison.Ordinal)
+               && script.Contains("$script:passiveScale = " + CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.PassiveScale), StringComparison.Ordinal),
+            "the script uses the approved active scale and the smaller passive one");
         Assert(script.Contains("System.Drawing.PointF]::new(0, 0)", StringComparison.Ordinal),
             "the arrow tip is the first polygon point (exact hotspot)");
         Assert(!script.Contains("labelFont") && !script.Contains("MeasureString"), "no cursor caption");
-        Assert(script.Contains("$script:dimPassive = 0.8", StringComparison.Ordinal),
-            "non-active agents are dimmed");
         Assert(script.Contains("$script:activeRectW = 208", StringComparison.Ordinal),
             "only a small region is invalidated on each fast tick");
 

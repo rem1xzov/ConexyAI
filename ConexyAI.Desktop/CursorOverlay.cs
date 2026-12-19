@@ -254,25 +254,19 @@ public static class CursorOverlay
         $script:staleMs = __STALE_MS__
         $script:ease = __EASE__
         $script:snapDistance = __SNAP_DISTANCE__
-        $script:dimNoEffect = 0.55
-        $script:dimPassive = 0.8
         $script:activeRectW = __ACTIVE_RECT_W__
         $script:activeRectH = __ACTIVE_RECT_H__
 
-        # SILHOUETTE: остриё (0,0) — hotspot точно в точке указателя; тело вниз/вправо, как у системной стрелки.
+        # SILHOUETTE: «Перо», остриё (0,0) — hotspot точно в точке указателя.
         $script:arrow = @(
         __ARROW_POINTS__
         )
         $script:activeScale = __ACTIVE_SCALE__
         $script:passiveScale = __PASSIVE_SCALE__
-        $script:outline = [System.Drawing.ColorTranslator]::FromHtml('#101010')
-        # Тень непрозрачная: на окне с TransparencyKey полупрозрачные пиксели дают цветную кайму.
-        $script:shadow = [System.Drawing.Color]::FromArgb(255, 255, 255, 255)
         $script:outlineWidth = __OUTLINE_WIDTH__
         $script:passiveOutlineWidth = __PASSIVE_OUTLINE_WIDTH__
         # OCR_*: все системные курсоры подменяются невидимым, чтобы видимой осталась только наша стрелка.
         $script:ocrIds = @(__OCR_IDS__)
-        $script:brushCache = @{}
         $script:penCache = @{}
 
         # WinForms активирует обычную Form при первом Show даже с WS_EX_NOACTIVATE.
@@ -351,28 +345,13 @@ public static class CursorOverlay
         $script:parentGone = $false
         $script:lastParentCheckMs = [long]0
 
-        function Get-DimColor {
-            param([System.Drawing.Color]$Color, [double]$Factor)
-            return [System.Drawing.Color]::FromArgb(255, [int]($Color.R * $Factor), [int]($Color.G * $Factor), [int]($Color.B * $Factor))
-        }
-
-        function Get-CachedBrush {
-            param([string]$Key, [System.Drawing.Color]$Color)
-            $existing = $script:brushCache[$Key]
+        function Get-CursorOutlinePen {
+            param([float]$Width)
+            $existing = $script:penCache[$Width]
             if ($null -ne $existing) { return $existing }
-            $created = New-Object System.Drawing.SolidBrush($Color)
-            $script:brushCache[$Key] = $created
-            return $created
-        }
-
-        function Get-CachedPen {
-            param([string]$Key, [System.Drawing.Color]$Color, [float]$Width, [bool]$Dashed)
-            $existing = $script:penCache[$Key]
-            if ($null -ne $existing) { return $existing }
-            $created = New-Object System.Drawing.Pen($Color, $Width)
+            $created = [System.Drawing.Pen]::new([System.Drawing.Color]::White, $Width)
             $created.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
-            if ($Dashed) { $created.DashStyle = [System.Drawing.Drawing2D.DashStyle]::Dash }
-            $script:penCache[$Key] = $created
+            $script:penCache[$Width] = $created
             return $created
         }
 
@@ -584,7 +563,7 @@ public static class CursorOverlay
         })
 
         function Draw-AgentCursor {
-            param($G, $Cursor, [bool]$IsActive, [double]$TipX, [double]$TipY)
+            param($G, [bool]$IsActive, [double]$TipX, [double]$TipY)
             $dpi = $script:dpiScale
             $scale = $script:passiveScale * $dpi
             $outlineWidth = $script:passiveOutlineWidth * $dpi
@@ -592,8 +571,6 @@ public static class CursorOverlay
                 $scale = $script:activeScale * $dpi
                 $outlineWidth = $script:outlineWidth * $dpi
             }
-            $color = [System.Drawing.ColorTranslator]::FromHtml([string]$Cursor.Color)
-            if ($color.IsEmpty) { $color = [System.Drawing.Color]::White }
             $count = $script:arrow.Count
             $points = New-Object 'System.Drawing.PointF[]' $count
             for ($k = 0; $k -lt $count; $k++) {
@@ -601,17 +578,9 @@ public static class CursorOverlay
                 $py = [float]($TipY + $script:arrow[$k].Y * $scale)
                 $points[$k] = [System.Drawing.PointF]::new($px, $py)
             }
-            # Светлый внешний контур для тёмного фона.
-            $G.DrawPolygon((Get-CachedPen ("halo|" + $outlineWidth) $script:shadow ($outlineWidth + 2 * $dpi) $false), $points)
-            # Changed=false (кадр не изменился): приглушённая заливка + пунктирный контур, форма та же.
-            $fillColor = $color
-            if (-not $Cursor.Changed) { $fillColor = Get-DimColor $color $script:dimNoEffect }
-            if (-not $IsActive) { $fillColor = Get-DimColor $fillColor $script:dimPassive }
-            $dashed = -not $IsActive -and -not [bool]$Cursor.Changed
-            $penKey = "outline|" + $outlineWidth + "|" + $dashed
-            $G.FillPolygon((Get-CachedBrush ("fill|" + $fillColor.ToArgb()) $fillColor), $points)
-            $G.DrawPolygon((Get-CachedPen $penKey $script:outline $outlineWidth $dashed), $points)
-
+            # Цвет не зависит от роли агента или изменений на экране.
+            $G.FillPolygon([System.Drawing.Brushes]::Black, $points)
+            $G.DrawPolygon((Get-CursorOutlinePen $outlineWidth), $points)
         }
 
         $script:refresh = {
@@ -806,9 +775,9 @@ public static class CursorOverlay
                     $g.DrawPath($frame.Pen, $frame.Path)
                 }
             }
-            # Фоновые агенты — первыми, мельче и приглушённо.
+            # Фоновые агенты — первыми и мельче.
             foreach ($c in $script:others) {
-                Draw-AgentCursor -G $g -Cursor $c -IsActive $false -TipX ([double]$c.X) -TipY ([double]$c.Y)
+                Draw-AgentCursor -G $g -IsActive $false -TipX ([double]$c.X) -TipY ([double]$c.Y)
             }
             # Активный — последним, поверх остальных, в реальной позиции мыши.
             if ($null -ne $script:active) {
@@ -822,7 +791,7 @@ public static class CursorOverlay
                     $x = [double]$position.X - $script:originX
                     $y = [double]$position.Y - $script:originY
                 }
-                Draw-AgentCursor -G $g -Cursor $script:active -IsActive $true -TipX $x -TipY $y
+                Draw-AgentCursor -G $g -IsActive $true -TipX $x -TipY $y
             }
         })
 
@@ -847,6 +816,7 @@ public static class CursorOverlay
             Restore-SystemCursors
             $script:fastTimer.Stop()
             $slowTimer.Stop()
+            foreach ($pen in $script:penCache.Values) { $pen.Dispose() }
             foreach ($frame in $script:frames) {
                 $frame.Pen.Dispose()
                 $frame.Brush.Dispose()
