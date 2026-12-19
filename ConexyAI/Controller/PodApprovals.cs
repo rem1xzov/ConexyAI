@@ -26,8 +26,8 @@ public partial class PodsController
 
     public record DecideCommand(bool? Approved);
 
-    [HttpPost("{id:guid}/projects/{key:guid}/approvals/{action:guid}")]
-    public async Task<IActionResult> Decide(Guid id, Guid key, Guid action, DecideCommand decision,
+    [HttpPost("{id:guid}/projects/{key:guid}/approvals/{decisionId:guid}")]
+    public async Task<IActionResult> Decide(Guid id, Guid key, Guid decisionId, DecideCommand decision,
         [FromServices] IPendingActionService actions, CancellationToken ct)
     {
         if (await Gate(ct) is { } denied) return denied;
@@ -39,11 +39,11 @@ public partial class PodsController
             return Conflict();
         var steps = PodProjectPlan.Read(project).Steps.Where(x => x.Run.HasValue && x.Result == null).ToArray();
         var pending = await Pending(User.GetUserId(), steps.Select(x => x.Run!.Value).ToArray())
-            .SingleOrDefaultAsync(x => x.Id == action, ct);
+            .SingleOrDefaultAsync(x => x.Id == decisionId, ct);
         if (pending == null) return NotFound();
         var tool = steps.First(x => x.Run == pending.TaskId).Tool;
         if (allowed && PodControlsState.Read(project.Pod).Mode(tool) == "deny") return Forbid();
         // This releases only one immutable command. Never promote it to a task-wide grant.
-        return await actions.ConfirmActionAsync(action, User.GetUserId(), allowed, false, ct) ? NoContent() : Conflict();
+        return await actions.ConfirmActionAsync(decisionId, User.GetUserId(), allowed, false, ct) ? NoContent() : Conflict();
     }
 }

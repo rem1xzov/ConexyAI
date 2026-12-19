@@ -482,6 +482,9 @@ public sealed partial class PodAssistant(
         if (mode == "deny") return ("Владелец запретил запуск " + agentName, true);
         if (mode != "allow")
         {
+            if (await db.PodProjects.AnyAsync(p => p.PodId == job.PodId && p.Goal == job.Prompt &&
+                p.State == "review" && p.Journal.Contains("\"tool\":\"" + agentName + "\""), limit.Token))
+                return ("Задача уже ожидает разрешения в Поручениях → Проекты Pod.", true);
             var task = new ProjectStep { Tool = agentName, Task = "Выполни указанную владельцем задачу в пределах своей роли." };
             if (await db.PodProjects.CountAsync(p => p.PodId == job.PodId && p.State != "done" && p.State != "stopped", ct) >= 8)
                 return ("Лимит активных проектов. Завершите предыдущие поручения.", true);
