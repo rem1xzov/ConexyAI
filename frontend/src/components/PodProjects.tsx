@@ -34,6 +34,7 @@ export default function PodProjects({ url, paused }: { url: string; paused: bool
   const base = url + '/projects';
   const [rows, setRows] = useState<Row[]>([]);
   const [selected, select] = useState('');
+  const [busy, setBusy] = useState(false);
   const [actions, setActions] = useState<{ id: string; command: string; taskId: string }[]>([]);
   useEffect(() => {
     setActions([]);
@@ -74,7 +75,6 @@ export default function PodProjects({ url, paused }: { url: string; paused: bool
   const [detail, show] = useState<Detail>();
   const [goal, setGoal] = useState('');
   const [research, setResearch] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [error, fail] = useState('');
   const [sync, setSync] = useState(false);
   const lock = useRef(false);

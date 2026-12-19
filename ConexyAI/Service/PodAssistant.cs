@@ -76,9 +76,9 @@ public sealed partial class PodAssistant(
     {
         var now = DateTime.UtcNow;
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var schedules = await db.PodSchedules.FromSqlRaw("""
+        var schedules = await db.PodSchedules.FromSqlInterpolated($"""
             SELECT s.* FROM "PodSchedules" s JOIN "Pods" p ON p."Id"=s."PodId"
-            WHERE NOT s."Paused" AND NOT p."BackgroundPaused" AND s."Next" <= now()
+            WHERE NOT s."Paused" AND NOT p."BackgroundPaused" AND s."Next" <= {now}
             ORDER BY s."Next" LIMIT 20 FOR UPDATE SKIP LOCKED
             """).ToListAsync(ct);
         var podIds = schedules.Select(s => s.PodId).Distinct().ToList();
@@ -159,11 +159,12 @@ public sealed partial class PodAssistant(
     private async Task<PodWork?> Claim(CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var job = (await db.PodWork.FromSqlRaw("""
+        var now = DateTime.UtcNow;
+        var job = (await db.PodWork.FromSqlInterpolated($"""
             SELECT m.* FROM "PodWork" m JOIN "Pods" p ON p."Id"=m."PodId"
-            WHERE ((m."State"='queued' AND m."Due"<=now()) OR (m."State"='running' AND m."Lease"<now()))
+            WHERE ((m."State"='queued' AND m."Due"<={now}) OR (m."State"='running' AND m."Lease"<{now}))
               AND (m."ScheduleId" IS NULL OR NOT p."BackgroundPaused")
-              AND NOT EXISTS (SELECT FROM "PodWork" w WHERE w."PodId"=p."Id" AND w."State"='running' AND w."Lease">=now())
+              AND NOT EXISTS (SELECT FROM "PodWork" w WHERE w."PodId"=p."Id" AND w."State"='running' AND w."Lease">={now})
             ORDER BY m."Kind"='chat' DESC, m."Due", m."Created" LIMIT 1 FOR UPDATE SKIP LOCKED
             """).ToListAsync(ct)).SingleOrDefault();
         if (job == null) return null;
