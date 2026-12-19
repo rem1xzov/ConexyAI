@@ -1,4 +1,5 @@
 import { useState, useRef } from "react";
+import { ComputerLive } from "./ComputerLive";
 import { useTranslation } from "react-i18next";
 import type { TurnToolBlock, TurnBlock } from "../types/chat";
 import "./ComputerView.css";
@@ -29,11 +30,13 @@ const labels: Record<string, [string, string]> = {
 };
 export function ComputerView({
   steps,
+  task,
   frames,
   live,
   stopped,
   onStop,
 }: {
+  task?: string;
   steps: TurnToolBlock[];
   frames: string[];
   live: boolean;
@@ -122,6 +125,7 @@ export function ComputerView({
           : l("Ваш ПК", "Your PC")}{" "}
         · {l("Шаг", "Step")} {steps.length} · {label} · {status}
       </div>
+      {live && task && <ComputerLive key={task} task={task} en={en} />}
       {last < 0 ? (
         <small>
           {l("Снимки экрана пока не поступали", "No screenshots received")}

@@ -36,6 +36,11 @@ public sealed class ComputerSession
     {
         lock (sync) return new(resume != null, executing, revision, target);
     }
+    public Task WaitAsync(CancellationToken ct)
+    {
+        lock (sync) return resume?.Task.WaitAsync(ct) ?? Task.CompletedTask;
+    }
+
     public bool Change(bool pause, int expected)
     {
         lock (sync)

@@ -2043,6 +2043,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
         {
             completedSteps = step;
             ct.ThrowIfCancellationRequested();
+            if (ComputerSession.Find(job.TaskId, job.UserId) is { } sessionGate)
+                await sessionGate.WaitAsync(ct);
 
             // RUNTIME_CONTEXT: снимок состояния — только при изменении (как в harness).
             // PROMPT_FOLDER: рабочая папка и пути из задания повторяются каждый шаг — агент не теряет их
@@ -4940,6 +4942,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
         for (var step = 1; step <= workerStepLimit; step++)
         {
             ct.ThrowIfCancellationRequested();
+            if (ComputerSession.Find(job.TaskId, job.UserId) is { } sessionGate)
+                await sessionGate.WaitAsync(ct);
 
             // TEAM_INSTRUCTION: команды ведущего доставляются в живой цикл, а не только на старте.
             if (selfWorker is not null)

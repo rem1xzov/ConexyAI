@@ -966,7 +966,7 @@ public sealed class AgentSession : IAsyncDisposable
         // инструменты выдаются снова (и так до завершения задачи). Единственные реальные стопы —
         // токен-бюджет сервера, явный Ctrl+C и фатальные ошибки.
         // Служебные project_rules/turn_diff не считаем: это не шаги задачи.
-        if (MaxToolCalls > 0 && tool is not ("project_rules" or "turn_diff"))
+        if (MaxToolCalls > 0 && tool is not ("project_rules" or "turn_diff" or "computer_preview"))
         {
             var used = Interlocked.Increment(ref _toolCalls);
             var window = (used - 1) / MaxToolCalls + 1;
@@ -1043,6 +1043,13 @@ public sealed class AgentSession : IAsyncDisposable
             // попадает (Remote-происхождение консольная поверхность отбрасывает в одной точке — Ui).
             using var remoteOutput = ConsoleOutput.BeginRemote();
             Ui.Info($"  ◦ с сайта выполняется задача {taskId.ToString()[..8]} на этом ПК ({runner?.Root ?? "—"})");
+        }
+
+        if (tool == "computer_preview" && runner != null && routeError == null)
+        {
+            var frame = await runner.RunAsync(tool, "{}", callToken);
+            await SendResultAsync(callId, frame, remote: true, connectionId: connectionId);
+            return;
         }
 
         ToolResult result;

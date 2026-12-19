@@ -506,7 +506,7 @@ function MessageBubbleBase({
       />
 
       {steps.length > 0 && (
-        <ComputerView key={message.id} steps={steps} frames={screenshots} live={streaming}
+        <ComputerView task={message.taskId} key={message.id} steps={steps} frames={screenshots} live={streaming}
           stopped={stopped} onStop={isLast ? onStopComputer : undefined} />
       )}
 

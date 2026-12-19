@@ -62,10 +62,12 @@ public sealed class PodJobs(DbConexy db, PodGitHub github, IPushService push)
     public async Task<bool> Process(CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var run = (await db.PodRuns.FromSqlRaw("""
+        // Due and Lease are assigned by the app. A VM clock can lag behind a freshly queued run.
+        var now = DateTime.UtcNow;
+        var run = (await db.PodRuns.FromSqlInterpolated($"""
             SELECT r.* FROM "PodRuns" r JOIN "Pods" p ON p."Id"=r."PodId"
-            WHERE NOT EXISTS (SELECT FROM "PodWork" w WHERE w."PodId"=p."Id" AND w."State"='running' AND w."Lease">now())
-            AND (NOT p."BackgroundPaused" OR "Key" LIKE 'm%') AND "State"='queued' AND "Due" <= now() AND ("Next" IS NOT NULL OR "Key" LIKE 'm%')
+            WHERE NOT EXISTS (SELECT FROM "PodWork" w WHERE w."PodId"=p."Id" AND w."State"='running' AND w."Lease">{now})
+            AND (NOT p."BackgroundPaused" OR "Key" LIKE 'm%') AND "State"='queued' AND "Due" <= {now} AND ("Next" IS NOT NULL OR "Key" LIKE 'm%')
             ORDER BY "Due" LIMIT 1 FOR UPDATE OF p,r SKIP LOCKED
             """).ToListAsync(ct)).SingleOrDefault();
         if (run == null) return false;

@@ -15,7 +15,7 @@ const compiled = ts.transpileModule(source, {
 const api = {};
 runInNewContext(compiled, {
   exports: api,
-  require: name => name.endsWith('.css') ? {} : name === 'react-i18next'
+  require: name => name === './ComputerLive' || name.endsWith('.css') ? {} : name === 'react-i18next'
     ? { useTranslation: () => ({ i18n: { language: 'en' } }) } : require(name),
 });
 const render = (props = {}) => renderToStaticMarkup(createElement(api.ComputerView, {

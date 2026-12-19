@@ -70,3 +70,60 @@
 .cv-panel dialog > .cv-row {
   justify-content: space-between;
 }
+.cv-live,
+.cv-stream {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cv-stream {
+  background: #12141a;
+  color: #fff;
+  padding: 8px;
+  border-radius: 12px;
+  align-content: center;
+  overflow: auto;
+}
+.cv-stream:fullscreen {
+  border-radius: 0;
+  align-content: start;
+}
+.cv-live input {
+  max-width: 100%;
+  padding: 7px;
+  background: #282c35;
+  color: white;
+  border-radius: 6px;
+}
+.cv-surface {
+  position: relative;
+  overflow: hidden;
+}
+.cv-panel .cv-surface img {
+  height: auto;
+  max-height: none;
+  width: 100%;
+  border-radius: 5px;
+}
+.cv-surface i {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid #54f9d1;
+  box-shadow: 0 0 0 2px #09241f80;
+  border-radius: 5px;
+}
+.cv-surface i::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  background: #54f9d1;
+  border: 2px solid #162025;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+.cv-live button[aria-pressed="true"] {
+  color: #16876b;
+}

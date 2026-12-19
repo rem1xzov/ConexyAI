@@ -23,6 +23,9 @@ internal static class DesktopToolHarnessTests
             () => OperatingSystem.IsWindows() ? null : "the system-folder guard is Windows-specific");
         TestRegistry.Add("desktop tools: http_request and download_file", NetworkAsync,
             () => NetworkAvailable() ? null : "requires network access to example.com");
+        TestRegistry.Add("computer preview: opt-in, successive Windows frames, revoke", PreviewAsync,
+            () => OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("CONEXY_TEST_PREVIEW") == "1"
+                ? null : "requires interactive Windows preview opt-in");
         TestRegistry.Add("desktop tools: window_list, window_focus, screen_capture, page_screenshot", ScreenAsync,
             () => !OperatingSystem.IsWindows() ? "requires Windows desktop"
                 : Environment.GetEnvironmentVariable("CONEXY_TEST_GUI") != "1" ? "set CONEXY_TEST_GUI=1 to capture the screen" : null);
@@ -363,6 +366,27 @@ internal static class DesktopToolHarnessTests
         await h.Ok("http_request", new { url = "https://example.com", method = "GET" }, o => o.Contains("200"));
         await h.Ok("download_file", new { url = "https://example.com", destination = "dl/example.html" });
         Assert(File.Exists(Path.Combine(h.Root, "dl", "example.html")), "download_file must save the file");
+    }
+
+    private static async Task PreviewAsync()
+    {
+        using var h = new Harness();
+        var home = Environment.GetEnvironmentVariable("CONEXY_HOME");
+        try
+        {
+            Environment.SetEnvironmentVariable("CONEXY_HOME", h.Root);
+            Assert((await h.Run("computer_preview", new {})).IsError, "must require permission");
+            var file = Path.Combine(h.Root, "config.json");
+            File.WriteAllText(file, """{"FullPcControl":true}""");
+            for (var i = 0; i < 3; i++)
+            {
+                var result = await h.Run("computer_preview", new {});
+                Assert(!result.IsError && result.Output.StartsWith("IMAGE_BASE64:image/png:iVBOR"), "expected preview PNG");
+            }
+            File.Delete(file);
+            Assert((await h.Run("computer_preview", new {})).IsError, "revocation must apply immediately");
+        }
+        finally { Environment.SetEnvironmentVariable("CONEXY_HOME", home); }
     }
 
     private static async Task ScreenAsync()

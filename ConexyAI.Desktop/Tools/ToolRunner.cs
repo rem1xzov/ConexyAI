@@ -89,6 +89,9 @@ public sealed class ToolRunner
         try
         {
             var args = ToolArgs.Parse(argumentsJson);
+            // Owner preview reads must not run project hooks or update agent edit/read budgets.
+            if (tool == "computer_preview")
+                return await _computer.RunAsync(tool, args, ct);
             // Служебный запрос сервера в начале каждого хода — без строки в терминале.
             if (tool == "project_rules")
                 return ProjectRules(args);
