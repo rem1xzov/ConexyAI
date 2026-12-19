@@ -260,8 +260,20 @@ public class ConexyBackgroundWorker : BackgroundService
         await Task.WhenAll(running.Values);
     }
 
+    internal static string ResolveReplayPrompt(IReadOnlyList<ConexyChatMessageEntity> history,
+        string displayPrompt, string currentModelPrompt)
+    {
+        var lastPrompt = history.LastOrDefault(m => m.Role == "user");
+        return lastPrompt is { DisplayContent: not null }
+            && string.Equals(lastPrompt.DisplayContent, displayPrompt, StringComparison.Ordinal)
+            ? lastPrompt.Content
+            : currentModelPrompt;
+    }
+
     private async Task ProcessJobAsync(ConexyJob job, CancellationToken workerToken)
     {
+        var displayPrompt = TextSanitizer.Clean(job.Prompt);
+
         // INIT_COMMAND: /init — не текст для модели, а задача инициализации проекта (CONEXY.md).
         // Раскрываем только там, где у агента есть файловые инструменты (Agent/Cowork или ПК).
         if (Prompts.BuiltInCommands.IsInit(job.Prompt) && (job.ModelType.IsAgent() || job.UseDevice))
@@ -359,6 +371,16 @@ public class ConexyBackgroundWorker : BackgroundService
             // CONVERSATION_SERVICE: контекст строится ОДИН раз и используется и для запроса к
             // модели, и для записи хода — поэтому они не могут разойтись по chatId, userId или
             // режиму «продолжить».
+            var modelPrompt = AttachmentText.ComposeUserMessage(job.Prompt, job.Attachments);
+            // A retry of the unchanged, last saved prompt can come from another device without
+            // the original bytes. Preserve its already extracted context, never another chat's.
+            if (!job.Incognito && job.Attachments is not { Count: > 0 }
+                && (job.Regenerate || !string.IsNullOrWhiteSpace(job.AssistantPrefix)))
+            {
+                var history = await conversation.GetHistoryAsync(job.UserId, job.ChatId, false, null, taskToken);
+                modelPrompt = ResolveReplayPrompt(history, displayPrompt, modelPrompt);
+            }
+
             var context = new ConversationContext(
                 TaskId: job.TaskId,
                 ChatId: job.ChatId,
@@ -385,9 +407,8 @@ public class ConexyBackgroundWorker : BackgroundService
                         + "\n\n" + Prompts.PromptFragments.ProductKnowledge
                         + "\n\n" + Prompts.PromptFragments.AudienceContext(job.IsAdmin, job.Tier))
                         + "\n\n" + BuildTariffBlock(scope.ServiceProvider),
-                // OFFICE_FORMATS: document attachments are read into the message for every mode (the
-                // model never saw them before), and the same text lands in the history.
-                UserMessage: AttachmentText.ComposeUserMessage(job.Prompt, job.Attachments),
+                UserMessage: modelPrompt,
+                DisplayUserMessage: string.Equals(displayPrompt, modelPrompt, StringComparison.Ordinal) ? null : displayPrompt,
                 Incognito: job.Incognito,
                 Attachments: job.Attachments,
                 AssistantPrefix: job.AssistantPrefix,

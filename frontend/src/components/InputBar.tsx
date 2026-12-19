@@ -155,7 +155,7 @@ interface InputBarProps {
   /** Сообщение, открытое на редактирование в композере (null — обычный ввод). */
   editTarget?: { id: string; content: string } | null;
   /** Отправить правку этого сообщения (вместо отправки нового). */
-  onSubmitEdit?: (messageId: string, text: string) => void;
+  onSubmitEdit?: (messageId: string, text: string) => Promise<boolean>;
   /** Выйти из режима редактирования без изменений. */
   onCancelEdit?: () => void;
 }
@@ -490,9 +490,13 @@ export function InputBar({
       }
       // VOICE_SEND_RESET: отправка не должна оставлять диктовку работать поверх чистого поля.
       stopDictationForSend();
-      onSubmitEdit?.(editTarget.id, prompt);
-      setValue('');
-      if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      const sentFrom = draftVersion.current;
+      const editing = editPrevRef.current;
+      if (!(await onSubmitEdit?.(editTarget.id, prompt)) || !currentDraft(sentFrom) || editPrevRef.current !== editing) return;
+      // Do not discard text typed while waiting for the original attachments.
+      editPrevRef.current = null;
+      setValue((current) => current.trim() === prompt ? '' : current);
+      onCancelEdit?.();
       return;
     }
 

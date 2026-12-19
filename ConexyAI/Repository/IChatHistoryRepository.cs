@@ -23,7 +23,7 @@ public interface IChatHistoryRepository
     /// CHAT_KIND_SYNC: the chat's mode ("chat" | "projects" | "students"), so a chat synced to
     /// another device reopens in the tab it was created in. Null keeps the row mode-less.
     /// </param>
-    Task AppendAsync(Guid userId, Guid chatId, string role, string content, string? kind = null, CancellationToken ct = default);
+    Task AppendAsync(Guid userId, Guid chatId, string role, string content, string? kind = null, CancellationToken ct = default, string? displayContent = null);
 
     // SUBSCRIPTION_TIERS: добавлено 2026-09-17
     /// <summary>Counts user messages in a chat (used for the memory extraction batching).</summary>

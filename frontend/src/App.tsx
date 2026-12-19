@@ -648,7 +648,12 @@ export default function App() {
   const [usage, setUsage] = useState<SubscriptionUsage | null>(null);
   const [limitExceeded, setLimitExceeded] = useState<LimitExceededInfo | null>(null);
   // COMPOSER_EDIT: добавлено 2026-10-01 — сообщение, открытое на правку в композере (телефон).
-  const [composerEdit, setComposerEdit] = useState<{ id: string; content: string } | null>(null);
+  const [composerEdit, setComposerEditState] = useState<{ id: string; content: string } | null>(null);
+  const composerEditRef = useRef(composerEdit);
+  const setComposerEdit = useCallback((edit: typeof composerEdit) => {
+    composerEditRef.current = edit;
+    setComposerEditState(edit);
+  }, []);
   // USER_NAME: имя из настроек персонализации — им подписывается приветствие. Пусто — берём из email.
   const [preferredName, setPreferredName] = useState<string | null>(null);
   // UI_EXTRAS: библиотека промптов и палитра быстрых действий (Ctrl+K / Ctrl+P).
@@ -675,7 +680,7 @@ export default function App() {
   // Правка не должна «переезжать» на другой чат: при смене открытого чата режим сбрасывается.
   useEffect(() => {
     setComposerEdit(null);
-  }, [activeId]);
+  }, [activeId, setComposerEdit]);
   // EMAIL_AUTH: добавлено 2026-09-19
   const [authModal, setAuthModal] = useState<AuthMode | null>(null);
   // ADMIN_PANEL: добавлено 2026-09-19
@@ -942,7 +947,8 @@ export default function App() {
   // перезагрузка страницы не открывала окно статуса заново.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('payment') !== 'return') return;
+    // Keep pid in the SSO destination until the initial session probe finishes.
+    if (initializing || params.get('payment') !== 'return') return;
 
     const pid = params.get('pid');
     params.delete('payment');
@@ -955,7 +961,7 @@ export default function App() {
     );
 
     if (pid) setPaymentReturnId(pid);
-  }, []);
+  }, [initializing]);
 
   // ORCHESTRA: если тариф перестал позволять оркестр (например, истёк Max), тумблер сбрасываем —
   // иначе выключенная кнопка осталась бы включённой в состоянии и флаг уходил бы на сервер.
@@ -2405,6 +2411,18 @@ export default function App() {
   // всё равно не отправятся. Теперь в этом состоянии либо ожидание, либо приглашение войти.
   const authenticated = Boolean(token && user);
   const authPending = initializing || (Boolean(token) && !user && !profileFailed);
+  // Public web links open existing dialogs only. Never initiate checkout.
+  useEffect(() => {
+    if (authPending || isMobileApp() || window.location.hostname !== 'conexyai.ru') return;
+    if (route !== '#/login' && route !== '#/plans') return;
+    if (!authenticated) setAuthModal('login');
+    else if (route === '#/plans') handleUpgrade();
+    if (authenticated || route === '#/login') {
+      window.history.replaceState(window.history.state, '', location.pathname + location.search);
+      setRoute('');
+    }
+  }, [authPending, authenticated, route]);
+
   const isGuest = !authenticated && !authPending;
 
   // VISUAL_DESKTOP: окно визуального десктопа (`/desktop`). Объявлено здесь, потому что от него
@@ -3939,51 +3957,61 @@ export default function App() {
     );
   }, []);
 
-  const handleEditMessage = useCallback((messageId: string, newContent: string) => {
-    const live = liveRef.current;
-    if (!live.token) return;
-    const session = live.sessions.find((s) => s.id === live.activeId);
-    if (!session) return;
-    if (sessionBusy(session)) {
-      live.showToast(live.t('sync.turnInFlight'));
-      return;
-    }
-    const index = session.messages.findIndex((m) => m.id === messageId);
-    const message = session.messages[index];
-    if (!message || message.role !== 'user') return;
-    const regenerate = !session.incognito && replacesLastTurn(session.messages, index);
-    // TURN_REPLAY: правка текста не должна отбрасывать уже приложенные к сообщению файлы.
-    void (async () => {
-      const attachments = await replayAttachments(message);
-      await startCompletion(session.id, newContent, attachments, true, undefined, regenerate).then(notifyOutcome);
-    })();
-  }, [startCompletion, notifyOutcome, sessionBusy, replayAttachments]);
-
-  // COMPOSER_EDIT: мобильный путь правки — сообщение открывается в поле ввода, а не в пузыре.
+  // COMPOSER_EDIT: a bubble opens the shared composer on both desktop and mobile.
   const handleBeginEdit = useCallback((messageId: string, content: string) => {
     setComposerEdit({ id: messageId, content });
-  }, []);
+  }, [setComposerEdit]);
 
-  const handleSubmitEdit = useCallback((messageId: string, text: string) => {
-    setComposerEdit(null);
+  const handleSubmitEdit = useCallback(async (messageId: string, text: string): Promise<boolean> => {
     const live = liveRef.current;
-    if (!live.token) return;
+    const editing = composerEditRef.current;
+    if (!live.token || editing?.id !== messageId) return false;
     const session = live.sessions.find((s) => s.id === live.activeId);
-    if (!session) return;
-    if (sessionBusy(session)) {
+    if (!session) return false;
+    if (sessionBusy(session) || regeneratingSessions.current.has(session.id)) {
       live.showToast(live.t('sync.turnInFlight'));
-      return;
+      return false;
     }
-    const index = session.messages.findIndex((m) => m.id === messageId);
-    const message = session.messages[index];
-    if (!message || message.role !== 'user') return;
-    // BRANCHING: править можно текущий (последний) ход — сервер умеет заменять только его.
-    const lastUserIndex = session.messages.reduce((last, m, i) => (m.role === 'user' ? i : last), -1);
-    if (index !== lastUserIndex) {
+    const message = session.messages.find((m) => m.id === messageId && m.role === 'user');
+    if (!message) return false;
+    const owner = storeUserRef.current;
+    const stillEditing = () => storeUserRef.current === owner && liveRef.current.activeId === session.id &&
+      composerEditRef.current === editing;
+
+    // Restore every original before mutating local branches or replacing the server's last turn.
+    // Saved history (e.g. on another device) can contain previews without the original bytes.
+    // A user can also cancel or change chats while a large attachment is being read.
+    let attachments: TaskAttachment[];
+    regeneratingSessions.current.add(session.id);
+    try {
+      attachments = await replayAttachments(message);
+    } catch (error) {
+      if (stillEditing()) live.showToast(humanError(error, live.t));
+      return false;
+    } finally {
+      regeneratingSessions.current.delete(session.id);
+    }
+    if (!stillEditing()) return false;
+    const current = liveRef.current.sessions.find((s) => s.id === session.id);
+    if (!current) return false;
+    if (sessionBusy(current)) {
+      live.showToast(live.t('sync.turnInFlight'));
+      return false;
+    }
+    // Only the latest user turn can replace the last turn on the server.
+    const index = current.messages.reduce((last, m, i) => (m.role === 'user' ? i : last), -1);
+    const latest = current.messages[index];
+    if (latest?.id !== messageId || latest.content !== message.content ||
+        latest.attachments !== message.attachments) {
       live.showToast(live.t('message.editLastOnly'));
-      return;
+      return false;
     }
-    const assistantMessage = session.messages[index + 1]?.role === 'assistant' ? session.messages[index + 1] : undefined;
+    if (attachments.length !== (latest.attachments?.length ?? 0)) {
+      live.showToast(live.t('attachment.unavailable'));
+      return false;
+    }
+
+    const assistantMessage = current.messages[index + 1]?.role === 'assistant' ? current.messages[index + 1] : undefined;
 
     const active = message.activeBranch ?? 0;
     const branches = message.branches?.length
@@ -4009,17 +4037,12 @@ export default function App() {
       })),
     );
 
-    const regenerate = !session.incognito && replacesLastTurn(session.messages, index);
-    // TURN_REPLAY: вложение(я) правленого сообщения остаются с ходом.
-    void (async () => {
-      const attachments = await replayAttachments(message);
-      await startCompletion(session.id, text, attachments, false, undefined, regenerate, assistantMessage?.id).then(
-        notifyOutcome,
-      );
-    })();
+    const regenerate = !current.incognito && replacesLastTurn(current.messages, index);
+    void startCompletion(session.id, text, attachments, false, undefined, regenerate, assistantMessage?.id).then(notifyOutcome);
+    return true;
   }, [startCompletion, notifyOutcome, sessionBusy, replayAttachments]);
 
-  const handleCancelEdit = useCallback(() => setComposerEdit(null), []);
+  const handleCancelEdit = useCallback(() => setComposerEdit(null), [setComposerEdit]);
 
   // CONTINUE_GENERATION: добавлено 2026-09-21
   // BUGFIX_CONTINUE_CLICK: добавлено 2026-09-22 — раньше здесь были «тихие» return'ы (нет
@@ -4893,7 +4916,6 @@ export default function App() {
                     session={activeSession}
                     nickname={displayName ?? null}
                     onRegenerate={handleRegenerate}
-                    onEditMessage={handleEditMessage}
                     onBeginEdit={handleBeginEdit}
                     onBranchChange={handleBranchChange}
                     onVersionChange={handleVersionChange}

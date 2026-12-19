@@ -22,7 +22,7 @@ public class ChatHistoryRepository : IChatHistoryRepository
             .ToListAsync(ct);
     }
 
-    public async Task AppendAsync(Guid userId, Guid chatId, string role, string content, string? kind = null, CancellationToken ct = default)
+    public async Task AppendAsync(Guid userId, Guid chatId, string role, string content, string? kind = null, CancellationToken ct = default, string? displayContent = null)
     {
         _context.ChatMessages.Add(new ConexyChatMessageEntity
         {
@@ -33,7 +33,8 @@ public class ChatHistoryRepository : IChatHistoryRepository
             Content = content.Contains('\0') ? content.Replace("\0", string.Empty) : content,
             // CHAT_KIND_SYNC: режим пишется вместе с сообщением, чтобы список чатов мог вернуть его
             // без отдельной таблицы метаданных и без join’а.
-            Kind = kind
+            Kind = kind,
+            DisplayContent = displayContent is null ? null : ConexyAI.Service.TextSanitizer.Clean(displayContent)
         });
         await _context.SaveChangesAsync(ct);
     }
@@ -162,7 +163,7 @@ public class ChatHistoryRepository : IChatHistoryRepository
     private static string? SharedTitle(IReadOnlyList<ConexyChatMessageEntity> messages)
     {
         var named = messages.FirstOrDefault(m => !string.IsNullOrWhiteSpace(m.Title))?.Title;
-        var first = messages.FirstOrDefault(m => m.Role == "user")?.Content;
+        var first = messages.FirstOrDefault(m => m.Role == "user")?.TranscriptContent;
         var title = string.IsNullOrWhiteSpace(named) ? first : named;
         if (string.IsNullOrWhiteSpace(title))
             return null;
@@ -246,7 +247,7 @@ public class ChatHistoryRepository : IChatHistoryRepository
                 MessageCount = g.Count(),
                 FirstUser = g.Where(m => m.Role == "user")
                     .OrderBy(m => m.CreatedAt)
-                    .Select(m => m.Content)
+                    .Select(m => m.DisplayContent ?? m.Content)
                     .FirstOrDefault(),
                 LastAssistant = g.Where(m => m.Role == "assistant")
                     .OrderByDescending(m => m.CreatedAt)

@@ -14,6 +14,7 @@ interface StoredOriginal {
   savedAt: number;
 }
 
+// Only uncommitted, incognito or failed writes need a strong reference in the tab.
 const memory = new Map<string, Blob>();
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
@@ -79,8 +80,14 @@ export async function saveOriginal(id: string, blob: Blob, persist: boolean): Pr
   const db = await openDb();
   if (!db) return;
   try {
-    const store = db.transaction(STORE, 'readwrite').objectStore(STORE);
-    await requestToPromise(store.put({ id, blob, savedAt: Date.now() } satisfies StoredOriginal));
+    const tx = db.transaction(STORE, 'readwrite');
+    await new Promise<void>((resolve, reject) => {
+      // put.onsuccess can precede a quota abort. Release the fallback only on commit.
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error('Attachment write aborted'));
+      tx.objectStore(STORE).put({ id, blob, savedAt: Date.now() } satisfies StoredOriginal);
+    });
+    if (memory.get(id) === blob) memory.delete(id);
   } catch (e) {
     // Нет места или приватный режим браузера — файл останется доступен до перезагрузки вкладки.
     console.warn('[Attachments] could not persist the original', String(e));
@@ -96,7 +103,6 @@ export async function loadOriginal(id: string): Promise<Blob | undefined> {
   try {
     const store = db.transaction(STORE, 'readonly').objectStore(STORE);
     const row = (await requestToPromise(store.get(id))) as StoredOriginal | undefined;
-    if (row?.blob) memory.set(id, row.blob);
     return row?.blob;
   } catch {
     return undefined;

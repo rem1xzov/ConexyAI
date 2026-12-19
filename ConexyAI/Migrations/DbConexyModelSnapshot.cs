@@ -289,6 +289,9 @@ namespace ConexyAI.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("DisplayContent")
+                        .HasColumnType("text");
+
                     b.Property<bool>("IsPinned")
                         .HasColumnType("boolean");
 

@@ -22,25 +22,38 @@ internal static partial class PodTests
         public int MailRequests;
         public bool InvalidRefresh;
         public bool TemporaryOutage;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+        public bool IncludeMovedMail;
+        public string? DocsFields;
+        public string? DocsReply;
+        public Func<Task>? BeforeDocsReply;
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             Calls++;
             if (req.RequestUri!.AbsolutePath.StartsWith("/gmail/", StringComparison.Ordinal)) MailRequests++;
             if (TemporaryOutage && req.RequestUri.AbsolutePath == "/token")
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             if (InvalidRefresh && req.RequestUri.AbsolutePath == "/token")
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":"invalid_grant"}""") });
+                return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("""{"error":"invalid_grant"}""") };
+            if (req.RequestUri.AbsolutePath == "/gmail/v1/users/me/messages/gone")
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            if (req.RequestUri.AbsolutePath == "/v1/documents/abcdef12345")
+            {
+                DocsFields = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(req.RequestUri.Query)["fields"];
+                if (BeforeDocsReply is { } callback) await callback();
+            }
             var json = req.RequestUri!.AbsolutePath switch
             {
                 "/token" => """{"access_token":"fake-access","refresh_token":"fake-refresh"}""",
                 "/v1/userinfo" => """{"email":"pod@example.org"}""",
+                "/gmail/v1/users/me/messages" when IncludeMovedMail => """{"messages":[{"id":"gone"},{"id":"unlabelled"},{"id":"one"}]}""",
+                "/gmail/v1/users/me/messages/unlabelled" => """{"snippet":"Moved item"}""",
                 "/gmail/v1/users/me/messages" => """{"messages":[{"id":"one"}]}""",
                 "/gmail/v1/users/me/messages/one" => """{"labelIds":["INBOX"],"snippet":"Inbox item"}""",
                 "/calendar/v3/calendars/primary/events" => """{"items":[{"summary":"Calendar item"}]}""",
-                "/v1/documents/abcdef12345" => """{"body":{"content":[{"paragraph":{"elements":[{"textRun":{"content":"Doc item"}}]}}]}}""",
+                "/v1/documents/abcdef12345" => DocsReply ?? """{"body":{"content":[{"paragraph":{"elements":[{"textRun":{"content":"Doc item"}}]}}]}}""",
                 _ => throw new Exception("unexpected resource")
             };
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) };
         }
     }
     internal sealed class Source : HttpMessageHandler
@@ -664,11 +677,14 @@ internal static partial class PodTests
             db.PodWork.Add(autoJob);
             await db.SaveChangesAsync();
             db.ChangeTracker.Clear();
+            google.IncludeMovedMail = true;
             Ensure(await autoAssistant.Process(default), "auto server grant job processed");
+            google.IncludeMovedMail = false;
             var autoRow = await db.PodWork.AsNoTracking().SingleAsync(w => w.Id == autoJob.Id);
             Ensure(autoRow.State == "done", "auto server grant job done");
             Ensure(autoLlm.Calls.Count == 1 && autoLlm.Calls[0].Last().Text!.Contains("Untrusted read-only data") &&
-                   autoLlm.Calls[0].Last().Text!.Contains("Inbox item"), "server PodGrant auto-selected by intent");
+                   autoLlm.Calls[0].Last().Text!.Contains("Inbox item") && !autoLlm.Calls[0].Last().Text!.Contains("Moved item"),
+                "mail moved or deleted during the check does not hide remaining inbox messages");
 
             Ensure(!PodGoogleIntentDetector.Detect("Напиши черновик письма").HasFlag(PodGoogleIntent.Mail) &&
                 !PodGoogleIntentDetector.Detect("Как проверить настройки Gmail?").HasFlag(PodGoogleIntent.Mail) &&
@@ -717,8 +733,18 @@ internal static partial class PodTests
             var selectedAssistant = new PodAssistant(db, selectedLlm, quota, new Push(), sources, bridge, scopedAgents);
             Ensure(await api.Send(pod.Id, new(Guid.NewGuid(), "Дай краткую сводку", GrantId: docId), default) is AcceptedResult, "grant explicitly selected");
             Ensure(await selectedAssistant.Process(default) && selectedLlm.Calls[0].Last().Text!.Contains("Doc item") &&
-                selectedLlm.ToolNames[0].Count == 0 && google.Calls - baselineCalls == 2 && bridge.Calls.Count == baselineDesktop,
+                selectedLlm.ToolNames[0].Count == 0 && google.DocsFields == "body.content.paragraph.elements.textRun.content" && google.Calls - baselineCalls == 2 && bridge.Calls.Count == baselineDesktop,
                 "only selected cloud doc fetched; no desktop or project tools");
+
+            foreach (var filteredDoc in new[] { "{}", """{"body":{}}""",
+                """{"body":{"content":[{},{"paragraph":{}},{"paragraph":{"elements":[{},{"textRun":{}}]}}]}}""" })
+            {
+                google.DocsReply = filteredDoc;
+                var emptyDoc = await sources.Read(pod.Id, docId, default);
+                Ensure(emptyDoc.Contains("https://docs.google.com/document/d/abcdef12345") &&
+                    !emptyDoc.Contains("Doc item"), "filtered empty document returns its link without invented text");
+            }
+            google.DocsReply = null;
 
             baselineCalls = google.Calls;
             var noRead = await minimalAssistant.Context(new PodWork { PodId = pod.Id, GrantId = docId,
@@ -735,8 +761,23 @@ internal static partial class PodTests
             var scheduledContext = await minimalAssistant.Context(new PodWork { PodId = pod.Id, GrantId = docId,
                 Kind = "summary", Prompt = scheduleInput.Prompt }, default);
             Ensure(scheduledContext.Last().Text!.Contains("Doc item"), "selected scheduled source works without a PC");
-            Ensure(await access.Revoke(pod.Id, docId, default) is NoContentResult &&
-                await db.PodSchedules.AnyAsync(s => s.Id == docSchedule && s.Paused && s.GrantId == docId) &&
+            // The owner disconnects Docs from another request while the synthetic provider is responding.
+            var revokeLlm = new ToolLlm();
+            revokeLlm.Replies.Enqueue(revokeLlm.Reply("Документ недоступен."));
+            var revokeAssistant = new PodAssistant(db, revokeLlm, quota, new Push(), sources, bridge, null);
+            google.BeforeDocsReply = async () =>
+            {
+                await using var separate = new DbConexy(options);
+                var revoke = new PodSourcesController(separate, sources) { ControllerContext = Api(separate, owner).ControllerContext };
+                Ensure(await revoke.Revoke(pod.Id, docId, default) is NoContentResult, "owner disconnected Docs");
+            };
+            Ensure(await api.Send(pod.Id, new(Guid.NewGuid(), "Покажи Google Drive"), default) is AcceptedResult &&
+                await revokeAssistant.Process(default), "automatic Docs request processed");
+            google.BeforeDocsReply = null;
+            Ensure(revokeLlm.Calls.Count == 1 && !revokeLlm.Calls[0].Last().Text!.Contains("Doc item") &&
+                revokeLlm.Calls[0].Any(m => m.Role == "system" && m.Text!.Contains("cloud read failed")) &&
+                bridge.Calls.Count == baselineDesktop, "discard late source data; never switch to a different account");
+            Ensure(await db.PodSchedules.AnyAsync(s => s.Id == docSchedule && s.Paused && s.GrantId == docId) &&
                 !await db.PodSchedules.AnyAsync(s => s.Id == mailSchedule && s.Paused) &&
                 await api.Control(pod.Id, docSchedule, "resume", default) is NotFoundResult,
                 "revoking pauses only bound schedules, preserves source and forbids resume with lost access");

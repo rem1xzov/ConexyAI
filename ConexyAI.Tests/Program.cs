@@ -40,6 +40,18 @@ if (args is ["auth"])
     return failed == 0 ? 0 : 1;
 }
 
+// Focused local regression for the worker -> history -> transcript path.
+if (args is ["chat-history"])
+{
+    var failed = 0;
+    foreach (var test in TestRegistry.Tests.Where(t => t.Name.StartsWith("worker commit:", StringComparison.Ordinal)))
+    {
+        try { await test.Body(); Console.WriteLine($"PASS  {test.Name}"); }
+        catch (Exception ex) { failed++; Console.WriteLine($"FAIL  {test.Name}: {ex}"); }
+    }
+    return failed == 0 ? 0 : 1;
+}
+
 // Offline focused run: no model calls or real payment provider.
 if (args is ["plans"])
 {

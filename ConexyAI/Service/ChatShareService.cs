@@ -193,7 +193,7 @@ public sealed class ChatShareService : IChatShareService
         var messages = await _db.ChatMessages.AsNoTracking()
             .Where(m => m.ChatId == report.ChatId)
             .OrderBy(m => m.CreatedAt)
-            .Select(m => new ChatTranscriptMessageDto(m.Role, m.Content, m.CreatedAt))
+            .Select(m => new ChatTranscriptMessageDto(m.Role, m.TranscriptContent, m.CreatedAt))
             .ToListAsync(ct);
 
         var events = await _db.ChatAgentEvents.AsNoTracking()
@@ -295,7 +295,7 @@ public sealed class ChatShareService : IChatShareService
         var first = await _db.ChatMessages.AsNoTracking()
             .Where(m => m.ChatId == chatId && m.Role == "user")
             .OrderBy(m => m.CreatedAt)
-            .Select(m => m.Content)
+            .Select(m => m.DisplayContent ?? m.Content)
             .FirstOrDefaultAsync(ct);
         if (string.IsNullOrWhiteSpace(first))
             return null;

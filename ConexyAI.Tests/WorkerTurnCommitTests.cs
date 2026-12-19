@@ -1,4 +1,8 @@
 using System.Runtime.CompilerServices;
+using System.Security.Claims;
+using ConexyAI.Controller;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using ConexyAI.Contract;
 using ConexyAI.DbContext;
 using ConexyAI.Entity;
@@ -23,6 +27,8 @@ internal static class WorkerTurnCommitTests
             () => VerifyAsync(false, false));
         TestRegistry.Add("worker commit: history failure preserves generated answer but emits no success",
             () => VerifyAsync(true, false));
+        TestRegistry.Add("worker commit: another chat keeps help and file text stays out of the visible prompt",
+            () => VerifyAsync(false, false, withAttachment: true));
         TestRegistry.Add("worker commit: disconnected client cannot undo incognito success or expose the answer",
             () => VerifyAsync(false, true));
     }
@@ -30,10 +36,16 @@ internal static class WorkerTurnCommitTests
     private const string Answer = "Проверка завершена.";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
 
-    private static async Task VerifyAsync(bool failHistory, bool incognito)
+    private static async Task VerifyAsync(bool failHistory, bool incognito, bool withAttachment = false)
     {
+        const string typed = "Изучи заметку.";
+        const string extracted = "Синтетическое содержимое заметки.";
+        var helpChatId = Guid.NewGuid();
         var job = new ConexyJob(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConexyModelType.ConexyV1Flash,
-            "Привет", Incognito: incognito);
+            withAttachment ? typed : "Привет",
+            Attachments: withAttachment ? [new TaskAttachment("note.txt",
+                Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(extracted)), "text/plain")] : null,
+            Incognito: incognito);
         var name = Guid.NewGuid().ToString();
         var root = new InMemoryDatabaseRoot();
         var pause = new PauseAssistantSave(failHistory);
@@ -48,7 +60,8 @@ internal static class WorkerTurnCommitTests
         services.AddSingleton<IUserMemoryService>(new RecordingMemoryService());
         services.AddSingleton<ISubscriptionService>(new FakeSubscriptionService());
         services.AddSingleton<IConexyAgentRunner>(new NoWorkerRunner());
-        services.AddSingleton<IConexyLlmClient>(new TurnAnswerTests.TurnScriptLlm((null, Answer)));
+        var llm = new TurnAnswerTests.TurnScriptLlm((null, Answer));
+        services.AddSingleton<IConexyLlmClient>(llm);
         services.AddSingleton<IWebSearchService>(new NoWeb());
         services.AddSingleton<IWebPageFetcher>(new NoWeb());
         await using var di = services.BuildServiceProvider();
@@ -71,6 +84,9 @@ internal static class WorkerTurnCommitTests
             db.Users.Add(new User { Id = job.UserId, Email = "check@example.invalid", EmailConfirmed = true });
             db.Conexy.Add(new ConexyEntity { Id = job.TaskId, ChatId = job.ChatId, UserId = job.UserId,
                 Model = "ConexyV1-flash", Prompt = incognito ? "(incognito)" : job.Prompt });
+            if (withAttachment)
+                db.ChatMessages.Add(new ConexyChatMessageEntity { ChatId = helpChatId, UserId = job.UserId,
+                    Role = "user", Content = "help" });
             await db.SaveChangesAsync();
             await queue.EnqueueAsync(job);
             if (!incognito)
@@ -108,6 +124,36 @@ internal static class WorkerTurnCommitTests
                 ? messages.Count == 0 && row.Result == "(incognito)" && memory.GetMessages(job.ChatId, job.UserId).Any(m => m.Content == Answer)
                 : row.Result == Answer && messages.Count == 2 && messages[1].Role == "assistant" && messages[1].Content == Answer,
                 "correct final task and transcript for this privacy mode");
+        }
+        if (withAttachment)
+        {
+            var sent = llm.Requests.Single().Last(m => m.Role == "user");
+            TestRegistry.Assert(string.Equals(sent.Content?.ToString(), messages[0].Content, StringComparison.Ordinal)
+                && messages[0].Content.Contains(extracted, StringComparison.Ordinal)
+                && messages[0].TranscriptContent == typed, "only the model sees the extracted document text");
+            var controller = new ConexyController(null!, null!, observer.ServiceProvider.GetRequiredService<IConversationService>(),
+                null!, memory, null!, null!, null!, NullLogger<ConexyController>.Instance)
+            {
+                ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext
+                    {
+                        User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, job.UserId.ToString())], "test"))
+                    }
+                }
+            };
+            var help = (ChatTranscriptDto)((OkObjectResult)(await controller.GetChatMessages(helpChatId, default)).Result!).Value!;
+            var task = (ChatTranscriptDto)((OkObjectResult)(await controller.GetChatMessages(job.ChatId, default)).Result!).Value!;
+            TestRegistry.Assert(help.Id == helpChatId && help.Messages.Single().Content == "help",
+                "the help chat is not changed by a turn in another chat");
+            TestRegistry.Assert(task.Id == job.ChatId && task.Messages.Count == 2 && task.Messages[0].Role == "user"
+                && task.Messages[0].Content == typed && task.Messages[1].Role == "assistant",
+                "the web transcript does not misattribute file context or the assistant reply");
+            TestRegistry.Assert((await new ChatHistoryRepository(db).GetChatAsync(job.UserId, job.ChatId))?.FirstUserMessage == typed,
+                "the sidebar shows the original prompt");
+            TestRegistry.Assert(ConexyBackgroundWorker.ResolveReplayPrompt(messages, typed, typed) == messages[0].Content
+                && ConexyBackgroundWorker.ResolveReplayPrompt(messages, "changed", "changed") == "changed",
+                "unchanged replay retains attachment context while an edited prompt does not");
         }
     }
 

@@ -213,7 +213,7 @@ public class ConexyController : ControllerBase
 
         return Ok(new ChatTranscriptDto(
             chatId,
-            messages.Select(m => new ChatTranscriptMessageDto(m.Role, m.Content, m.CreatedAt)).ToList()));
+            messages.Select(m => new ChatTranscriptMessageDto(m.Role, m.TranscriptContent, m.CreatedAt)).ToList()));
     }
 
     // SHARE_PUBLIC: добавлено 2026-10-01
@@ -304,7 +304,7 @@ public class ConexyController : ControllerBase
             return NotFound(new { error = "Shared chat not found." });
 
         var messages = shared.Messages
-            .Select(m => new ChatTranscriptMessageDto(m.Role, m.Content ?? string.Empty, m.CreatedAt))
+            .Select(m => new ChatTranscriptMessageDto(m.Role, m.TranscriptContent, m.CreatedAt))
             .ToList();
 
         return Ok(new SharedChatDto(

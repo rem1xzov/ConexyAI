@@ -19,7 +19,13 @@ public class ConexyChatMessageEntity
     /// <summary><c>"user"</c> or <c>"assistant"</c>.</summary>
     public string Role { get; set; } = null!;
 
+    // Content is the original model input or assistant answer. For enriched user turns,
+    // the visible transcript must not present generated instructions or document text as authored by the user.
     public string Content { get; set; } = null!;
+
+    public string? DisplayContent { get; set; }
+
+    public string TranscriptContent => DisplayContent ?? Content;
 
     // CHAT_KIND_SYNC: добавлено 2026-09-23
     /// <summary>

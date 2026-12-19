@@ -70,7 +70,8 @@ public sealed record ConversationContext(
     // TOKEN_ECONOMY: добавлено 2026-10-01 — подключать ли дорогие блоки контекста (персонализация,
     // память, другие чаты). false — для короткой реплики без личного запроса; решение принимает
     // вызывающий через PromptEconomy.NeedsAuxiliaryContext.
-    bool AuxiliaryContext = true
+    bool AuxiliaryContext = true,
+    string? DisplayUserMessage = null
 );
 
 public interface IConversationService
@@ -293,7 +294,7 @@ public class ConversationService : IConversationService
         // Continue: the partial answer arrives as AssistantPrefix below; the stored copy of the same
         // question and partial answer would duplicate it.
         else if (!string.IsNullOrWhiteSpace(context.AssistantPrefix))
-            history = WithoutLastTurn(history, requiredUserText: context.UserMessage);
+            history = WithoutLastTurn(history, requiredUserText: context.UserMessage, requiredDisplayText: context.DisplayUserMessage);
 
         if (depth > 0 && history.Count > depth)
         {
@@ -346,14 +347,16 @@ public class ConversationService : IConversationService
     /// <paramref name="requiredUserText"/> the turn is dropped only when it asked exactly that.
     /// </summary>
     private static IReadOnlyList<ConexyChatMessageEntity> WithoutLastTurn(
-        IReadOnlyList<ConexyChatMessageEntity> history, string? requiredUserText)
+        IReadOnlyList<ConexyChatMessageEntity> history, string? requiredUserText, string? requiredDisplayText = null)
     {
         for (var i = history.Count - 1; i >= 0; i--)
         {
             if (history[i].Role != "user")
                 continue;
 
-            return requiredUserText is null || string.Equals(history[i].Content, requiredUserText, StringComparison.Ordinal)
+            return requiredUserText is null
+                || string.Equals(history[i].Content, requiredUserText, StringComparison.Ordinal)
+                || (requiredDisplayText is not null && string.Equals(history[i].TranscriptContent, requiredDisplayText, StringComparison.Ordinal))
                 ? history.Take(i).ToList()
                 : history;
         }
@@ -413,7 +416,8 @@ public class ConversationService : IConversationService
             }
             else
             {
-                await _chatHistory.AppendAsync(context.UserId, context.ChatId, "user", context.UserMessage, chatKind, ct);
+                await _chatHistory.AppendAsync(context.UserId, context.ChatId, "user", context.UserMessage, chatKind, ct,
+                    displayContent: context.DisplayUserMessage);
                 if (!string.IsNullOrWhiteSpace(stored))
                     await _chatHistory.AppendAsync(context.UserId, context.ChatId, "assistant", stored, chatKind, ct);
             }
@@ -445,9 +449,10 @@ public class ConversationService : IConversationService
 
         // CHAT_TITLE_TOPIC: на ПЕРВОМ сообщении запускаем фоновую генерацию названия по теме. Первое
         // сообщение уже сохранено; воркер подставит название, только если пользователь ещё не назвал чат.
-        if (userMessageCount == 1 && _titleQueue is not null && !string.IsNullOrWhiteSpace(context.UserMessage))
+        var displayMessage = context.DisplayUserMessage ?? context.UserMessage;
+        if (userMessageCount == 1 && _titleQueue is not null && !string.IsNullOrWhiteSpace(displayMessage))
         {
-            await _titleQueue.EnqueueAsync(new ChatTitleJob(context.UserId, context.ChatId, context.UserMessage), ct);
+            await _titleQueue.EnqueueAsync(new ChatTitleJob(context.UserId, context.ChatId, displayMessage), ct);
         }
     }
 

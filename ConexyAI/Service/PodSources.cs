@@ -95,11 +95,14 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
         return await r.Content.ReadFromJsonAsync<JsonElement>(ct);
     }
 
-    private async Task<JsonElement> Get(string url, string token, CancellationToken ct)
+    private async Task<JsonElement> Get(string url, string token, CancellationToken ct, bool skipMissing = false)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new("Bearer", token);
         using var r = await http.SendAsync(request, ct);
+        // An individual message can disappear between Gmail's list and detail requests.
+        // Never reinterpret an account, list or authorization failure as an empty inbox.
+        if (skipMissing && r.StatusCode == HttpStatusCode.NotFound) return default;
         if (r.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
             throw new PodAccessException();
         r.EnsureSuccessStatusCode();
@@ -158,11 +161,17 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
 
     private async Task<string> Fetch(PodGrant grant, string token, CancellationToken ct, Func<CancellationToken, Task>? checkActive)
     {
-        async Task<JsonElement> ReadAllowed(string url)
+        async Task EnsureReadable()
         {
             if (checkActive != null) await checkActive(ct);
-            if (!await db.PodGrants.AnyAsync(g => g.Id == grant.Id && g.PodId == grant.PodId && g.Account == grant.Account && g.Secret != "", ct)) throw new PodAccessException();
-            return await Get(url, token, ct);
+            if (!await db.PodGrants.AnyAsync(g => g.Id == grant.Id && g.PodId == grant.PodId &&
+                g.Account == grant.Account && g.Secret == grant.Secret && g.Secret != "", ct))
+                throw new PodAccessException();
+        }
+        async Task<JsonElement> ReadAllowed(string url, bool skipMissing = false)
+        {
+            await EnsureReadable();
+            return await Get(url, token, ct, skipMissing);
         }
         var result = new StringBuilder(grant.Source + " " + grant.Resource + "\n");
         if (grant.Source == "gmail")
@@ -175,8 +184,9 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
                 foreach (var item in items.EnumerateArray().Take(8))
                 {
                     var id = Uri.EscapeDataString(item.GetProperty("id").GetString()!);
-                    var mail = await ReadAllowed(root + "/" + id + "?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date&fields=labelIds,snippet,payload(headers)");
-                    if (mail.GetProperty("labelIds").EnumerateArray().Any(l => l.GetString() == "INBOX"))
+                    var mail = await ReadAllowed(root + "/" + id + "?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date&fields=labelIds,snippet,payload(headers)", skipMissing: true);
+                    if (mail.ValueKind == JsonValueKind.Object && mail.TryGetProperty("labelIds", out var labels) &&
+                        labels.ValueKind == JsonValueKind.Array && labels.EnumerateArray().Any(l => l.GetString() == "INBOX"))
                     {
                         count++;
                         result.AppendLine(mail + " https://mail.google.com/mail/?authuser=" + Uri.EscapeDataString(grant.Account) + "#inbox/" + id);
@@ -200,14 +210,31 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
         }
         else if (grant.Source == "docs")
         {
-            var doc = await ReadAllowed("https://docs.googleapis.com/v1/documents/" + Uri.EscapeDataString(grant.Resource));
+            // Do not consume the response budget on styles, object metadata or document-wide properties.
+            var doc = await ReadAllowed("https://docs.googleapis.com/v1/documents/" + Uri.EscapeDataString(grant.Resource)
+                + "?fields=body.content.paragraph.elements.textRun.content");
             result.AppendLine("https://docs.google.com/document/d/" + grant.Resource);
-            foreach (var part in doc.GetProperty("body").GetProperty("content").EnumerateArray())
-                if (part.TryGetProperty("paragraph", out var paragraph))
-                    foreach (var el in paragraph.GetProperty("elements").EnumerateArray())
-                        if (el.TryGetProperty("textRun", out var text)) result.Append(text.GetProperty("content").GetString());
+            // The field mask may omit empty containers, e.g. a document with only an image.
+            if (doc.ValueKind != JsonValueKind.Object) throw new JsonException("Invalid document response.");
+            if (doc.TryGetProperty("body", out var body) && body.ValueKind == JsonValueKind.Object &&
+                body.TryGetProperty("content", out var parts) && parts.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var part in parts.EnumerateArray())
+                {
+                    if (part.ValueKind != JsonValueKind.Object || !part.TryGetProperty("paragraph", out var paragraph) ||
+                        paragraph.ValueKind != JsonValueKind.Object || !paragraph.TryGetProperty("elements", out var elements) ||
+                        elements.ValueKind != JsonValueKind.Array) continue;
+                    foreach (var el in elements.EnumerateArray())
+                        if (el.ValueKind == JsonValueKind.Object && el.TryGetProperty("textRun", out var run) &&
+                            run.ValueKind == JsonValueKind.Object && run.TryGetProperty("content", out var text) &&
+                            text.ValueKind == JsonValueKind.String) result.Append(text.GetString());
+                }
+            }
         }
         else throw new PodAccessException();
+        // The last HTTP read itself was asynchronous. Discard its result if the owner
+        // disconnected this exact source or stopped the job while the provider was replying.
+        await EnsureReadable();
         return TextSanitizer.Truncate(TextSanitizer.Clean(result.ToString()), 20000);
     }
 }
