@@ -1,0 +1,72 @@
+.cv-panel {
+  margin: 12px 0;
+  padding: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 16px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.cv-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+.cv-row > strong,
+.cv-row > small {
+  margin-right: auto;
+}
+.cv-panel button {
+  color: inherit;
+  cursor: pointer;
+  border: none;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  border-radius: 9px;
+  padding: 6px 10px;
+  min-height: 34px;
+}
+.cv-panel button:hover {
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+.cv-panel button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.cv-panel .cv-stop {
+  color: #cb4545;
+}
+.cv-panel .cv-preview {
+  padding: 0;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+.cv-panel img {
+  display: block;
+  width: 100%;
+  height: min(34vh, 300px);
+  object-fit: contain;
+  background: #15171a;
+}
+.cv-panel dialog {
+  margin: auto;
+  padding: 10px;
+  width: 96vw;
+  max-width: 96vw;
+  border: none;
+  border-radius: 14px;
+  background: #15171a;
+  color: white;
+}
+.cv-panel dialog::backdrop {
+  background: #000b;
+}
+.cv-panel dialog img {
+  height: 74dvh;
+}
+.cv-panel dialog > .cv-row {
+  justify-content: space-between;
+}

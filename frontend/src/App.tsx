@@ -4922,6 +4922,7 @@ export default function App() {
                     editingId={composerEdit?.id ?? null}
                     onCommandDecision={handleCommandDecision}
                     onNewChat={handleNewChat}
+                    onStopComputer={handleStop}
                     onContinue={handleContinue}
                     onOpenFile={handleOpenWorkspaceFile}
                     // STREAM_FOLLOW: agent tabs keep the tail in view (live logs/steps); plain chats

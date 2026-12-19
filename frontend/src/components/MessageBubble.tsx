@@ -1,3 +1,4 @@
+import { ComputerView, isComputerStep } from './ComputerView';
 import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChatMessage } from '../types/chat';
@@ -53,6 +54,7 @@ interface MessageBubbleProps {
   onNewChat?: () => void;
   // CONTINUE_GENERATION: добавлено 2026-09-21
   /** Resumes a stopped answer from the text already on screen. */
+  onStopComputer?: () => void;
   onContinue?: (messageId: string) => void;
   // AGENT_FEED_ZED: добавлено 2026-09-23
   /** Opens a path mentioned by an agent action row in the workspace editor. */
@@ -111,6 +113,7 @@ function MessageBubbleBase({
   isLast = false,
   isLastUserMessage = false,
   onNewChat,
+  onStopComputer,
   onContinue,
   onOpenFile,
   chatId,
@@ -190,6 +193,7 @@ function MessageBubbleBase({
   );
   // FLASH_NO_VISUALS: даже если сервер прислал шаги для хода Flash, в ленте остаётся только его
   // ответ. Иначе под ответом висели бы строки действий, которых у быстрой модели быть не должно.
+  const steps = rawFeed.filter(isComputerStep);
   const feed = isFlash ? rawFeed.filter((block) => block.type === 'text') : rawFeed;
   // What the feed already renders. Each of these used to be drawn separately as well — the reasoning
   // accordion, the plan and the answer bubble — which is exactly how the answer ended up glued to the
@@ -501,6 +505,11 @@ function MessageBubbleBase({
         agents={message.agents}
       />
 
+      {steps.length > 0 && (
+        <ComputerView key={message.id} steps={steps} frames={screenshots} live={streaming}
+          stopped={stopped} onStop={isLast ? onStopComputer : undefined} />
+      )}
+
       {/* 4. Answer text, for messages the feed does not carry: the plain chat and students paths. */}
       {!parts.text && (
         <div className="w-full chat-text leading-relaxed">
@@ -533,7 +542,7 @@ function MessageBubbleBase({
 
 
       {message.error && <div className="msg__error">{safeErrorText(message.error) ?? t('errors.default')}</div>}
-      {hasScreenshots && <VisionGallery screenshots={screenshots} />}
+      {!steps.length && hasScreenshots && <VisionGallery screenshots={screenshots} />}
       {/* M22: screenshots are not kept in local storage; say so instead of letting them vanish. */}
       {!hasScreenshots && (message.screenshotsOmitted ?? 0) > 0 && (
         <p className="message__note muted">{t('render.screenshotsOmitted', { count: message.screenshotsOmitted })}</p>

@@ -24,6 +24,7 @@ interface ChatFeedProps {
   // NEW_CHAT_LOGO: добавлено 2026-09-20
   onNewChat?: () => void;
   // CONTINUE_GENERATION: добавлено 2026-09-21
+  onStopComputer?: () => void;
   onContinue?: (messageId: string) => void;
   // AGENT_FEED_ZED: добавлено 2026-09-23
   /** Opens a file mentioned by an agent action row in the workspace editor. */
@@ -51,6 +52,7 @@ export function ChatFeed({
   editingId,
   onCommandDecision,
   onNewChat,
+  onStopComputer,
   onContinue,
   onOpenFile,
   loading,
@@ -357,6 +359,7 @@ export function ChatFeed({
             isLast={index === session.messages.length - 1}
             isLastUserMessage={index === lastUserIndex}
             onNewChat={onNewChat}
+            onStopComputer={onStopComputer}
             onContinue={onContinue}
             onOpenFile={onOpenFile}
             chatId={session.id}
