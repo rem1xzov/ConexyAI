@@ -9,9 +9,35 @@ using ConexyAI.Service;
 /// </summary>
 internal static class ComputerUseGuardTests
 {
+    private static async Task Handoff()
+    {
+        var user = Guid.NewGuid();
+        var task = Guid.NewGuid();
+        var s = ComputerSession.Open(task, user);
+        try
+        {
+            Assert(ComputerSession.Find(task, Guid.NewGuid()) == null, "wrong owner");
+            Assert(await s.EnterAsync("desktop", default), "start");
+            Assert(s.Change(true, 0) && s.Status().Executing, "drain");
+            Assert(!s.Change(false, 1), "cannot resume during drain");
+            s.Exit();
+            var pending = s.EnterAsync("desktop", default);
+            Assert(!pending.IsCompleted && !s.Change(false, 0), "paused and stale revision");
+            Assert(s.Change(false, 1) && !await pending, "old command cancelled");
+            Assert(!await s.EnterAsync("desktop", default), "fresh observation mandatory");
+            Assert(await s.EnterAsync("desktop", default, true), "read");
+            s.Exit(true);
+            Assert(await s.EnterAsync("desktop", default), "resume input");
+            s.Exit();
+        }
+        finally { ComputerSession.End(task); }
+        Assert(ComputerSession.Find(task, user) == null, "cleanup");
+    }
+
     [ModuleInitializer]
     internal static void Register()
     {
+        TestRegistry.Add("computer use: pause drains, drops stale input and requires observation", Handoff);
         TestRegistry.Add("computer use: the state line is parsed from the tool output", ParseAsync);
         TestRegistry.Add("computer use: a click that changes nothing twice is refused once", NoEffectAsync);
         TestRegistry.Add("computer use: a changed frame clears the no-effect counter", ChangedClearsAsync);

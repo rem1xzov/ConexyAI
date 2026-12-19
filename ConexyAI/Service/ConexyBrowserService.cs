@@ -95,6 +95,7 @@ public sealed class ConexyBrowserService : IConexyBrowserService
     {
         public required IBrowserContext Context { get; init; }
         public required IPage Page { get; init; }
+        public ILocator? Target { get; set; }
         public required ConcurrentDictionary<string, Task<BrowserRequestDecision>> Verdicts { get; init; }
         public required SemaphoreSlim Gate { get; init; }
         public DateTime LastUsedAt { get; set; }
@@ -129,6 +130,7 @@ public sealed class ConexyBrowserService : IConexyBrowserService
         try
         {
             session.LastUsedAt = DateTime.UtcNow;
+            session.Target = null;
             var response = await session.Page.GotoAsync(uri.AbsoluteUri, new PageGotoOptions
             {
                 Timeout = NavigateTimeoutMs,
@@ -161,6 +163,7 @@ public sealed class ConexyBrowserService : IConexyBrowserService
             try
             {
                 await locator.WaitForAsync(new LocatorWaitForOptions { Timeout = ActionTimeoutMs, State = WaitForSelectorState.Visible });
+                session.Target = locator;
                 await locator.ClickAsync(new LocatorClickOptions { Timeout = ActionTimeoutMs });
             }
             catch (PlaywrightException ex)
@@ -183,7 +186,11 @@ public sealed class ConexyBrowserService : IConexyBrowserService
             {
                 var locator = session.Page.Locator(selector).First;
                 await locator.WaitForAsync(new LocatorWaitForOptions { Timeout = ActionTimeoutMs, State = WaitForSelectorState.Visible });
+                session.Target = locator;
                 await locator.FillAsync(text ?? string.Empty, new LocatorFillOptions { Timeout = ActionTimeoutMs });
+                var matches = await locator.EvaluateAsync<bool>("(el, expected) => (el.isContentEditable ? el.innerText : el.value) === expected", text ?? string.Empty);
+                if (!matches)
+                    return new BrowserStepResult(false, "Значение поля не совпало после ввода. Отправка отменена. Проверь страницу через browser_extract.");
                 if (submit)
                     await locator.PressAsync("Enter", new LocatorPressOptions { Timeout = ActionTimeoutMs });
             }
@@ -256,6 +263,38 @@ public sealed class ConexyBrowserService : IConexyBrowserService
 
             return new BrowserStepResult(true, sb.ToString().TrimEnd());
         }, ct);
+
+    internal Task<BrowserStepResult> ManualAsync(Guid chatId, int x, int y, string? text, string? key, CancellationToken ct) =>
+        WithSessionAsync(chatId, async session =>
+        {
+            if (text is { Length: > 0 and <= 2000 }) await session.Page.Keyboard.InsertTextAsync(text);
+            else if (key is "Tab" or "Enter" or "Escape" or "ArrowDown" or "ArrowUp" or "Backspace")
+                await session.Page.Keyboard.PressAsync(key);
+            else if (key == null && text == null && x is >= 0 and < 1280 && y is >= 0 and < 800)
+                await session.Page.Mouse.ClickAsync(x, y);
+            else return new BrowserStepResult(false, "Invalid action");
+            session.Target = session.Page.Locator(":focus").First;
+            return new BrowserStepResult(true, "OK");
+        }, ct);
+
+    internal async Task<(string? Image, object? Marker)> PreviewAsync(Guid chatId, CancellationToken ct)
+    {
+        object? marker = null;
+        var result = await WithSessionAsync(chatId, async session =>
+        {
+            var locator = session.Target ?? session.Page.Locator(":focus").First;
+            try
+            {
+                if (await locator.IsVisibleAsync() &&
+                    await locator.BoundingBoxAsync(new() { Timeout = 250 }) is { } box)
+                    marker = new { x = box.X, y = box.Y, width = box.Width, height = box.Height };
+            }
+            catch (PlaywrightException) { /* navigation can detach the old element */ }
+            var image = await session.Page.ScreenshotAsync(new() { Type = ScreenshotType.Jpeg, Quality = 55, Timeout = 2500 });
+            return new BrowserStepResult(true, "", Convert.ToBase64String(image));
+        }, ct);
+        return (result.ScreenshotBase64, marker);
+    }
 
     public Task<BrowserStepResult> ScreenshotAsync(Guid chatId, CancellationToken ct = default) =>
         WithSessionAsync(chatId, async session =>

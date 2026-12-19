@@ -523,7 +523,7 @@ public sealed class DeviceToolBridge : IDeviceToolBridge
     {
         // A command/script or an unknown local MCP tool may mutate even if it is named like a test/read.
         var mayMutate = tool is not ("file_read" or "file_read_bytes" or "grep" or "glob" or "repo_map"
-            or "project_rules" or "turn_diff" or "computer_screen" or "page_screenshot" or "screen_capture");
+            or "project_rules" or "turn_diff" or "computer_screen" or "computer_preview" or "page_screenshot" or "screen_capture");
         if (mayMutate && _calls.IsFenced(userId, taskId))
             return DeviceCallTracker.Unknown();
         var device = await WaitForDeviceAsync(userId, ct);

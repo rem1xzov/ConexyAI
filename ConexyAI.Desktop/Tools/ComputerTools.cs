@@ -100,6 +100,15 @@ public sealed class ComputerTools
             return ToolResult.Fail("Управление ПК пока только на Windows.");
         EnsureDpiAware();
 
+        // Preview frames must never advance the model's coordinate system or change detector.
+        if (tool == "computer_preview")
+        {
+            if (!ClientConfig.LoadFullPcControl())
+                return ToolResult.Fail("Для трансляции нужен разрешённый на ПК полный доступ.");
+            ct.ThrowIfCancellationRequested();
+            return ToolResult.Ok(new ComputerTools(_approver, _root, _log).Capture(preview: true));
+        }
+
         if (tool == "computer_screen")
         {
             // SCREEN_APPROVAL: разрешение должно быть получено до захвата, а не после него.
@@ -208,7 +217,15 @@ public sealed class ComputerTools
         if (args.Bool("screenshot") == false)
             return ToolResult.Ok("Готово: " + description + "\n" + StateLine(changed: null));
         await Task.Delay(Math.Clamp(args.Int("delay_ms") ?? 700, 100, 10_000), ct);
-        return ToolResult.Ok(Capture("После: " + description + "."));
+        var shot = Capture("После: " + description + ".");
+        if (unchanged && tool is "computer_click" or "computer_key" or "computer_type" or "computer_scroll" or "computer_drag")
+        {
+            // Wait for delayed UI changes; never retry the side effect itself.
+            await Task.Delay(550, ct);
+            shot = Capture("Повторная проверка после действия.");
+            if (unchanged) shot += "\nЭффект не подтверждён двумя снимками. Проверь фокус и состояние элемента, не повторяй ввод вслепую.";
+        }
+        return ToolResult.Ok(shot);
     }
 
     private static bool IsInputTool(string tool) =>
@@ -331,7 +348,8 @@ public sealed class ComputerTools
 
     // ── Снимок экрана ───────────────────────────────────────────────────────
 
-    private string Capture(string? prefix = null)
+    private bool unchanged;
+    private string Capture(string? prefix = null, bool preview = false)
     {
         _originX = GetSystemMetrics(76);
         _originY = GetSystemMetrics(77);
@@ -363,7 +381,7 @@ public sealed class ComputerTools
             ReleaseDC(IntPtr.Zero, screen);
         }
 
-        _scale = Math.Min(1.0, (double)MaxSide / Math.Max(width, height));
+        _scale = Math.Min(1.0, (double)(preview ? 960 : MaxSide) / Math.Max(width, height));
         _shotWidth = Math.Max(1, (int)(width * _scale));
         _shotHeight = Math.Max(1, (int)(height * _scale));
         var rgb = new byte[_shotWidth * _shotHeight * 3];
@@ -391,6 +409,7 @@ public sealed class ComputerTools
         var region = DescribeChanges(rgb, _shotWidth, _shotHeight, ref _previousSamples, out var detailChanged);
         var bits = FrameBits(rgb);
         var changed = _lastFrameBits is { } previous ? HammingDistance(bits, previous) > 6 : (bool?)null;
+        unchanged = changed == false && !detailChanged;
         _lastFrameBits = bits;
         _shotSeq++;
         // POSITION_CONTRACT: запоминаем окно, к которому относятся координаты и куда уйдёт ввод.
@@ -402,6 +421,12 @@ public sealed class ComputerTools
             : null;
         if (cursor is { } tip)
         {
+            if (preview)
+            {
+                MarkElement(rgb, point, tip.X, tip.Y);
+                DrawCursor(rgb, tip.X, tip.Y);
+                return $"IMAGE_BASE64:image/png:{Convert.ToBase64String(WindowTools.EncodePng(rgb, _shotWidth, _shotHeight))}";
+            }
             DrawCursor(rgb, tip.X, tip.Y);
             var caller = ToolCallContext.Current;
             var id = caller?.Agent?.Id ?? "lead";
@@ -521,6 +546,22 @@ public sealed class ComputerTools
         if (!compare) return "";
         if (count < 4) return "Заметных изменений нет. Проверь цель перед повтором.";
         return $"Область изменений ≈ ({left},{top})–({right},{bottom}). Сверь с ожидаемым результатом.";
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT point);
+    private void MarkElement(byte[] rgb, POINT point, int x, int y)
+    {
+        int left = x - 18, right = x + 18, top = y - 14, bottom = y + 14;
+        if (GetWindowRect(WindowFromPoint(point), out var r) && r.Right > r.Left && r.Bottom > r.Top &&
+            (r.Right - r.Left) * _scale < _shotWidth * .65 && (r.Bottom - r.Top) * _scale < _shotHeight * .5)
+        {
+            left = (int)((r.Left - _originX) * _scale);
+            right = (int)((r.Right - _originX) * _scale);
+            top = (int)((r.Top - _originY) * _scale);
+            bottom = (int)((r.Bottom - _originY) * _scale);
+        }
+        for (int i = left; i <= right; i++) { Plot(rgb, i, top); Plot(rgb, i, bottom); }
+        for (int i = top; i <= bottom; i++) { Plot(rgb, left, i); Plot(rgb, right, i); }
     }
 
     private void DrawCursor(byte[] rgb, int cx, int cy)
