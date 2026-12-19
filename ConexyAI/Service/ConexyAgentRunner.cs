@@ -3291,6 +3291,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
             tokenBudgetExceeded ? "token_limit_exceeded" : toolBudgetExhausted ? "tool-failure-budget" : "iteration-cap",
             completedSteps, stepLimit, consecutiveToolFailures, totalToolFailures, selfCorrections, buildHealth.IsRed, auditReworks, changedFiles.Count);
 
+        // A project must not treat a failed series of tool calls as a completed deliverable.
+        if (_job.PodDelegation && toolBudgetExhausted && changedFiles.Count == 0)
+            throw new InvalidOperationException("Pod delegation exhausted the tool failure budget without changes.");
+
         // SELF_CORRECTION: раньше красная сборка на этом пути бросала исключение — задача падала в
         // Failed, а всё, что модель уже написала, пропадало. Исчерпанный лимит шагов или бюджет
         // ошибок — не повод выбрасывать ответ: отдаём написанное и честно говорим, что ещё падает.

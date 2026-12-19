@@ -16,6 +16,7 @@ public sealed class PersonalPodWorker(IServiceScopeFactory scopes, ILogger<Perso
 
     private async Task Loop(bool scheduler, CancellationToken ct)
     {
+        var purge = DateTime.MinValue;
         while (!ct.IsCancellationRequested)
         {
             try
@@ -26,6 +27,11 @@ public sealed class PersonalPodWorker(IServiceScopeFactory scopes, ILogger<Perso
                 {
                     await jobs.Schedule(ct);
                     await jobs.Notify(ct);
+                    if (DateTime.UtcNow >= purge)
+                    {
+                        purge = DateTime.UtcNow.AddHours(1);
+                        await PodControlsState.PurgeExpired(scope.ServiceProvider.GetRequiredService<DbConexy>(), ct);
+                    }
                 }
                 else if (await jobs.Process(ct)) continue;
             }

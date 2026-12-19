@@ -19,13 +19,34 @@ public sealed class PodControlsState
     public List<PodDecision> Log { get; set; } = [];
     public static readonly string[] Tools = ["coder", "cowork", "web", "gmail", "calendar", "docs"];
     public static readonly string[] Categories = ["preference", "profile", "project", "decision", "other"];
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Expired { get; private set; }
+
     public static PodControlsState Read(ReleasePod pod)
     {
         var state = string.IsNullOrWhiteSpace(pod.Controls) ? new() :
             JsonSerializer.Deserialize<PodControlsState>(pod.Controls, PodProjectPlan.Json)!;
-        state.Facts.RemoveAll(x => x.Expires <= DateTime.UtcNow);
-        state.Rules.RemoveAll(x => x.Until <= DateTime.UtcNow);
+        state.Expired = state.Facts.RemoveAll(x => x.Expires <= DateTime.UtcNow) > 0;
+        state.Expired |= state.Rules.RemoveAll(x => x.Until <= DateTime.UtcNow) > 0;
         return state;
+    }
+
+    public static async Task PurgeExpired(DbConexy db, CancellationToken ct)
+    {
+        Guid? last = null;
+        while (true)
+        {
+            var query = db.Pods.AsNoTracking().Where(p => p.ControlVersion > 0);
+            if (last is Guid cursor) query = query.Where(p => p.Id.CompareTo(cursor) > 0);
+            var batch = await query.OrderBy(p => p.Id).Take(100).ToListAsync(ct);
+            foreach (var pod in batch)
+            {
+                var state = Read(pod);
+                if (state.Expired) await state.Save(db, pod, ct);
+            }
+            if (batch.Count < 100) return;
+            last = batch[^1].Id;
+        }
     }
 
     public string Mode(string tool) => Rules.FirstOrDefault(x => x.Tool == tool)?.Mode ?? "ask";

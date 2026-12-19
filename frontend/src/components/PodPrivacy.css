@@ -1,0 +1,51 @@
+.pod-privacy {
+  margin-block: 18px;
+  width: 100%;
+  min-width: 0;
+}
+.pod-privacy .pod-panel,
+.pod-privacy form,
+.pod-privacy article {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.pod-privacy article {
+  padding-block: 12px;
+  border-top: 1px solid var(--pod-border);
+}
+.pod-privacy select,
+.pod-privacy input[type='search'] {
+  border-radius: 12px;
+  min-height: 40px;
+  width: 100%;
+  background: var(--pod-surface);
+  color: inherit;
+  border: 1px solid var(--pod-border);
+  padding: 8px;
+}
+.pod-privacy p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.pod-privacy small {
+  line-height: 1.55;
+}
+.pod-privacy summary {
+  cursor: pointer;
+}
+.pod-command {
+  border: 1px solid var(--pod-border);
+  padding: 14px;
+  border-radius: 16px;
+}
+.pod-command pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  unicode-bidi: plaintext;
+}
+.pod-command button {
+  margin: 4px;
+}

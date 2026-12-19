@@ -277,7 +277,7 @@
     "activityMenuHint": "Релизы и отложенные проверки сборок",
     "tasksMenuHint": "Задачи, которые Pod выполняет в фоне",
     "scheduleMenuHint": "Напоминания и регулярные сводки",
-    "memoryMenuHint": "Факты, предпочтения и инструкции",
+    "memoryMenuHint": "Факты, разрешения и история изменений",
     "connectionsMenuHint": "Gmail, Календарь и Документы",
     "temporaryMenuHint": "Диалог без сохранения памяти",
     "settingsMenuHint": "Управление Pod и удаление",

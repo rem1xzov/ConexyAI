@@ -7,7 +7,7 @@ namespace ConexyAI.Controller;
 public partial class PodsController
 {
     public record ControlChange(int Version, string Action, string? Tool = null, string? Mode = null,
-        int Days = 0, bool Enabled = false, Guid? Key = null, string? Text = null,
+        int Days = 0, bool Enabled = false, bool PreserveExpiry = false, Guid? Key = null, string? Text = null,
         string Category = "other", bool Pinned = false);
 
     [HttpGet("{id:guid}/controls")]
@@ -60,7 +60,7 @@ public partial class PodsController
                 if (old == null && state.Facts.Count >= 200) return StatusCode(429);
                 if (old != null) state.Facts.Remove(old);
                 state.Facts.Insert(0, new(old?.Id ?? Guid.NewGuid(), input.Text.Trim(), input.Category,
-                    null, DateTime.UtcNow, until, input.Pinned));
+                    old?.Message, DateTime.UtcNow, input.PreserveExpiry ? old?.Expires : until, input.Pinned, old?.Topic));
                 break;
             case "forget":
                 if (state.Facts.RemoveAll(x => x.Id == input.Key) == 0) return NotFound();

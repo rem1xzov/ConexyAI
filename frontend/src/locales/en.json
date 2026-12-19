@@ -277,7 +277,7 @@
     "activityMenuHint": "Releases and scheduled build checks",
     "tasksMenuHint": "Tasks Pod runs in the background",
     "scheduleMenuHint": "Reminders and recurring digests",
-    "memoryMenuHint": "Facts, preferences and instructions",
+    "memoryMenuHint": "Facts, permissions and change history",
     "connectionsMenuHint": "Gmail, Calendar and Docs",
     "temporaryMenuHint": "A chat that leaves no memory",
     "settingsMenuHint": "Manage or delete this Pod",

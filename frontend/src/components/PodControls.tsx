@@ -1,3 +1,4 @@
+import { PodPrivacy } from './PodPrivacy';
 import { isMobileApp, openExternalUrl } from '../utils/mobile';
 import { googleAuthorizationUrl, setupLink } from '../utils/podCloudConnect';
 import { saveBlobFile } from '../utils/download';
@@ -45,6 +46,7 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
   const [setupOrigin, setSetupOrigin] = useState(location.origin);
   const [desktopSources, setDesktopSources] = useState<string[]>([]);
   const [memory, setMemory] = useState(data.pod.memory);
+  const [revision, bump] = useState(0);
   const [confirmClear, setConfirmClear] = useState(false);
   const [repeat, setRepeat] = useState(false);
   const [resource, setResource] = useState('');
@@ -82,6 +84,7 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
   ) : null;
   if (view === 'memory')
     return (
+      <div className="pod-form">
       <form
         className="pod-form"
         onChange={() => setSaved(false)}
@@ -164,13 +167,14 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
                   void act(async () => {
                     await http.delete(url + '/memory');
                     setMemory('');
+                    bump(x=>x+1);
                     setConfirmClear(false);
                   })
                 }>{l('memoryClearNow')}</button>
                 <button type="button" className="pod-chip" disabled={busy} onClick={() => setConfirmClear(false)}>{l('githubCheck.dismiss')}</button>
               </>
             ) : (
-              <button type="button" className="pod-chip" disabled={busy || (!data.pod.memory && !memory)}
+              <button type="button" className="pod-chip" disabled={busy}
                 onClick={() => setConfirmClear(true)}>
                 <TrashIcon size={15} />{l('clear')}
               </button>
@@ -184,6 +188,8 @@ export function PodControls({ data, podId, view, url, refresh, failed, suggestio
           {done}
         </div>
       </form>
+      <PodPrivacy url={url} key={url} reset={revision} />
+      </div>
     );
   function connect(source: string) {
     if (isMobileApp() || setupOrigin !== location.origin) {
