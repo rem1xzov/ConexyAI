@@ -18,6 +18,14 @@ public sealed record ActionDecisionRequest(bool Approved);
 [Authorize]
 public class MobileController : ControllerBase
 {
+    [HttpGet("push-status")]
+    public async Task<IActionResult> PushStatus([FromServices] Service.Push.IPushService push, CancellationToken ct)
+    {
+        if (!User.TryGetUserId(out var userId)) return Unauthorized();
+        var tokens = await _tokens.ListTokensAsync(userId, ct);
+        return Ok(new { configured = push.IsConfigured, devices = tokens.Count });
+    }
+
     private const int MinTokenLength = 20;
     private const int MaxTokenLength = 1_024;
 

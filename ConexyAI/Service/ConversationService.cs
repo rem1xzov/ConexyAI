@@ -71,7 +71,8 @@ public sealed record ConversationContext(
     // память, другие чаты). false — для короткой реплики без личного запроса; решение принимает
     // вызывающий через PromptEconomy.NeedsAuxiliaryContext.
     bool AuxiliaryContext = true,
-    string? DisplayUserMessage = null
+    string? DisplayUserMessage = null,
+    bool PodDelegation = false
 );
 
 public interface IConversationService
@@ -444,7 +445,7 @@ public class ConversationService : IConversationService
         var threshold = Math.Max(1, _memoryOptions.Value.BatchingThreshold);
         if (userMessageCount == 1 || (userMessageCount > 0 && userMessageCount % threshold == 0))
         {
-            _memory.EnqueueExtraction(context.UserId, context.ChatId);
+            if (!context.PodDelegation) _memory.EnqueueExtraction(context.UserId, context.ChatId);
         }
 
         // CHAT_TITLE_TOPIC: на ПЕРВОМ сообщении запускаем фоновую генерацию названия по теме. Первое

@@ -221,6 +221,8 @@ services:
       # LOCAL_STT: модель Whisper с хоста. На проде её заранее скачивают в SPEECH_MODELS_DIR (см.
       # .env.example); приложению достаточно чтения. Если модели нет и контейнер должен скачать её
       # сам, каталог на хосте должен быть записываемым для пользователя контейнера (uid 1654, app).
+      # FCM key directory stays outside the repository and image.
+      - /etc/conexyai/fcm:/run/conexy-fcm:ro
       - ${SPEECH_MODELS_DIR:-/srv/conexyai/speech-models}:/app/speech-models
     # SEC_PREVIEW_NETWORK: бэкенд остаётся в сети preview — preview-gateway проксирует запросы в контейнеры
     # start_service по имени, и другого пути к ним у него нет (internal-сеть не помогла бы: изоляция между

@@ -69,6 +69,7 @@ public partial class PodsController
         if (input.Instructions.Length > 4000 || input.Memory.Length > 8000) return BadRequest();
         return await Mine.Where(p => p.Id == id).ExecuteUpdateAsync(s => s
             .SetProperty(p => p.Instructions, input.Instructions)
+            .SetProperty(p => p.ControlVersion, p => p.ControlVersion + 1)
             .SetProperty(p => p.AutoMemory, input.AutoMemory && !input.MemoryOff)
             .SetProperty(p => p.Memory, input.Memory).SetProperty(p => p.MemoryOff, input.MemoryOff), ct) == 1
             ? NoContent() : NotFound();

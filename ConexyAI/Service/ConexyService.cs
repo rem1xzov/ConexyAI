@@ -243,7 +243,7 @@ public class ConexyService : IConexyService
                             RemoteApprovals: request.UseDevice && request.RemoteApprovals,
                                                         UsePhone: request.UsePhone,
                                                         // ISLAND: флаг островка едет агенту, чтобы дописать виджетный промпт.
-                                                        Island: request.Island);
+                                                        Island: request.Island, PodDelegation: request.SkipStoredIntegrations);
 
             // WEB_DEVICE: ПК офлайн и выбрано «ждать» — задача стоит в очереди устройства, резервация id и чата
             // сохраняется до отправки в работу или отмены (см. DeviceTaskQueue).

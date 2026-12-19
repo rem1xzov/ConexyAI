@@ -22,6 +22,7 @@ public class PodProjectPlan
     public List<ProjectEvent> Events { get; set; } = [];
     public string? Draft { get; set; }
     public string? Report { get; set; }
+    public bool Automatic { get; set; }
     public bool NeedsPlan { get; set; } = true;
     public int Attempts { get; set; }
     public static PodProjectPlan Read(PodProject p) => JsonSerializer.Deserialize<PodProjectPlan>(p.Journal, Json)!;

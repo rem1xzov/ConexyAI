@@ -142,6 +142,7 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
     {
         var g = await db.PodGrants.AsNoTracking().SingleOrDefaultAsync(g => g.Id == id && g.PodId == podId, ct);
         if (!Enabled || g == null || g.Account == "" || g.Account.StartsWith('?')) throw new PodAccessException();
+        if (await PodControlsState.ModeAsync(db, podId, g.Source, ct) == "deny") throw new PodAccessException();
         var refresh = protector.Unprotect(g.Secret) ?? throw new PodAccessException();
         if (checkActive != null) await checkActive(ct);
         JsonElement response;
@@ -164,6 +165,7 @@ public sealed class PodSources(DbConexy db, IConfiguration config, ISecretProtec
         async Task EnsureReadable()
         {
             if (checkActive != null) await checkActive(ct);
+            if (await PodControlsState.ModeAsync(db, grant.PodId, grant.Source, ct) == "deny") throw new PodAccessException();
             if (!await db.PodGrants.AnyAsync(g => g.Id == grant.Id && g.PodId == grant.PodId &&
                 g.Account == grant.Account && g.Secret == grant.Secret && g.Secret != "", ct))
                 throw new PodAccessException();

@@ -247,14 +247,19 @@ internal static partial class PodTests
             var memoryModel = new ToolLlm();
             const string preference = "Я предпочитаю короткие ответы";
             memoryModel.Replies.Enqueue(memoryModel.Reply("Хорошо"));
-            memoryModel.Replies.Enqueue(memoryModel.Reply(preference));
+            memoryModel.Replies.Enqueue(memoryModel.Reply(JsonSerializer.Serialize(new { text = preference, category = "preference", topic = "reply_length" })));
             await api.Remember(person, new("brief", "private fact", false, true), default);
             var memoryJob = new PodsController.Message(Guid.NewGuid(), preference);
             Check(await api.Send(person, memoryJob, default) is AcceptedResult, "memory consent");
             db.ChangeTracker.Clear();
             Check(await new PodAssistant(db, memoryModel, new FakeSubscriptionService(), push,
                 new PodSources(db, config, protector, http)).Process(default), "learn from chat");
-            Check(await db.Pods.AnyAsync(x => x.Id == person && x.Memory.Contains(preference)), "preference stored");
+            var profile = await db.Pods.AsNoTracking().SingleAsync(x => x.Id == person);
+            var learned = PodControlsState.Read(profile).Facts.Single();
+            Check(learned.Text == preference && learned.Message != null, "preference stored");
+            Check(await other.Controls(person, default) is NotFoundResult, "memory ownership");
+            Check(await api.ChangeControls(person, new(profile.ControlVersion, "forget", Key: learned.Id), default) is NoContentResult, "forget fact");
+            Check(await api.ChangeControls(person, new(profile.ControlVersion, "sharing", Enabled: true), default) is ConflictResult, "stale settings");
             await db.PodWork.Where(x => x.Request == memoryJob.Request).ExecuteDeleteAsync();
             await api.Remember(person, new("brief", "private fact", false), default);
             db.ChangeTracker.Clear();
@@ -594,6 +599,9 @@ internal static partial class PodTests
             scopedLlm.Replies.Enqueue(scopedLlm.ToolCallReply(
                 new LlmToolCall("child", "function", new LlmFunctionCall(PodAgentTool.Name, """{"agent":"coder","task":"Inbox item from previous turn"}"""))));
             scopedLlm.Replies.Enqueue(scopedLlm.Reply("Готово."));
+            var settings = await db.Pods.AsNoTracking().SingleAsync(p => p.Id == pod.Id);
+            Ensure(await api.ChangeControls(pod.Id, new(settings.ControlVersion, "rule", "coder", "allow", 1), default)
+                is NoContentResult, "explicit Coder consent");
             const string projectRequest = "Попроси кодера собрать приложение.";
             Ensure(await api.Send(pod.Id, new(Guid.NewGuid(), projectRequest), default) is AcceptedResult, "independent project request accepted");
             Ensure(await scopedAssistant.Process(default) && scopedAgents.Requests.Single().Prompt == projectRequest &&
@@ -867,7 +875,8 @@ internal static partial class PodTests
             await db.Database.MigrateAsync();
             var owner = Guid.NewGuid();
             await AddUser(db, owner, SubscriptionTier.Max);
-            var pod = new ReleasePod { Name = "Agent Pod", Owner = owner, Repo = "", Workflow = "", Minutes = 0 };
+            var pod = new ReleasePod { Name = "Agent Pod", Owner = owner,
+                Controls = JsonSerializer.Serialize(new PodControlsState { Rules = [new("coder","allow",DateTime.UtcNow.AddDays(1)), new("cowork","allow",DateTime.UtcNow.AddDays(1))] }, PodProjectPlan.Json), Repo = "", Workflow = "", Minutes = 0 };
             db.Pods.Add(pod);
             await db.SaveChangesAsync();
             db.ChangeTracker.Clear();

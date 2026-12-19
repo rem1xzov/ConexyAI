@@ -525,6 +525,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         CoworkSystemPrompt,
         AllowedTools: new HashSet<string>(StringComparer.Ordinal)
         {
+            "file_write", "file_read",
             "str_replace_editor",
             "apply_patch",
             "workspace_list_files",
@@ -3495,6 +3496,9 @@ public class ConexyAgentRunner : IConexyAgentRunner
     internal string ProfileMode => _profile.Mode;
 
     internal bool IsToolAllowed(string tool) =>
+        _job.PodDelegation && (tool is SearchUserChatsTool or "search_documents" or "read_document_chunk"
+            or SpawnAgentsTool or WorkflowRunTool or ReadSkillTool or "github_action"
+            || tool.StartsWith("mcp__", StringComparison.Ordinal)) ? false :
         // WEB_DEVICE: добавлено 2026-10-18 — служебный инструмент устройства: сервер зовёт его сам в конце хода, модели он недоступен.
         tool == DeviceTurnDiff.Tool
             ? false

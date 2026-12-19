@@ -1162,6 +1162,13 @@ namespace ConexyAI.Migrations
                     b.Property<bool>("BackgroundPaused")
                         .HasColumnType("boolean");
 
+                    b.Property<int>("ControlVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Controls")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<string>("GitHubCheckRepo")
                         .HasColumnType("text");
 

@@ -64,6 +64,9 @@ public partial class PodsController
                 if (command.Tasks == null || command.Tasks.Length != open.Length) return BadRequest();
                 for (int i = 0; i < open.Length; i++) open[i].Task = command.Tasks[i];
                 if (!plan.Valid()) return BadRequest();
+                var controls = PodControlsState.Read(await Mine.AsNoTracking().SingleAsync(pod => pod.Id == id, ct));
+                if (open.Any(step => controls.Mode(step.Tool) == "deny")) return Forbid();
+                plan.Automatic = false;
                 if (open.Length > 0) plan.Draft = null;
                 plan.Attempts = 0;
                 plan.Save(p, "ready", "Владелец одобрил план и указанные запросы");

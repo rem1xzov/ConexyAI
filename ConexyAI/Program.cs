@@ -290,6 +290,11 @@ builder.Services.AddSingleton<ConexyAI.Service.Device.IDeviceRemoteInteractionSe
 builder.Services.AddSingleton<ConexyAI.Service.Device.IDeviceWorkspaceResults, ConexyAI.Service.Device.DeviceWorkspaceResults>();
 // PHONE_AGENT: добавлено 2026-10-29 — агент телефона: мост к приложению, подтверждения, push (FCM; без конфига — no-op).
 builder.Services.Configure<ConexyAI.Configuration.PushOptions>(builder.Configuration.GetSection(ConexyAI.Configuration.PushOptions.SectionName));
+builder.Services.PostConfigure<ConexyAI.Configuration.PushOptions>(options =>
+{
+    const string accountFile = "/run/conexy-fcm/service-account.json";
+    if (File.Exists(accountFile)) options.Fcm.ServiceAccountJson = accountFile;
+});
 builder.Services.AddHttpClient(ConexyAI.Service.Push.FcmPushService.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(20));
 builder.Services.AddSingleton<ConexyAI.Service.Push.IPushService>(sp =>
 {

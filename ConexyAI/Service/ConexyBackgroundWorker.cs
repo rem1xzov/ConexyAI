@@ -419,8 +419,9 @@ public class ConexyBackgroundWorker : BackgroundService
                 // TOKEN_ECONOMY: короткая реплика без личного запроса (и без вложений) идёт без
                 // дорогих блоков контекста — персонализации, памяти и других чатов. На «привет»
                 // агент больше не платит за них. См. PromptEconomy.
-                AuxiliaryContext: job.Attachments is { Count: > 0 }
-                    || PromptEconomy.NeedsAuxiliaryContext(job.Prompt));
+                PodDelegation: job.PodDelegation,
+                AuxiliaryContext: !job.PodDelegation && (job.Attachments is { Count: > 0 }
+                    || PromptEconomy.NeedsAuxiliaryContext(job.Prompt)));
 
             var outcome = TurnOutcome.Completed;
             var result = string.Empty;

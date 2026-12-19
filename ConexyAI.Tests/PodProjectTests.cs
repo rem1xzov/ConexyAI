@@ -48,6 +48,10 @@ internal static partial class PodTests
         }
         Assert(await Act(foreign, "approve") is NotFoundResult);
         Assert(await Act(api, "approve", 0) is ConflictResult);
+        var profile = await db.Pods.AsNoTracking().SingleAsync(x => x.Id == id);
+        Assert(await api.ChangeControls(id, new(profile.ControlVersion, "rule", "coder", "deny"), default) is NoContentResult);
+        Assert(await Act(api, "approve") is ForbidResult);
+        Assert(await api.ChangeControls(id, new(profile.ControlVersion + 1, "reset"), default) is NoContentResult);
         Assert(await Act(api, "approve") is NoContentResult);
         Assert(await Act(api, "pause") is NoContentResult);
         Assert(!await runner.Tick(default));
