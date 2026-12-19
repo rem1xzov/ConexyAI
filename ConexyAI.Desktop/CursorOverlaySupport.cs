@@ -21,12 +21,12 @@ internal static class CursorOverlayGeometry
     internal static readonly (float X, float Y)[] ArrowPoints =
     [
         (0f, 0f),
-        (1.2f, 22.8f),
-        (6.6f, 18.3f),
-        (11.4f, 28f),
-        (15.8f, 25.8f),
-        (11f, 16.3f),
-        (18f, 15.6f),
+        (0f, 22f),
+        (5.5f, 16.5f),
+        (10.4f, 28f),
+        (14.6f, 26.2f),
+        (9.8f, 15f),
+        (18f, 15f),
     ];
 
     internal const float BaseWidth = 18f;
@@ -38,24 +38,10 @@ internal static class CursorOverlayGeometry
     /// <summary>Фоновые агенты рисуются заметно мельче, чтобы не спорить с настоящей стрелкой.</summary>
     internal const float PassiveScale = 0.62f;
 
-    internal const float ActiveOutlineWidth = 2.5f;
-    internal const float PassiveOutlineWidth = 2f;
+    internal const float ActiveOutlineWidth = 1.5f;
+    internal const float PassiveOutlineWidth = 1.25f;
 
-    /// <summary>Подпись: тонкая компактная пилюля (было 8.5 и padding 12×6).</summary>
-    internal const float ActiveFontSize = 7.5f;
-    internal const float PassiveFontSize = 7f;
-    internal const float LabelPadX = 8f;
-    internal const float LabelPadY = 4f;
-    internal const float LabelTextPadX = 4f;
-    internal const float LabelTextPadY = 2f;
-    internal const float LabelBorderWidth = 1f;
 
-    /// <summary>Смещение пилюли от острия: сразу за телом стрелки, чтобы не закрывать точку клика.</summary>
-    internal const float ActiveLabelOffsetX = 18f;
-    internal const float ActiveLabelOffsetY = 25f;
-    internal const float PassiveLabelOffsetX = 14f;
-    internal const float PassiveLabelOffsetY = 19f;
-    internal const float LabelStackStepY = 15f;
 
     /// <summary>33 мс ≈ 30 fps: движение как у настоящей мыши, а не рывки раз в 150 мс.</summary>
     internal const int FastTickMs = 33;

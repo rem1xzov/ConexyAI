@@ -147,8 +147,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
 
     // SCREEN_HISTORY: скриншоты в истории — самые дорогие сообщения (data-URL PNG). Держим только
     // последние: старые выкидываются при добавлении нового, иначе прогон накапливал десятки МБ.
-    private const int MaxScreenshotsInHistory = 2;
-    private readonly List<ChatMessage> _screenshotHistory = new();
+    private readonly ScreenHistory _screenshotHistory = new();
 
     private static readonly IReadOnlyList<object> ComputerToolSchemas = new List<object>
     {
@@ -2034,8 +2033,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
         var computerObservations = 0;
         var consecutiveObservations = 0;
         // SCREEN_HISTORY: список изображений, реально лежащих в истории этого прогона (для вытеснения старых).
-        lock (_screenshotHistory)
-            _screenshotHistory.Clear();
+        _screenshotHistory.Clear();
 
         // PROMPT_FOLDER: явные пути из задания пользователя — повторяем в runtime-context на каждом шаге.
         var taskPaths = PromptPaths.Extract(_job.Prompt);
@@ -3122,7 +3120,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
             // L9: images of this batch, after every tool result of the assistant turn.
             messages.AddRange(batchImages);
             // SCREEN_HISTORY: держим в истории только последние снимки — иначе data-URL PNG копятся.
-            PruneScreenshotHistory(messages);
+            _screenshotHistory.Prune(messages, batchImages, job.Prompt);
 
             // REPEAT_REMINDER: подсказки по повтору того же действия — после всех tool-результатов,
             // чтобы не разрывать пары assistant(tool_calls) → tool(result).
@@ -5094,7 +5092,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
             }
             messages.AddRange(batchImages);
             // SCREEN_HISTORY: помощник тоже не копит скриншоты в истории (у него та же история сообщений).
-            PruneScreenshotHistory(messages);
+            _screenshotHistory.Prune(messages, batchImages, job.Prompt);
             // ORCHESTRA_WATCH: даже долгая команда (установка зависимостей, тесты) — это работа, а не зависание.
             TouchWorker(taskId, identity.Id, workerFiles.Count > filesBefore ? "правит файлы…" : "выполняет команду…");
             if (workerFiles.Count > filesBefore || workerCommands.Count > commandsBefore)
@@ -5531,7 +5529,7 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     if (string.IsNullOrWhiteSpace(target))
                         return new ConexyToolResult(toolCall.Id, "browser_open requires 'url'.", true);
                     var res = await _browserService.OpenAsync(chatId, target, ct);
-                    await LogAsync(taskId, $"[Browser] open {ShortUrl(target)}", ct);
+                    await LogAsync(taskId, "[Browser] open", ct);
                     return new ConexyToolResult(toolCall.Id, res.Message, !res.Success);
                 }
 
@@ -7063,7 +7061,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
             Path = path,
             Status = status,
             Summary = summary,
-            Output = TruncateToolOutput(output),
+            Output = toolName is "computer_type" or "computer_open" or "computer_key" or "window_keys"
+                ? null : TruncateToolOutput(output),
             AgentId = _agent.Id,
             AgentRole = _agent.Role
         }, ct);
@@ -7163,10 +7162,10 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     command = pageUrl.Length > 0 ? pageUrl : DeviceFeedArg(root, "window");
                     break;
                 case "computer_type":
-                    command = DeviceFeedClip(DeviceFeedArg(root, "text").ReplaceLineEndings(" "), 80);
+                    command = "Ввод текста";
                     break;
                 case "computer_key":
-                    command = DeviceFeedClip(DeviceFeedArg(root, "keys"), 80);
+                    command = "Нажатие клавиш";
                     break;
                 case "computer_click":
                 case "computer_move":
@@ -7179,6 +7178,8 @@ public class ConexyAgentRunner : IConexyAgentRunner
                     command = from.Length > 0 && to.Length > 0 ? $"{from} → {to}" : from.Length > 0 ? from : to;
                     break;
                 case "computer_open":
+                    command = "Открытие приложения или страницы";
+                    break;
                 case "app_launch":
                     command = DeviceFeedArg(root, "target");
                     break;
@@ -7437,9 +7438,12 @@ public class ConexyAgentRunner : IConexyAgentRunner
             new List<TaskAttachment> { new(mime == "image/png" ? "screen.png" : "screen.jpg", base64, mime) });
         batchImages.Add(imageMessage);
         // SCREEN_HISTORY: поле общее для ведущего и помощников (команда идёт параллельно) — под локом.
-        lock (_screenshotHistory)
-            _screenshotHistory.Add(imageMessage);
-        var text = ("Скриншот снят и приложен для визуальной проверки. " + note).Trim();
+        _screenshotHistory.Track(imageMessage, IsComputerTool(tool));
+        // The guard consumed the JSON fingerprint above. Keep the human-readable
+        // geometry, change region and focus, without repeating the raw telemetry.
+        if (IsComputerTool(tool) && state != null)
+            note = string.Join("\n", note.Split('\n').Where(line => !line.StartsWith("screen_state:", StringComparison.Ordinal)));
+        var text = ("Снимок приложен. " + note).Trim();
         // TARGET_OBSERVABILITY: если десктоп прислал активное окно в screen_state, повторяем его отдельной
         // строкой текста (для старых клиентов, где такой строки ещё нет), — модель видит «где я».
         var windowLine = tool switch
@@ -7451,23 +7455,6 @@ public class ConexyAgentRunner : IConexyAgentRunner
         if (windowLine.Length > 0 && !text.Contains(windowLine, StringComparison.Ordinal))
             text += " " + windowLine;
         return new ConexyToolResult(toolCall.Id, text, false);
-    }
-
-    // SCREEN_HISTORY: аудит 2026-11-30 — каждый снимок ПК добавлялся в историю отдельным user-сообщением
-    // с data-URL PNG, старые не выкидывались: десятки мегабайт контекста и «слепые» повторы. Держим
-    // только последние MaxScreenshotsInHistory изображений: при добавлении нового самое старое удаляем
-    // из истории. Изображения других источников (телефон/браузер) не трогаем.
-    private void PruneScreenshotHistory(List<ChatMessage> messages)
-    {
-        lock (_screenshotHistory)
-        {
-            while (_screenshotHistory.Count > MaxScreenshotsInHistory)
-            {
-                var oldest = _screenshotHistory[0];
-                _screenshotHistory.RemoveAt(0);
-                messages.RemoveAll(message => ReferenceEquals(message, oldest));
-            }
-        }
     }
 
     // LOCAL_WORKER: добавлено 2026-11-19 — маршрут на локальную модель, установленную на ПК пользователя.

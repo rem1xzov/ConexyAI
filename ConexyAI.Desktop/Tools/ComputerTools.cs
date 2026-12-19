@@ -198,8 +198,8 @@ public sealed class ComputerTools
                 $"«{target.Title}». Отменил ввод, чтобы он не ушёл в чужое окно: активируй нужное окно и повтори.");
         }
 
-        _log("🖱 " + description);
-        ControlLog(description);
+        _log("🖱 " + tool);
+        ControlLog(tool);
         CursorOverlay.EnsureRunning();
         switch (tool)
         {

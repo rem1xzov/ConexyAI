@@ -359,6 +359,7 @@ public sealed class ToolRunner
             var what = args.Str("query") ?? args.Str("id") ?? args.Str("to") ?? string.Empty;
             return $"{(parts.Length == 3 ? parts[1] + "." + parts[2] : tool)} {what}".TrimEnd();
         }
+        if (ComputerTools.IsComputerTool(tool) || tool.StartsWith("window_", StringComparison.Ordinal) || tool is "screen_capture" or "page_screenshot") return tool;
         var target = args.Str("path") ?? args.Str("command") ?? args.Str("window") ?? args.Str("url") ?? args.Str("source")
                      ?? args.Str("package") ?? args.Str("id") ?? args.Str("pattern") ?? string.Empty;
         if (target.Length > 80)

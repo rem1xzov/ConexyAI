@@ -8,9 +8,23 @@ using ConexyAI.Desktop.Tools;
 // Теперь состояние принадлежит AgentSession, а статические помощники читают его через ambient-скоуп.
 internal static class DesktopSessionStateTests
 {
+    private static Task PrivateEvents()
+    {
+        foreach (var tool in new[] { "computer_type", "computer_key", "computer_open", "browser_type", "window_keys", "screen_capture" })
+        foreach (var stage in new[] { "started", "completed" })
+        {
+            var evt = new AgentTool(tool, stage, "secret-input", true);
+            TestRegistry.Assert(!System.Text.Json.JsonSerializer.Serialize(evt).Contains("secret-input"), tool);
+        }
+        TestRegistry.Assert(new AgentTool("other", "completed", "IMAGE_BASE64:image/png:secret", false).Detail == "[attachment]", "image");
+        TestRegistry.Assert(new AgentTool("bash", "completed", "ok", false).Detail == "ok", "ordinary output");
+        return Task.CompletedTask;
+    }
+
     [ModuleInitializer]
     internal static void Register()
     {
+        TestRegistry.Add("desktop privacy: screen actions and binary payloads are omitted", PrivateEvents);
         TestRegistry.Add("desktop session state: two scopes do not see each other's modes or attachments",
             ScopesAreIsolatedAsync);
         TestRegistry.Add("desktop session state: cursor feed entries belong to one session",

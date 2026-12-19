@@ -1086,8 +1086,8 @@ public sealed class AgentSession : IAsyncDisposable
         {
             // Задачи с сайта не печатают результат в консоль (их видно на сайте); демон пишет в журнал.
             if (_device.Daemon && tool is not ("project_rules" or "turn_diff"))
-                _device.Log($"  → {(result.IsError ? "ошибка" : "ok")}: {FirstLine(result.Output)}");
-            Event?.Invoke(new AgentTool(tool, "completed", FirstLine(result.Output), result.IsError));
+                _device.Log($"  → {(result.IsError ? "ошибка" : "ok")}: {AgentTool.SafeDetail(tool, FirstLine(result.Output))}");
+            Event?.Invoke(new AgentTool(tool, "completed", AgentTool.SafeDetail(tool, FirstLine(result.Output)), result.IsError));
             await SendResultAsync(callId, result, remote: true, connectionId: connectionId);
             return;
         }
@@ -1194,7 +1194,26 @@ public sealed class AgentSession : IAsyncDisposable
 /// <summary>HEADLESS: событие хода для --output-format stream-json.</summary>
 public abstract record AgentEvent;
 public sealed record AgentContent(string Delta) : AgentEvent;
-public sealed record AgentTool(string Name, string Stage, string? Detail, bool IsError) : AgentEvent;
+public sealed record AgentTool(string Name, string Stage, string? Detail, bool IsError) : AgentEvent
+{
+    // Apply before publishing to any subscriber, including JSONL and daemon output.
+    public string? Detail { get; } = SafeDetail(Name, Detail);
+
+    internal static string? SafeDetail(string name, string? value)
+    {
+        if (value == null) return null;
+        if (value.Contains("IMAGE_BASE64:", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("FILE_BASE64:", StringComparison.OrdinalIgnoreCase) ||
+            value.Contains("data:image/", StringComparison.OrdinalIgnoreCase))
+            return "[attachment]";
+        if (name.StartsWith("computer_", StringComparison.Ordinal) ||
+            name.StartsWith("browser_", StringComparison.Ordinal) ||
+            name.StartsWith("window_", StringComparison.Ordinal) ||
+            name is "screen_capture" or "page_screenshot" or "take_screenshot")
+            return "[private]";
+        return value;
+    }
+}
 public sealed record AgentStatus(string Stage, string Label) : AgentEvent;
 
 // WEB_DEVICE: добавлено 2026-10-18

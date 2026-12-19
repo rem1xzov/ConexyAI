@@ -1,3 +1,4 @@
+using ConexyAI.Contract;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using ConexyAI.Service;
@@ -34,9 +35,30 @@ internal static class ComputerUseGuardTests
         Assert(ComputerSession.Find(task, user) == null, "cleanup");
     }
 
+    private static Task FrameBudget()
+    {
+        var history = new ScreenHistory();
+        var attachment = new ChatMessage("user", "original");
+        var first = new ChatMessage("user", "a");
+        var second = new ChatMessage("user", "b");
+        var third = new ChatMessage("user", "c");
+        foreach (var frame in new[] { first, second, third }) history.Track(frame, true);
+        List<ChatMessage> messages = [attachment, first, second, third];
+        var comparison = messages.ToList();
+        var batch = messages.ToList();
+        history.Prune(messages, [third], "fill form");
+        history.Prune(comparison, [third], "сравни два кадра");
+        history.Prune(batch, [second, third], "fill form");
+        Assert(messages.SequenceEqual([attachment, third]), "current frame and user attachment");
+        Assert(comparison.SequenceEqual([attachment, second, third]), "preserve comparison");
+        Assert(batch.SequenceEqual(comparison), "keep all new frames");
+        return Task.CompletedTask;
+    }
+
     [ModuleInitializer]
     internal static void Register()
     {
+        TestRegistry.Add("computer use: frame budget preserves comparisons and attachments", FrameBudget);
         TestRegistry.Add("computer use: pause drains, drops stale input and requires observation", Handoff);
         TestRegistry.Add("computer use: the state line is parsed from the tool output", ParseAsync);
         TestRegistry.Add("computer use: a click that changes nothing twice is refused once", NoEffectAsync);

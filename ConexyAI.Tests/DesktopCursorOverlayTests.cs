@@ -46,7 +46,7 @@ internal static class DesktopCursorOverlayTests
             ArrowScriptAsync);
         TestRegistry.Add("desktop cursor overlay: the active agent is the freshest cursor, others are passive",
             ActiveSelectionAsync);
-        TestRegistry.Add("desktop cursor overlay: arrows are small (15x23) and labels are compact",
+        TestRegistry.Add("desktop cursor overlay: arrows are small (15x23) and have no labels",
             GeometryAsync);
         TestRegistry.Add("desktop cursor overlay: the script hides the system cursor and follows the real mouse",
             RealCursorScriptAsync);
@@ -186,11 +186,11 @@ internal static class DesktopCursorOverlayTests
         Assert(script.Contains("FromUnixTimeMilliseconds", StringComparison.Ordinal)
                && script.Contains("LastWriteTimeUtc", StringComparison.Ordinal),
             "the overlay reads the per-line timestamp and falls back to the file time for old lines");
-        Assert(script.Contains("FillPath", StringComparison.Ordinal)
+        Assert(!script.Contains("DrawString", StringComparison.Ordinal)
                && script.Contains("DrawPath($frame.Pen", StringComparison.Ordinal)
                && script.Contains("Screen]::AllScreens", StringComparison.Ordinal)
                && script.Contains("DashStyle", StringComparison.Ordinal),
-            "each arrow keeps a dark label pill; unchanged cursors get a dashed outline");
+            "no labels under agent pointers");
         return Task.CompletedTask;
     }
 
@@ -242,11 +242,7 @@ internal static class DesktopCursorOverlayTests
         Assert(height is >= 22f and <= 24f, $"the active arrow is ~23 px tall, got {height}");
         Assert(CursorOverlayGeometry.PassiveWidth < width && CursorOverlayGeometry.PassiveHeight < height,
             "passive agents are drawn smaller than the real cursor");
-        Assert(CursorOverlayGeometry.ActiveFontSize == 7.5f
-               && CursorOverlayGeometry.ActiveFontSize < 8.5f,
-            "the label font is ~7.5, smaller than the old 8.5");
-        Assert(CursorOverlayGeometry.LabelPadX == 8f && CursorOverlayGeometry.LabelPadY == 4f,
-            "the label pill padding is compact");
+        Assert(CursorOverlayGeometry.ActiveOutlineWidth <= 1.5f, "thin inner outline");
         Assert(CursorOverlayGeometry.ArrowPoints[0] == (0f, 0f), "the hotspot tip is exactly the pointer position");
         Assert(CursorOverlayGeometry.ArrowPoints.Length >= 7, "the silhouette is a polygon, not a rectangle");
 
@@ -305,10 +301,7 @@ internal static class DesktopCursorOverlayTests
             "the script uses the small active arrow scale and the smaller passive one");
         Assert(script.Contains("System.Drawing.PointF]::new(0, 0)", StringComparison.Ordinal),
             "the arrow tip is the first polygon point (exact hotspot)");
-        Assert(script.Contains("$script:activeLabelY = 25", StringComparison.Ordinal)
-               && script.Contains("$script:activeLabelX = 18", StringComparison.Ordinal)
-               && script.Contains("New-Object System.Drawing.Font('Segoe UI', 7.5,", StringComparison.Ordinal),
-            "the label is compact (7.5 font, small offsets)");
+        Assert(!script.Contains("labelFont") && !script.Contains("MeasureString"), "no cursor caption");
         Assert(script.Contains("$script:dimPassive = 0.8", StringComparison.Ordinal),
             "non-active agents are dimmed");
         Assert(script.Contains("$script:activeRectW = 208", StringComparison.Ordinal),

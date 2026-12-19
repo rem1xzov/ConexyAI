@@ -256,8 +256,6 @@ public static class CursorOverlay
         $script:snapDistance = __SNAP_DISTANCE__
         $script:dimNoEffect = 0.55
         $script:dimPassive = 0.8
-        $script:shadowOffsetActive = 2.0
-        $script:shadowOffsetPassive = 1.0
         $script:activeRectW = __ACTIVE_RECT_W__
         $script:activeRectH = __ACTIVE_RECT_H__
 
@@ -269,22 +267,9 @@ public static class CursorOverlay
         $script:passiveScale = __PASSIVE_SCALE__
         $script:outline = [System.Drawing.ColorTranslator]::FromHtml('#101010')
         # Тень непрозрачная: на окне с TransparencyKey полупрозрачные пиксели дают цветную кайму.
-        $script:shadow = [System.Drawing.Color]::FromArgb(255, 30, 30, 30)
-        $script:pill = [System.Drawing.Color]::FromArgb(255, 14, 14, 14)
+        $script:shadow = [System.Drawing.Color]::FromArgb(255, 255, 255, 255)
         $script:outlineWidth = __OUTLINE_WIDTH__
         $script:passiveOutlineWidth = __PASSIVE_OUTLINE_WIDTH__
-        $script:labelFontActive = New-Object System.Drawing.Font('Segoe UI', __ACTIVE_FONT__, [System.Drawing.FontStyle]::Bold)
-        $script:labelFontPassive = New-Object System.Drawing.Font('Segoe UI', __PASSIVE_FONT__, [System.Drawing.FontStyle]::Bold)
-        $script:labelPadX = __LABEL_PAD_X__
-        $script:labelPadY = __LABEL_PAD_Y__
-        $script:labelTextX = __LABEL_TEXT_X__
-        $script:labelTextY = __LABEL_TEXT_Y__
-        $script:activeLabelX = __ACTIVE_LABEL_X__
-        $script:activeLabelY = __ACTIVE_LABEL_Y__
-        $script:passiveLabelX = __PASSIVE_LABEL_X__
-        $script:passiveLabelY = __PASSIVE_LABEL_Y__
-        $script:labelStepY = __LABEL_STEP_Y__
-        $script:labelBorderWidth = __LABEL_BORDER__
         # OCR_*: все системные курсоры подменяются невидимым, чтобы видимой осталась только наша стрелка.
         $script:ocrIds = @(__OCR_IDS__)
         $script:brushCache = @{}
@@ -603,67 +588,30 @@ public static class CursorOverlay
             $dpi = $script:dpiScale
             $scale = $script:passiveScale * $dpi
             $outlineWidth = $script:passiveOutlineWidth * $dpi
-            $font = $script:labelFontPassive
-            $labelOffsetX = $script:passiveLabelX * $dpi
-            $labelOffsetY = $script:passiveLabelY * $dpi
-            $shadowOffset = $script:shadowOffsetPassive * $dpi
             if ($IsActive) {
                 $scale = $script:activeScale * $dpi
                 $outlineWidth = $script:outlineWidth * $dpi
-                $font = $script:labelFontActive
-                $labelOffsetX = $script:activeLabelX * $dpi
-                $labelOffsetY = $script:activeLabelY * $dpi
-                $shadowOffset = $script:shadowOffsetActive * $dpi
             }
             $color = [System.Drawing.ColorTranslator]::FromHtml([string]$Cursor.Color)
             if ($color.IsEmpty) { $color = [System.Drawing.Color]::White }
             $count = $script:arrow.Count
             $points = New-Object 'System.Drawing.PointF[]' $count
-            $shadowPoints = New-Object 'System.Drawing.PointF[]' $count
             for ($k = 0; $k -lt $count; $k++) {
                 $px = [float]($TipX + $script:arrow[$k].X * $scale)
                 $py = [float]($TipY + $script:arrow[$k].Y * $scale)
                 $points[$k] = [System.Drawing.PointF]::new($px, $py)
-                $shadowPoints[$k] = [System.Drawing.PointF]::new([float]($px + $shadowOffset), [float]($py + $shadowOffset))
             }
-            # Тень под стрелкой — контраст на светлом фоне.
-            $G.FillPolygon((Get-CachedBrush 'shadow' $script:shadow), $shadowPoints)
+            # Светлый внешний контур для тёмного фона.
+            $G.DrawPolygon((Get-CachedPen ("halo|" + $outlineWidth) $script:shadow ($outlineWidth + 2 * $dpi) $false), $points)
             # Changed=false (кадр не изменился): приглушённая заливка + пунктирный контур, форма та же.
             $fillColor = $color
             if (-not $Cursor.Changed) { $fillColor = Get-DimColor $color $script:dimNoEffect }
             if (-not $IsActive) { $fillColor = Get-DimColor $fillColor $script:dimPassive }
-            $dashed = -not [bool]$Cursor.Changed
+            $dashed = -not $IsActive -and -not [bool]$Cursor.Changed
             $penKey = "outline|" + $outlineWidth + "|" + $dashed
             $G.FillPolygon((Get-CachedBrush ("fill|" + $fillColor.ToArgb()) $fillColor), $points)
             $G.DrawPolygon((Get-CachedPen $penKey $script:outline $outlineWidth $dashed), $points)
 
-            # Компактная тёмная пилюля с цветом агента: несколько стрелок на экране различимы.
-            $label = [string]$Cursor.Role
-            if (-not $Cursor.Changed) { $label = $label + ' ·' }
-            $textSize = $G.MeasureString($label, $font)
-            $labelX = [float]($TipX + $labelOffsetX)
-            $labelY = [float]($TipY + $labelOffsetY)
-            # Агенты в одной точке: подписи разводим вниз, остриё стрелки оставляем точным.
-            foreach ($tip in $script:paintedTips) {
-                if ([math]::Abs($tip.X - $TipX) -lt 26 * $dpi -and [math]::Abs($tip.Y - $TipY) -lt 26 * $dpi) {
-                    $labelY = [float]($labelY + $script:labelStepY * $dpi)
-                }
-            }
-            $script:paintedTips += [System.Drawing.PointF]::new([float]$TipX, [float]$TipY)
-            $rect = [System.Drawing.RectangleF]::new($labelX, $labelY, [float]($textSize.Width + $script:labelPadX * $dpi), [float]($textSize.Height + $script:labelPadY * $dpi))
-            foreach ($frame in $script:frames) {
-                $b = $frame.Bounds
-                if (-not $b.Contains([int]$TipX, [int]$TipY)) { continue }
-                if ($rect.Right -gt $b.Right - 6) { $labelX = [float]($TipX - $rect.Width - 9 * $dpi) }
-                if ($rect.Bottom -gt $b.Bottom - 6) { $labelY = [float]($TipY - $rect.Height - 8 * $dpi) }
-                break
-            }
-            $pillPath = New-RoundedPath $labelX $labelY $rect.Width $rect.Height $rect.Height
-            try {
-                $G.FillPath((Get-CachedBrush 'pill' $script:pill), $pillPath)
-                $G.DrawPath((Get-CachedPen ("label|" + $color.ToArgb()) $color ($script:labelBorderWidth * $dpi) $false), $pillPath)
-            } finally { $pillPath.Dispose() }
-            $G.DrawString($label, $font, (Get-CachedBrush ("text|" + $color.ToArgb()) $color), [float]($labelX + $script:labelTextX * $dpi), [float]($labelY + $script:labelTextY * $dpi))
         }
 
         $script:refresh = {
@@ -971,18 +919,6 @@ public static class CursorOverlay
             .Replace("__PASSIVE_SCALE__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.PassiveScale))
             .Replace("__OUTLINE_WIDTH__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.ActiveOutlineWidth))
             .Replace("__PASSIVE_OUTLINE_WIDTH__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.PassiveOutlineWidth))
-            .Replace("__ACTIVE_FONT__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.ActiveFontSize))
-            .Replace("__PASSIVE_FONT__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.PassiveFontSize))
-            .Replace("__LABEL_PAD_X__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.LabelPadX))
-            .Replace("__LABEL_PAD_Y__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.LabelPadY))
-            .Replace("__LABEL_TEXT_X__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.LabelTextPadX))
-            .Replace("__LABEL_TEXT_Y__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.LabelTextPadY))
-            .Replace("__ACTIVE_LABEL_X__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.ActiveLabelOffsetX))
-            .Replace("__ACTIVE_LABEL_Y__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.ActiveLabelOffsetY))
-            .Replace("__PASSIVE_LABEL_X__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.PassiveLabelOffsetX))
-            .Replace("__PASSIVE_LABEL_Y__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.PassiveLabelOffsetY))
-            .Replace("__LABEL_STEP_Y__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.LabelStackStepY))
-            .Replace("__LABEL_BORDER__", CursorOverlayGeometry.PsFloat(CursorOverlayGeometry.LabelBorderWidth))
             .Replace("__FAST_TICK_MS__", CursorOverlayGeometry.FastTickMs.ToString(CultureInfo.InvariantCulture))
             .Replace("__SLOW_TICK_MS__", CursorOverlayGeometry.SlowTickMs.ToString(CultureInfo.InvariantCulture))
             .Replace("__HEARTBEAT_MS__", CursorOverlayGeometry.HeartbeatIntervalMs.ToString(CultureInfo.InvariantCulture))
