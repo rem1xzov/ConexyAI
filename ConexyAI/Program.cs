@@ -278,6 +278,9 @@ builder.Services.AddScoped<IConexyService, ConexyService>();
 builder.Services.AddScoped<IIslandWidgetService, IslandWidgetService>();
 builder.Services.AddScoped<IConexyAgentRunner, ConexyAgentRunner>();
 // CONVERSATION_SERVICE: добавлено 2026-09-23 — единая сборка контекста и запись хода.
+builder.Services.AddDataProtection();
+builder.Services.AddSingleton<DialogueArchive>();
+builder.Services.AddSingleton<AgentRestartStore>();
 builder.Services.AddScoped<IConversationService, ConversationService>();
 builder.Services.AddScoped<IConexyEditorService, ConexyEditorService>();
 // DESKTOP_AGENT: добавлено 2026-10-15 — ключи десктопа и выполнение инструментов на ПК пользователя.

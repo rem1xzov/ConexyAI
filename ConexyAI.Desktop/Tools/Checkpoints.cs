@@ -4,10 +4,9 @@ namespace ConexyAI.Desktop.Tools;
 /// Контрольные точки для /rewind (как в Claude Code): перед первой записью в файл за ход агента
 /// запоминаем, каким файл был (или что его не было). Откат возвращает проект к состоянию до хода.
 /// Все записи инструментов проходят через <see cref="PathGuard.ResolveForWrite"/>, поэтому ловятся
-/// в одном месте. Изменения, сделанные командами терминала (npm install, git, сборка), не отслеживаются —
-/// так же, как в Claude Code.
+/// в одном месте. Для локальных команд доступны ограниченные снимки через CONEXY_SHELL_SNAPSHOTS=1.
 /// </summary>
-public sealed class Checkpoints
+public sealed partial class Checkpoints
 {
     private const long MaxFileBytes = 20L * 1024 * 1024;
     private const long MaxTurnBytes = 200L * 1024 * 1024;
@@ -16,10 +15,11 @@ public sealed class Checkpoints
     public sealed class Turn(string prompt)
     {
         public string Prompt { get; } = prompt;
-        public DateTime At { get; } = DateTime.Now;
+        public DateTime At { get; init; } = DateTime.Now;
         // null — файла до хода не было (откат его удалит).
-        public Dictionary<string, byte[]?> Originals { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public HashSet<string> Untracked { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, byte[]?> Originals { get; } = new(PathComparer);
+        public HashSet<string> Untracked { get; } = new(PathComparer);
+        internal Dictionary<string, string?> Expected { get; } = new(PathComparer);
         public long Bytes { get; set; }
     }
 
@@ -80,16 +80,25 @@ public sealed class Checkpoints
         lock (_sync)
         {
             var withChanges = _turns.Where(t => t.Originals.Count > 0 || t.Untracked.Count > 0).ToList();
+            if (withChanges.Count == 0) return (0, 0, [], []);
             var undo = withChanges.TakeLast(Math.Clamp(count, 1, withChanges.Count)).Reverse().ToList();
             int restored = 0, deleted = 0;
             var failed = new List<string>();
             var untracked = undo.SelectMany(t => t.Untracked).Distinct().ToList();
+            var conflicts = new HashSet<string>(PathComparer);
             foreach (var turn in undo)
             {
                 foreach (var (path, original) in turn.Originals)
                 {
                     try
                     {
+                        if (_guard != null) _guard.ResolveForWrite(path, snapshot: false);
+                        if (conflicts.Contains(path) || (turn.Expected.TryGetValue(path, out var expected) && Digest(path) != expected))
+                        {
+                            conflicts.Add(path);
+                            failed.Add(path);
+                            continue;
+                        }
                         if (original is null)
                         {
                             if (File.Exists(path))
@@ -105,14 +114,16 @@ public sealed class Checkpoints
                             restored++;
                         }
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ToolException)
                     {
+                        conflicts.Add(path);
                         failed.Add(path);
                     }
                 }
                 _turns.Remove(turn);
             }
             _current = null;
+            SaveArchive();
             return (restored, deleted, failed, untracked);
         }
     }

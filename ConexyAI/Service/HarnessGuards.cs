@@ -32,7 +32,7 @@ public sealed class UserConstraints
 
     private static readonly HashSet<string> WriteTools = new(StringComparer.Ordinal)
     {
-        "file_write", "file_write_bytes", "file_patch", "apply_patch", "str_replace_editor",
+        "import_worker_file", "file_write", "file_write_bytes", "file_patch", "apply_patch", "str_replace_editor",
     };
 
     // READ_ONLY_COMMANDS: что можно запускать в режиме «только читай» (консервативно, без записи).
@@ -177,7 +177,7 @@ public sealed class UserConstraints
     private static List<string> WritePaths(string tool, string arguments)
     {
         var paths = new List<string>();
-        if (tool is not ("file_write" or "file_write_bytes" or "file_patch" or "apply_patch" or "str_replace_editor"))
+        if (tool is not ("import_worker_file" or "file_write" or "file_write_bytes" or "file_patch" or "apply_patch" or "str_replace_editor"))
             return paths;
         if (ReadString(arguments, "path") is { Length: > 0 } path)
             paths.Add(path);

@@ -72,7 +72,8 @@ public sealed record ConversationContext(
     // вызывающий через PromptEconomy.NeedsAuxiliaryContext.
     bool AuxiliaryContext = true,
     string? DisplayUserMessage = null,
-    bool PodDelegation = false
+    bool PodDelegation = false,
+    int AgentHistoryBudget = 0
 );
 
 public interface IConversationService
@@ -186,6 +187,8 @@ public class ConversationService : IConversationService
     // CHAT_TITLE_TOPIC: необязательна (как и _chatAccess), чтобы тестовые сборки без неё работали.
     private readonly IChatTitleQueue? _titleQueue;
 
+    private readonly DialogueArchive? _archive;
+
     public ConversationService(
         IChatHistoryRepository chatHistory,
         IIncognitoChatStore incognitoChat,
@@ -195,8 +198,10 @@ public class ConversationService : IConversationService
         ILogger<ConversationService> logger,
         IUserPreferencesService? preferences = null,
         IChatAccessService? chatAccess = null,
-        IChatTitleQueue? titleQueue = null)
+        IChatTitleQueue? titleQueue = null,
+        DialogueArchive? archive = null)
     {
+        _archive = archive;
         _preferences = preferences;
         _chatAccess = chatAccess;
         _titleQueue = titleQueue;
@@ -296,6 +301,19 @@ public class ConversationService : IConversationService
         // question and partial answer would duplicate it.
         else if (!string.IsNullOrWhiteSpace(context.AssistantPrefix))
             history = WithoutLastTurn(history, requiredUserText: context.UserMessage, requiredDisplayText: context.DisplayUserMessage);
+
+        if (context.AgentHistoryBudget > 0 && history.Count >= 5)
+        {
+            var start = DialogueDigest.Boundary(history, depth, context.AgentHistoryBudget);
+            if (start > 0)
+            {
+                var digest = context.Incognito || context.Regenerate || _archive == null
+                    ? DialogueDigest.Build(history, start)
+                    : await _archive.GetAsync(context.UserId, context.ChatId, history, start, ct);
+                messages.Add(new ChatMessage("user", digest));
+                history = history.Skip(start).ToList();
+            }
+        }
 
         if (depth > 0 && history.Count > depth)
         {
@@ -515,8 +533,13 @@ public class ConversationService : IConversationService
         _chatHistory.GetChatsAsync(userId, limit, ct);
 
     // CHAT_DELETE: добавлено 2026-09-23
-    public Task<int> DeleteChatAsync(Guid userId, Guid chatId, CancellationToken ct = default) =>
-        _chatHistory.DeleteChatAsync(userId, chatId, ct);
+    public async Task<int> DeleteChatAsync(Guid userId, Guid chatId, CancellationToken ct = default)
+    {
+        var count = await _chatHistory.DeleteChatAsync(userId, chatId, ct);
+        _archive?.Remove(userId, chatId);
+        BuiltInSkills.Forget(userId, chatId);
+        return count;
+    }
 
     // CHAT_RENAME: добавлено 2026-09-23
     public Task<int> RenameChatAsync(Guid userId, Guid chatId, string title, CancellationToken ct = default) =>

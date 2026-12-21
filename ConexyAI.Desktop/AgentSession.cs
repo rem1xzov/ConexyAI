@@ -517,6 +517,7 @@ public sealed class AgentSession : IAsyncDisposable
         {
             _inTurn = false;
             _turnCts.Cancel();
+            _tools?.Checkpoints.FinishTurn();
             // AGENT_CURSOR: ход закончился — стрелки этого сеанса больше не нужны, иначе они висят
             // до TTL (а при падении — до перезапуска). Чистим ленту только если в ней что-то было:
             // файл общий на ПК, и пустой записью не нужно затирать курсоры демона. Задачи с сайта
@@ -1063,7 +1064,17 @@ public sealed class AgentSession : IAsyncDisposable
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(
                     callToken, remote ? CancellationToken.None : _turnCts?.Token ?? CancellationToken.None);
                 linked.Token.ThrowIfCancellationRequested();
+                string? tree = null;
+                if (!remote && !runner.PlanMode && agent is { } isolated && isolated.Id != "lead"
+                    && Environment.GetEnvironmentVariable("CONEXY_WORKTREES") == "1")
+                {
+                    tree = await runner.WorkerTrees.GetAsync(runner.Root, taskId, isolated.Id, _device.Approver, linked.Token);
+                    runner = _device.RunnerFor(tree);
+                    ToolCallContext.Current = new ToolCallInfo(taskId, remote, tree) { Agent = agent };
+                }
                 result = await runner.RunAsync(tool, argumentsJson, linked.Token);
+                if (tree != null && !result.IsError && tool is "file_write" or "str_replace_editor" or "apply_patch" or "bash")
+                    result = result with { Output = result.Output + $"\nРабота в отдельном Git worktree {tree}. Сообщи ведущему путь и список файлов для import_worker_file после завершения. Основная копия не обновлена." };
                 // The runner may translate cancellation to a regular error; that does not prove a mutation had no effect.
                 if (result.IsError && linked.IsCancellationRequested)
                     result = ToolResult.Fail("DEVICE_OUTCOME_UNKNOWN: вызов завершён по отмене. Уже внесённые изменения могут сохраниться.");

@@ -27,6 +27,22 @@ using Npgsql;
 if (args.Length > 0 && args[0] == "eval")
     return await AgentEval.RunAsync(args.Skip(1).ToArray());
 
+if (args is ["harness"])
+{
+    var failed = 0;
+    foreach (var test in TestRegistry.Tests.Where(t => t.Name.StartsWith("harness:") || t.Name.StartsWith("batch dedup:") ||
+        t.Name.StartsWith("user constraints:") || t.Name.StartsWith("tools:") || t.Name.StartsWith("completion guard:") ||
+        t.Name.StartsWith("verify gate:") || t.Name.StartsWith("agent self-correction:") ||
+        t.Name.StartsWith("agent definition-of-done:") || t.Name.StartsWith("agent integrity:") ||
+        t.Name.StartsWith("agent incomplete-work:") || t.Name.StartsWith("agent plan:") || t.Name.StartsWith("loop guard:") || t.Name.StartsWith("auto compact:") || t.Name.StartsWith("context compressor:") || t.Name.StartsWith("budget units:")))
+    {
+        if (test.SkipReason?.Invoke() is not null) continue;
+        try { await test.Body(); Console.WriteLine($"PASS  {test.Name}"); }
+        catch (Exception ex) { failed++; Console.WriteLine($"FAIL  {test.Name}: {ex}"); }
+    }
+    return failed == 0 ? 0 : 1;
+}
+
 if (args is ["auth"])
 {
     var failed = 0;

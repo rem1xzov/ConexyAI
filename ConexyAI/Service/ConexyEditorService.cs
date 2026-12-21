@@ -312,6 +312,16 @@ public class ConexyEditorService : IConexyEditorService
             return Fail("io_error", $"File '{path}' appears to be binary and cannot be edited as text.");
 
         var before = Encoding.UTF8.GetString(bytes);
+        // Model tool arguments often use LF even for files read with CRLF.
+        // On mixed files require an exact match so normalization cannot hide ambiguity.
+        var lfOnly = before.Replace("\r\n", "");
+        var crlf = before.Contains("\r\n") && !lfOnly.Contains('\n');
+        if (crlf || !before.Contains('\r'))
+        {
+            string Normalize(string value) => value.Replace("\r\n", "\n").Replace("\n", crlf ? "\r\n" : "\n");
+            oldStr = Normalize(oldStr);
+            newStr = Normalize(newStr ?? string.Empty);
+        }
         var occurrences = FindAllOccurrences(before, oldStr);
 
         if (occurrences.Count == 0)

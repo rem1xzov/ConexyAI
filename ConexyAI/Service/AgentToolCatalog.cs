@@ -670,7 +670,10 @@ public static class AgentToolCatalog
             if (document.RootElement.ValueKind != JsonValueKind.Object) return call;
             var source = document.RootElement;
 
-            object? Take(string from, string to) => source.TryGetProperty(from, out var value) ? value : null;
+            // Some models mix the advertised aliases with the internal keys seen in earlier turns.
+            // Never infer a missing path from previous calls.
+            object? Take(string from, string to) =>
+                source.TryGetProperty(from, out var value) || source.TryGetProperty(to, out value) ? value : null;
 
             var mapped = new Dictionary<string, object?>(StringComparer.Ordinal);
             switch (name)

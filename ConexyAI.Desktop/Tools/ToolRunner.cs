@@ -52,6 +52,7 @@ public sealed class ToolRunner
         _approver = approver;
         _hooks = HookRunner.Load(workspaceRoot, log);
         _guard = new PathGuard(workspaceRoot);
+        Checkpoints.Attach(_guard);
         // WEB_DEVICE: добавлено 2026-10-18 — правки веб-задач не попадают в /rewind локального сеанса.
         _guard.BeforeWrite = path =>
         {
@@ -75,6 +76,7 @@ public sealed class ToolRunner
         _log = log;
     }
 
+    internal WorkerTrees WorkerTrees { get; } = new();
     public string Root => _guard.Root;
 
     /// <summary>Новый ход/задача: счётчики чтения и перезаписей начинаются с нуля.</summary>
@@ -149,6 +151,8 @@ public sealed class ToolRunner
 
             var hookedRead = tool == "file_read" && !planMode && _hooks is { Enabled: true }
                 ? _files.PrepareRead(args) : null;
+            using var snapshot = ToolCallContext.Current is not { Remote: true }
+                ? Checkpoints.Track(tool) : null;
             var result = tool switch
             {
                 "file_read" => hookedRead?.Invoke(TextReadPage.MaxBodyChars, false) ?? _files.Read(args),
@@ -186,6 +190,9 @@ public sealed class ToolRunner
                 "download_file" => await _pc.DownloadAsync(args, ct),
                 "install_software" => await _pc.InstallAsync(args, ct),
                 "app_launch" => await _pc.LaunchAppAsync(args, ct),
+                "import_worker_file" when !planMode && ToolCallContext.Current is { Remote: false, Agent: null } leadCall =>
+                    await WorkerTrees.ImportAsync(_guard, leadCall.TaskId, args, _approver, ct),
+                "code_intelligence" => await LanguageNavigation.RunAsync(_guard, _shell, args, ct),
                 "run_tests" => await RunProjectAsync(args, test: true, ct),
                 "get_diagnostics" => await RunProjectAsync(args, test: false, ct),
                 _ => ToolResult.Fail($"Инструмент '{tool}' не поддерживается десктопным клиентом."),

@@ -8,6 +8,9 @@ namespace ConexyAI.Service;
 // Раньше инструменты и их результаты жили только в SignalR и localStorage браузера.
 public interface IChatAgentLog
 {
+    Task<string?> RecoveryAsync(Guid chatId, Guid userId, Guid current, CancellationToken ct)
+        => Task.FromResult<string?>(null);
+
     /// <summary>
     /// Records one executed tool call of a chat. Failures are the caller's to contain: the log must
     /// never break an agent turn.
@@ -36,6 +39,37 @@ public sealed class ChatAgentLog : IChatAgentLog
     public ChatAgentLog(DbConexy db)
     {
         _db = db;
+    }
+
+    public async Task<string?> RecoveryAsync(Guid chatId, Guid userId, Guid current, CancellationToken ct)
+    {
+        var last = await _db.Conexy.AsNoTracking()
+            .Where(x => x.ChatId == chatId && x.UserId == userId && x.Id != current)
+            .OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync(ct);
+        if (last is not { Status: ConexyStatus.Failed, Result: ConexyBackgroundWorker.InterruptedByRestartMessage or "Задача прервана перезапуском сервера. Отправьте запрос ещё раз." })
+            return null;
+        var events = await _db.ChatAgentEvents.AsNoTracking()
+            .Where(x => x.ChatId == chatId && x.TaskId == last.Id)
+            .OrderByDescending(x => x.Seq).Take(32)
+            .Select(x => new { x.Seq, x.Tool, x.IsError, x.Arguments }).ToListAsync(ct);
+        events.Reverse();
+        static string? FilePath(string? arguments)
+        {
+            if (arguments == null) return null;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(arguments);
+                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("path", out var path) && path.ValueKind == System.Text.Json.JsonValueKind.String)
+                    return path.GetString();
+            }
+            catch (System.Text.Json.JsonException) { }
+            return null;
+        }
+        return System.Text.Json.JsonSerializer.Serialize(new {
+            previousRequest = last.Prompt,
+            events = events.Select(x => new { x.Seq, x.Tool, x.IsError, path = FilePath(x.Arguments) })
+        });
     }
 
     public async Task RecordToolAsync(

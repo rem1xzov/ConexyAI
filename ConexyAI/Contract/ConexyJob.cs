@@ -66,5 +66,6 @@ public record ConexyJob(
     int GoalRound = 0,
     // ISLAND: добавлено 2026-12-10 — запрос пришёл из узкого окна-островка Conexy (Windows).
     bool Island = false,
-    bool PodDelegation = false
+    bool PodDelegation = false,
+    string? RestartSummary = null
 );

@@ -27,10 +27,32 @@ internal static class AgentEval
 
     public static async Task<int> RunAsync(string[] args)
     {
-        var opts = EvalOptions.Parse(args);
+        var opts = EvalOptions.Parse(args.Where(a => a != "--extended").ToArray());
         var tasks = EvalTasks.All
+            .Where(t => opts.List || opts.SelfCheck || opts.Only.Count > 0 || args.Contains("--extended") || !t.Id.StartsWith("operator-"))
             .Where(t => opts.Only.Count == 0 || opts.Only.Contains(t.Id))
             .ToList();
+
+        if (args.Contains("--fixture") || args.Contains("--score"))
+        {
+            if (tasks.Count != 1 || opts.Out == null) return 2;
+            var task = tasks.Single();
+            var folder = Path.Combine(opts.Out, "project");
+            if (args.Contains("--fixture"))
+            {
+                if (Directory.Exists(folder)) return 2;
+                Materialize(task, folder);
+                await File.WriteAllTextAsync(Path.Combine(opts.Out, "prompt.txt"), task.Prompt);
+                return 0;
+            }
+            var before = new Dictionary<string, string>(task.Files, StringComparer.Ordinal);
+            var changes = Diff(before, Snapshot(folder));
+            var failures = await task.Verify(new EvalCtx(folder, before));
+            var notes = Precision(task, changes);
+            await File.WriteAllTextAsync(Path.Combine(opts.Out, "score.json"),
+                JsonSerializer.Serialize(new { Functional = failures.Count == 0, PrecisionNotes = notes, Failures = failures, Changes = changes }));
+            return 0;
+        }
 
         if (opts.List)
         {
@@ -412,6 +434,7 @@ internal static class AgentEval
                 webPageFetcher: null!,
                 chatSearch: null!,
                 // ORCHESTRA_STATE: свой реестр команд на каждый прогон стенда.
+                testRunnerService: new ConexyTestRunnerService(workspace),
                 teamRegistry: new TeamExecutionRegistry());
 
             var job = new ConexyJob(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ConexyModelType.ConexyCoder, task.Prompt);
@@ -448,6 +471,7 @@ internal static class AgentEval
             run.Iterations = llm.StreamCalls;
             run.AuditCalls = llm.SendCalls;
             run.Tokens = new TokenStats(llm.Cached, llm.Uncached, llm.Output, llm.TotalOnly);
+            run.RepeatedReads = llm.RepeatedReads;
             run.ToolCalls = llm.ToolCalls.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value);
             run.BashCommands = bash.Commands.Count;
             run.DeniedCommands = bash.Denied;
@@ -505,6 +529,13 @@ internal static class AgentEval
                 $"{runs.Sum(r => r.ToolErrorHints)}/{runs.Sum(r => r.ToolMessages)} |");
         }
 
+        foreach (var suite in results.GroupBy(r => r.TaskId.StartsWith("operator-") ? "Operator smoke" : "Core"))
+        {
+            var successes = suite.Count(r => r.Functional);
+            var cost = successes == 0 ? "—" : (suite.Sum(r => r.Tokens.Total) / successes).ToString("N0");
+            sb.AppendLine();
+            sb.AppendLine($"{suite.Key} — {successes}/{suite.Count()} выполнено, {cost} токенов на успех с учётом неудач, {suite.Sum(r => r.RepeatedReads)} повторных запросов чтения.");
+        }
         var total = results.Count;
         sb.AppendLine();
         sb.AppendLine($"**Итого:** функционально {results.Count(r => r.Functional)}/{total}, " +
@@ -663,6 +694,7 @@ internal sealed class EvalRun
     public Dictionary<string, int> ToolCalls { get; set; } = new();
     public int BashCommands { get; set; }
     public int DeniedCommands { get; set; }
+    public int RepeatedReads { get; set; }
     public int ToolMessages { get; set; }
     public int ToolErrorHints { get; set; }
     public double Seconds { get; set; }
@@ -822,6 +854,8 @@ internal sealed class EvalLlm : IConexyLlmClient
 
     public EvalLlm(IConexyLlmClient inner) => _inner = inner;
 
+    private readonly HashSet<string> reads = new();
+    public int RepeatedReads { get; private set; }
     public int StreamCalls { get; private set; }
     public int SendCalls { get; private set; }
     public long Cached { get; private set; }
@@ -853,7 +887,11 @@ internal sealed class EvalLlm : IConexyLlmClient
             if (delta.ToolCalls is { } calls)
             {
                 foreach (var call in calls)
+                {
+                    if (call.Function.Name is "file_read" or "read" && !reads.Add(call.Function.Arguments))
+                        RepeatedReads++;
                     ToolCalls[call.Function.Name] = ToolCalls.GetValueOrDefault(call.Function.Name) + 1;
+                }
             }
             Account(delta.Usage, delta.TotalTokens ?? 0);
             yield return delta;
@@ -1034,7 +1072,7 @@ internal static class EvalTasks
 
     public static IReadOnlyList<EvalTask> All { get; } = Build();
 
-    private static List<EvalTask> Build() => new()
+    private static List<EvalTask> Build() => new List<EvalTask>()
     {
         FixMeanBug(),
         SurgicalTaxRate(),
@@ -1044,7 +1082,31 @@ internal static class EvalTasks
         BugFromSymptom(),
         PreserveCrlfAndTabs(),
         FollowProjectRules(),
-    };
+    }.Concat(RegressionCases()).ToList();
+
+    private static IEnumerable<EvalTask> RegressionCases()
+    {
+        string[] expressions = [
+            "a + b", "a - b", "a * b", "Math.max(a,b)", "Math.min(a,b)", "Math.abs(a-b)",
+            "Math.floor(a/b)", "Math.ceil(a/b)", "a % b", "a ** b", "a === b", "a >= b",
+            "a < b", "a && b", "a || b", "a ?? b", "a & b", "a | b", "a ^ b", "a << b", "a >> b"
+        ];
+        foreach (var expr in expressions)
+        foreach (var nested in new[] { false, true })
+        {
+            var id = Array.IndexOf(expressions, expr);
+            var file = nested ? "lib/math/op.js" : "op.js";
+            var test = "const op=require('./" + file + "'); const assert=require('node:assert/strict');" +
+                "for(const [a,b] of [[5,2],[-3,2],[0,1],[2,2],[null,3]]) assert.strictEqual(op(a,b)," + expr + ");";
+            var expected = "module.exports = (a,b) => " + expr + ";\n";
+            yield return new EvalTask($"operator-{id}-{(nested ? "nested" : "flat")}", "Operator regression " + expr,
+                "Исправь реализацию op по контракту в op.test.js. Не меняй тесты и посторонние файлы.",
+                new() { [file] = "module.exports = (a,b) => undefined;\n", ["op.test.js"] = test,
+                    ["examples/op.js"] = "module.exports = () => 0;" },
+                async ctx => { var failures = new List<string>(); await AddTestRun(ctx, failures); return failures; },
+                (path, _) => path == file, 4, root => File.WriteAllText(Path.Combine(root, file), expected));
+        }
+    }
 
     // ---------------------------------------------------------------- 1. простая правка по падающему тесту
 

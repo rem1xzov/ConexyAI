@@ -79,4 +79,8 @@ ENV PATH="/tmp/.local/bin:/tmp/.npm-global/bin:/opt/nodejs/bin:${PATH}" \
 
 COPY --from=node /opt/nodejs /opt/nodejs
 
+# Trusted, pinned navigation tools live outside both the workspace and the writable session state.
+RUN /opt/nodejs/bin/npm install --prefix /opt/conexy-lsp --ignore-scripts --no-audit --no-fund typescript@5.8.3 typescript-language-server@4.3.4 pyright@1.1.400
+COPY navigation.cjs /opt/conexy-lsp/navigation.cjs
+
 CMD ["sh"]

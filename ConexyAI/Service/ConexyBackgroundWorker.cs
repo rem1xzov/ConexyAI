@@ -176,7 +176,7 @@ public class ConexyBackgroundWorker : BackgroundService
 
     // TASK_ORPHAN_RECOVERY: добавлено 2026-09-23 — текст для задачи, которую оборвал рестарт процесса.
     internal const string InterruptedByRestartMessage =
-        "Задача прервана перезапуском сервера. Отправьте запрос ещё раз.";
+        "Задача прервана перезапуском сервера. Напишите «продолжи» в этом чате для сверки состояния или повторите запрос.";
 
     // COWORK_REQUESTS: добавлено 2026-11-30 — отказ на ДОПУСКЕ агентского запуска: пока задача
     // стояла в очереди, квоту Cowork успел израсходовать параллельный запуск. Это не «сбой», а честный
@@ -207,11 +207,43 @@ public class ConexyBackgroundWorker : BackgroundService
             using var scope = _scopeFactory.CreateScope();
             var repository = scope.ServiceProvider.GetRequiredService<IConexyRepository>();
             var recovered = await repository.FailUnfinishedAsync(InterruptedByRestartMessage, ct);
+            var store = scope.ServiceProvider.GetService<AgentRestartStore>();
+            var resumed = 0;
+            foreach (var task in recovered)
+            {
+                if (store == null || resumed >= 100) break; // bounded queue is not drained until startup completes
+                var ticket = store.Read(task);
+                if (ticket == null) continue;
+                store.Invalidate(task);
+                var entity = await repository.GetByIdAsync(task, ct);
+                if (entity == null || entity.ChatId != ticket.Chat || entity.UserId != ticket.User ||
+                    !_queueGuard.TryReserve(task, ticket.Chat)) continue;
+                try
+                {
+                    var job = new ConexyJob(task, ticket.Chat, ticket.User, ConexyModelType.ConexyCoder, ticket.Prompt,
+                        ReasoningEffort: ticket.Effort, ChatKind: ticket.ChatKind, RestartSummary: ticket.Summary);
+                    entity.Status = ConexyStatus.Pending;
+                    entity.Result = null;
+                    entity.FinishedAt = null;
+                    await repository.SaveChangesAsync(ct);
+                    await _queueGuard.EnqueueReservedAsync(job, ct);
+                    resumed++;
+                }
+                catch
+                {
+                    _queueGuard.MarkCompleted(task);
+                    entity.Status = ConexyStatus.Failed;
+                    entity.Result = InterruptedByRestartMessage;
+                    entity.FinishedAt = DateTime.UtcNow;
+                    await repository.SaveChangesAsync(CancellationToken.None);
+                    throw;
+                }
+            }
             if (recovered.Count > 0)
             {
                 _logger.LogWarning(
-                    "Recovered {Count} task(s) left Pending/Running by the previous process; marked Failed: [{TaskIds}]",
-                    recovered.Count, string.Join(", ", recovered));
+                    "Recovered {Count} task(s) left Pending/Running by the previous process; requeued {Resumed} from checkpoint: [{TaskIds}]",
+                    recovered.Count, resumed, string.Join(", ", recovered));
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -509,6 +541,12 @@ public class ConexyBackgroundWorker : BackgroundService
                 // TASK_ORPHAN_RECOVERY: добавлено 2026-09-23 — раньше эта ветка только писала лог, и
                 // строка задачи оставалась Running навсегда. Закрываем её здесь; жёсткое убийство
                 // процесса (SIGKILL/OOM) эту ветку не пройдёт — его подбирает RecoverOrphanedTasksAsync.
+                if (scope.ServiceProvider.GetService<AgentRestartStore>()?.Read(job.TaskId) != null)
+                {
+                    entity.Status = ConexyStatus.Pending;
+                    await repository.SaveChangesAsync(CancellationToken.None);
+                    return;
+                }
                 entity.Status = ConexyStatus.Failed;
                 entity.Result = InterruptedByRestartMessage;
                 entity.FinishedAt = DateTime.UtcNow;
@@ -568,7 +606,7 @@ public class ConexyBackgroundWorker : BackgroundService
                 {
                     if (outcome == TurnOutcome.Completed)
                         await CommitSuccessfulTurnAsync(job, context, result, entity, repository);
-                    else
+                    else if (entity.Status != ConexyStatus.Pending)
                         await conversation.PersistTurnAsync(context, PartialAssistantText(runner, buffer) + failedDeviceDiff, outcome, CancellationToken.None);
                 }
                 catch (Exception persistEx)

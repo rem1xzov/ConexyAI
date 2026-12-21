@@ -19,6 +19,9 @@ public static class AgentHistoryCompactor
     /// <summary>Порог размера прогона (символов): ~90 тыс. токенов при окне модели 128 тыс.</summary>
     public const int ThresholdChars = 360_000;
 
+    public static int PressureThreshold(int window, int reserve) =>
+        Math.Min(700_000, (int)(Math.Max(1000, window - reserve) * 0.8));
+
     /// <summary>Сколько последних сообщений оставляем как есть — по ним агент продолжает работу.</summary>
     public const int KeepTail = 14;
 
@@ -50,7 +53,7 @@ public static class AgentHistoryCompactor
     public static string Transcript(IReadOnlyList<ChatMessage> messages, int start, int end)
     {
         var sb = new StringBuilder();
-        for (var i = start; i < end && sb.Length < MaxTranscriptChars; i++)
+        for (var i = start; i < end; i++)
         {
             var m = messages[i];
             var text = m.Content as string ?? string.Empty;
@@ -71,7 +74,10 @@ public static class AgentHistoryCompactor
                     break;
             }
         }
-        return sb.ToString();
+        if (sb.Length <= MaxTranscriptChars) return sb.ToString();
+        var head = MaxTranscriptChars / 3;
+        var tail = MaxTranscriptChars - head - 64;
+        return sb.ToString(0, head) + "\n[Часть промежуточных шагов пропущена]\n" + sb.ToString(sb.Length - tail, tail);
     }
 
     public static readonly string Instruction =
