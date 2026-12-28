@@ -36,3 +36,7 @@ eval-results
 dist
 publish
 .tmp-build
+
+# Local media and production download mirror
+promo
+downloads

@@ -352,6 +352,47 @@ public sealed partial class AgentLoopGuard
     /// модели вместо результата инструмента. Для интернет-инструментов бюджет списывается здесь же,
     /// поэтому метод вызывается РОВНО один раз на вызов инструмента.
     /// </summary>
+    private readonly Dictionary<string,int> _rewrites = new();
+    private readonly Dictionary<string,int> _rewriteRefusals = new();
+    public bool RewriteStop { get; private set; }
+    public bool VerifyBeforeRewrite => _rewriteRefusals.Count > 0;
+    public void VerificationExecuted()
+    {
+        _rewrites.Clear();
+        _editTargets.Clear();
+        _rewriteRefusals.Clear();
+        RewriteStop = false;
+    }
+
+    private string BlockRewrite(string tool, string args, string message)
+    {
+        // A write loop needs verification, not the read-loop's write-only mode.
+        if (_writeOnly) ExitWriteOnly();
+        var key = FileKey(tool, args);
+        _rewriteRefusals[key] = _rewriteRefusals.GetValueOrDefault(key) + 1;
+        RewriteStop |= _rewriteRefusals[key] >= 3;
+        return message;
+    }
+    public bool RewriteWarning { get; private set; }
+
+    private readonly Dictionary<string,int> _editTargets = new();
+
+    private static string? EditTarget(string tool, string args)
+    {
+        if (tool != "str_replace_editor") return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(args);
+            var obj = doc.RootElement;
+            if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty("old_str", out var old) ||
+                !obj.TryGetProperty("path", out var path) || old.ValueKind != JsonValueKind.String) return null;
+            var target = old.GetString()?.Trim();
+            if (string.IsNullOrEmpty(target)) return null;
+            return path.ToString() + "\0" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(target)));
+        }
+        catch (JsonException) { return null; }
+    }
+
     public string? Refuse(string tool, string arguments)
     {
         // BOOKKEEPING: план, вопрос человеку и диагностика не участвуют в защите от петель — иначе обновление
@@ -359,6 +400,14 @@ public sealed partial class AgentLoopGuard
         if (BookkeepingTools.Contains(tool))
             return null;
 
+        if (tool == "file_write" && _rewrites.GetValueOrDefault(FileKey(tool, arguments)) >= 2)
+        {
+            return BlockRewrite(tool, arguments, "This file has already been written twice. Verify the current version before rewriting it again, or make a targeted edit.");
+        }
+        if (EditTarget(tool, arguments) is { } target && _editTargets.GetValueOrDefault(target) >= 3)
+        {
+            return BlockRewrite(tool, arguments, "This same source fragment has already been replaced three times. Stop replacing it. Read the resulting file, verify it, and finish or use a different precise edit.");
+        }
         // WRITE_ONLY: после петли чтения разрешаем только правку; чтения и команды — отказ.
         if (_writeOnly)
         {
@@ -370,6 +419,14 @@ public sealed partial class AgentLoopGuard
 
         // ROUTE_GUARD: чтение и поиск — путь к восстановлению контекста. Блокировать их после серии отказов
         // значит запереть модель без возможности перечитать файл и исправить правку.
+        if (DiagnosticStop)
+            return LoopStopRefusal;
+        if (DiagnosticKey(tool, arguments) is { } key && _diagnostics.GetValueOrDefault(key) >= 4)
+        {
+            DiagnosticStop = ++_diagnostics[key] >= 8;
+            return ShellRepeatRefusal;
+        }
+
         if (IsRead(tool, arguments) && _targets.GetValueOrDefault(Target(tool, arguments)) >= ReadTargetThreshold)
         {
             // READ_INSIST: первый отказ по этому объекту — просто подсказка, а не повод отключать
@@ -495,6 +552,32 @@ public sealed partial class AgentLoopGuard
         if (BookkeepingTools.Contains(tool))
             return;
         // WRITE_ONLY: успешная правка — прогресс, режим снимается и счётчики обнуляются.
+        DiagnosticWarning = false;
+        RewriteWarning = false;
+        if (!isError && tool == "file_write" && arguments.Length >= 1024)
+        {
+            var path = FileKey(tool, arguments);
+            _rewrites[path] = _rewrites.GetValueOrDefault(path) + 1;
+            RewriteWarning = _rewrites[path] == 2;
+        }
+        if (!isError && EditTarget(tool, arguments) is { } editTarget)
+            _editTargets[editTarget] = _editTargets.GetValueOrDefault(editTarget) + 1;
+        if (!isError && IsEditTool(tool) && IsWriteTool(tool, arguments) && !output.Contains("no changes", StringComparison.OrdinalIgnoreCase))
+        {
+            // Replaying the same edit with the same result is not fresh evidence of progress.
+            var edit = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(tool + "\0" + arguments))) + Hash(output);
+            if (edit != _lastSuccessfulEdit && _diagnostics.Count > 0)
+            {
+                _diagnostics.Clear();
+                _recent.RemoveAll(call => DiagnosticKey(call.Tool, call.Arguments) != null);
+            }
+            _lastSuccessfulEdit = edit;
+        }
+        if (DiagnosticKey(tool, arguments) is { } diagnosticKey)
+        {
+            _diagnostics[diagnosticKey] = _diagnostics.GetValueOrDefault(diagnosticKey) + 1;
+            DiagnosticWarning = _diagnostics[diagnosticKey] == 3;
+        }
         if (_writeOnly && IsWriteTool(tool, arguments))
         {
             if (!isError)
@@ -677,7 +760,7 @@ public sealed partial class AgentLoopGuard
         if (string.IsNullOrWhiteSpace(command))
             return false;
         // Читающие команды покрыты стражем чтения (повтор того же объекта) — здесь только действия.
-        if (IsReadOnlyCommand(arguments))
+        if (IsReadOnlyCommand(arguments) || DiagnosticDestination.IsMatch(command))
             return false;
 
         var key = ShellIntentKey(command);
@@ -717,9 +800,35 @@ public sealed partial class AgentLoopGuard
     /// Один и тот же скрипт с другим URL внутри — тот же замысел. Числа СОХРАНЯЮТСЯ: `python t1.py` и
     /// `python t2.py` — разные скрипты, а не повтор (их петлю ловит NoProgress по одинаковому выводу).
     /// </summary>
+    // Collapse numbered diagnostic destinations and subsequent reads of the same file.
+    // Keep input paths, script versions and test selectors distinct.
+    private static readonly Regex DiagnosticDestination = new(
+        @"(?:>{1,2}|(?:out-file|tee(?:-object)?|set-content)\s+(?:-filepath\s+|-path\s+)?)\s*['""]?(?<path>[^\s'""<>|;&]*?\d\.(?:txt|log|out|json))(?=$|[\s'""<>|;&])",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex DiagnosticNumber = new(@"\d+(?=\.[^.]+$)");
+
+    private static string NormalizeDestinations(string command)
+    {
+        foreach (Match match in DiagnosticDestination.Matches(command))
+        {
+            var path = match.Groups["path"].Value;
+            command = command.Replace(path, DiagnosticNumber.Replace(path, "#"), StringComparison.Ordinal);
+        }
+        return command;
+    }
+
+    private readonly Dictionary<string, int> _diagnostics = new();
+    private string? _lastSuccessfulEdit;
+    public bool DiagnosticStop { get; private set; }
+    public bool DiagnosticWarning { get; private set; }
+
+    private static string? DiagnosticKey(string tool, string args) =>
+        IsShellTool(tool) && ReadCommand(args) is { } cmd && DiagnosticDestination.IsMatch(cmd)
+            ? ShellIntentKey(cmd) : null;
+
     public static string ShellIntentKey(string command)
     {
-        var noUrls = UrlInCommand.Replace(command, "url");
+        var noUrls = UrlInCommand.Replace(NormalizeDestinations(command), "url");
         var sb = new StringBuilder(noUrls.Length);
         var space = false;
         foreach (var c in noUrls.ToLowerInvariant())

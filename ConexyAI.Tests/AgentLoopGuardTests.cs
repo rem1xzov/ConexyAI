@@ -14,6 +14,10 @@ internal static class AgentLoopGuardTests
     [ModuleInitializer]
     internal static void Register()
     {
+        TestRegistry.Add("harness: remote cleanup isolates tasks and releases on disconnect", RemoteCleanupAsync);
+        TestRegistry.Add("harness: bound alternating inline probes after tests", ProbeBudgetAsync);
+        TestRegistry.Add("harness: only owned unchanged probes are removed", CleanupAsync);
+        TestRegistry.Add("harness: requirement IDs need real source evidence", CoverageAsync);
         TestRegistry.Add("loop guard: the fourth identical call with the same output is refused", RefusesThirdRepeatAsync);
         TestRegistry.Add("loop guard: changing output or another call in between is not a loop", NotALoopAsync);
         TestRegistry.Add("loop guard: web tools are capped per model turn, and the cap resets each turn", WebBudgetAsync);
@@ -45,6 +49,7 @@ internal static class AgentLoopGuardTests
         TestRegistry.Add("write: empty or shrunken content never wipes an existing file", WriteGuardAsync);
         TestRegistry.Add("loop guard: one file is not re-read forever through new windows", ReReadSameFileAsync);
         TestRegistry.Add("read guard: the client also caps reads of one file", ClientReReadAsync);
+        TestRegistry.Add("shell repeat: numbered diagnostics stop after eight attempts", DiagnosticLoopAsync);
         TestRegistry.Add("shell repeat: the same command with varying output is refused without edits", ShellRepeatAsync);
         TestRegistry.Add("shell repeat: an edit between runs breaks the loop", ShellRepeatEditBreakAsync);
         TestRegistry.Add("shell repeat: refusals escalate to a forced final answer", ShellRepeatEscalationAsync);
@@ -53,6 +58,158 @@ internal static class AgentLoopGuardTests
 
     // SHELL_REPEAT: реальный прогон — агент десятки раз крутил один и тот же python-скрипт скачивания,
     // вывод каждый раз новый (имена файлов, байты), хеш-детекторы молчали. Петлю видно по самой команде.
+    private static Task CoverageAsync()
+    {
+        Assert(RequirementCoverage.MapIdentityIssue("m.set(k, { ticket, data }); if (m.get(k) === ticket) go()") != null, "detect wrapper identity mismatch");
+        Assert(RequirementCoverage.MapIdentityIssue("m.set(k, { ticket, data }); if (m.get(k) === ticket.current) go()") == null, "allow a field expression");
+        Assert(RequirementCoverage.MapIdentityIssue("m.set(k, { ticket, data }); if (m.get(k)?.ticket === ticket) go()") == null, "allow matching payload");
+        var items = RequirementCoverage.Items("1. Merge duplicate names\n2. Sort results");
+        var sources = new Dictionary<string,string> { ["app.js"] = "merge(rows).sort()" };
+        Assert(items.Length == 2, "extract both requirements");
+        Assert(RequirementCoverage.Missing(items, sources, "{}").Length == 2, "bare approval is insufficient");
+        const string reply = """{"coverage":[{"id":1,"file":"app.js","quote":"merge(rows)"},{"id":2,"file":"app.js","quote":"fake()"}]}""";
+        Assert(RequirementCoverage.Missing(items, sources, reply).Single().Contains("Sort"), "reject fabricated evidence");
+        Assert(RequirementCoverage.Missing(items, sources, reply.Replace("fake()", "sort()")).Length == 0, "complete evidence");
+        return Task.CompletedTask;
+    }
+
+    private static Task RemoteCleanupAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("remote-clean-").FullName;
+        try
+        {
+            var runs = new ConexyAI.Shared.RemoteDiagnostics();
+            var a = Guid.NewGuid();
+            var b = Guid.NewGuid();
+            runs.Update(a, ConexyAI.Shared.DiagnosticFiles.ProtectedNames("Сделай tmp_check3.js"));
+            runs.Update(b, "");
+            string Write(Guid task, string path)
+            {
+                var done = runs.Find(task)!.Before(root, "file_write", JsonSerializer.Serialize(new { path, content = "test" }));
+                var full = Path.Combine(root, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllText(full, "test");
+                done?.Invoke();
+                return full;
+            }
+            var first = Write(a, "tmp_check1.js");
+            var second = Write(b, "tmp_check2.js");
+            var keep = Write(a, "tmp_check3.js");
+            var nested = Write(a, ".probe-tmp/probe10.js");
+            runs.Update(a, null);
+            Assert(!Directory.Exists(Path.GetDirectoryName(nested)), "remove newly created empty probe directory");
+            Write(b, ".probe-tmp/probe.js");
+            var userFile = Write(b, ".probe-tmp/notes.txt");
+            Assert(!File.Exists(first) && File.Exists(second) && File.Exists(keep), "only finished task is cleaned");
+            runs.Disconnect();
+            Assert(File.Exists(userFile) && !File.Exists(Path.Combine(root, ".probe-tmp", "probe.js")), "preserve unrelated files");
+            Assert(!File.Exists(second) && File.Exists(keep) && runs.Find(b) == null, "disconnect releases remaining tasks");
+        }
+        finally { Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
+
+    private static Task ProbeBudgetAsync()
+    {
+        Assert(ProbeBudget.RequestedFinalTest("Fix bug. Run node --test.", "node --test"), "terminal verification");
+        Assert(!ProbeBudget.RequestedFinalTest("Run node --test. Then fix docs", "node --test"), "do not skip subsequent work");
+        Assert(!ProbeBudget.RequestedFinalTest("Run node --test || true", "node --test || true"), "masked check cannot finish");
+        Assert(VerificationCommands.Classify("node --test") != null && VerificationCommands.Classify("node --test-only") == null, "classify node tests");
+        var guard = new AgentLoopGuard();
+        const string same = """{"command":"str_replace","path":"src.js","old_str":"const x = 1;","new_str":"const x = 1; "}""";
+        for (int n = 0; n < 3; n++) guard.Record("str_replace_editor", same, "changed " + n);
+        Assert(guard.Refuse("str_replace_editor", same.Replace("1; ", "1;  ")) != null, "bound near-identical edits");
+        var writes = new AgentLoopGuard();
+        var write = JsonSerializer.Serialize(new { path = "app.js", content = "v1" + new string('x', 1024) });
+        writes.Record("file_write", write, "saved");
+        writes.Record("file_write", write.Replace("v1", "v2"), "saved");
+        Assert(writes.Refuse("file_write", write.Replace("v1", "v3")) != null, "bound rewrites");
+        Assert(writes.Refuse("file_write", write.Replace("app.js", "other.js")) == null, "other file independent");
+        writes.EnterWriteOnly();
+        Assert(writes.Refuse("file_write", write) != null && !writes.WriteOnly && writes.VerifyBeforeRewrite, "repair mode cannot reopen blocked writes");
+        Assert(writes.Refuse("bash", """{"command":"node --test"}""") == null, "verification stays available");
+        Assert(writes.Refuse("file_write", write) != null && writes.RewriteStop, "stop repeated rejected writes");
+        writes.VerificationExecuted();
+        Assert(!writes.VerifyBeforeRewrite && !writes.RewriteStop, "reset after verification");
+        Assert(writes.Refuse("file_write", write.Replace("v1", "v3")) == null, "verification allows repair");
+        var probes = new ProbeBudget();
+        for (int n = 0; n < 3; n++)
+        {
+            var args = JsonSerializer.Serialize(new { command = $"node -e 'console.log({n})'" });
+            probes.Observe("bash", args, n % 2 == 0 ? "true" : "false", false, true);
+            Assert(probes.Exhausted == (n == 2), "bound alternating probes");
+        }
+        probes.Observe("file_write", """{"path":".probe-tmp/probe2.js"}""", "ok", false, true);
+        Assert(probes.Exhausted, "probe clone is not progress");
+        probes.Observe("file_write", """{"path":"index.js"}""", "ok", false, true);
+        Assert(!probes.Exhausted, "source edit reopens verification");
+        return Task.CompletedTask;
+    }
+
+    private static Task CleanupAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("guard-").FullName;
+        try
+        {
+            string FileAt(string name) => Path.Combine(root, name);
+            File.WriteAllText(FileAt("o2.txt"), "existing");
+            Assert(RequirementCoverage.MissingFiles("Создай файл cli.js\nCreate o2.txt", root).Single() == "cli.js", "check requested files on disk");
+            using (var files = new ConexyAI.Shared.DiagnosticFiles("Keep tmp_check3.js"))
+            {
+                foreach (var name in new[] { "tmp_check2.js", "tmp_check3.js", "main.js" })
+                {
+                    var done = files.Before(root, "file_write", JsonSerializer.Serialize(new { path = name, content = "check()" }));
+                    File.WriteAllText(FileAt(name), "check()");
+                    done?.Invoke();
+                }
+                foreach (var name in new[] { "o1.txt", "o2.txt", "o3.txt" })
+                {
+                    var done = files.Before(root, "bash", JsonSerializer.Serialize(new { command = "node tmp_check2.js > " + name }));
+                    if (!File.Exists(FileAt(name))) File.WriteAllText(FileAt(name), "start");
+                    done?.Invoke();
+                }
+                File.WriteAllText(FileAt("o3.txt"), "user edit");
+            }
+            Assert(!File.Exists(FileAt("tmp_check2.js")) && !File.Exists(FileAt("o1.txt")), "remove disposable files");
+            foreach (var file in new[] { "o2.txt", "o3.txt", "tmp_check3.js", "main.js" })
+                Assert(File.Exists(FileAt(file)), "preserve " + file);
+        }
+        finally { Directory.Delete(root, true); }
+        return Task.CompletedTask;
+    }
+
+    private static Task DiagnosticLoopAsync()
+    {
+        var guard = new AgentLoopGuard();
+        for (var n = 1; n <= 8; n++)
+        {
+            var args = JsonSerializer.Serialize(new { command = $"node tmp_check2.js > o{n}.txt 2>&1; cat o{n}.txt" });
+            var refusal = guard.Refuse("bash", args);
+            Assert((refusal != null) == (n >= 5), $"unexpected diagnostic decision at {n}");
+            if (refusal == null)
+            {
+                guard.Record("bash", args, "start\nlater");
+                Assert(guard.DiagnosticWarning == (n == 3), "warn on the third execution");
+            }
+            Assert(guard.DiagnosticStop == (n == 8), "stop on eighth attempt");
+        }
+        var edited = new AgentLoopGuard();
+        const string write = """{"path":"probe.js","content":"check()"}""";
+        const string probe = """{"command":"node probe.js > o100.txt"}""";
+        edited.Record("file_write", write, "saved");
+        for (var n = 0; n < 4; n++)
+        {
+            edited.Record("bash", probe, "start");
+            edited.Record("file_write", write, "saved");
+        }
+        Assert(edited.Refuse("bash", probe) != null, "identical writes cannot reset diagnostic attempts");
+        edited.Record("file_write", write.Replace("check()", "await check()"), "saved");
+        Assert(edited.Refuse("bash", probe) == null, "a corrected probe can run again");
+        Assert(AgentLoopGuard.ShellIntentKey("node test1.js > o1.txt") !=
+               AgentLoopGuard.ShellIntentKey("node test2.js > o2.txt"), "preserve script identities");
+        return Task.CompletedTask;
+    }
+
     private static Task ShellRepeatAsync()
     {
         var guard = new AgentLoopGuard();

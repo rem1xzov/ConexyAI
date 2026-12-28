@@ -415,6 +415,18 @@
       "notes": "Sent before ExecuteTool when the tool must run in a specific project folder on the PC."
     },
     {
+      "name": "TaskDiagnostics",
+      "direction": "server-to-client",
+      "kind": "event",
+      "payload": {
+        "csharp": "(Guid taskId, string? protectedNames)",
+        "typescript": "unknown"
+      },
+      "scopeId": false,
+      "clients": ["desktop"],
+      "notes": "Start isolated diagnostic tracking for a remote run. Null closes the run before turn_diff."
+    },
+    {
       "name": "ToolRemote",
       "direction": "server-to-client",
       "kind": "event",

@@ -39,6 +39,7 @@ export const HubEvents = {
   SetDesktopDefault: 'SetDesktopDefault',
   SetDeviceControl: 'SetDeviceControl',
   SwitchToConsole: 'SwitchToConsole',
+  TaskDiagnostics: 'TaskDiagnostics',
   TerminalOutput: 'TerminalOutput',
   TodoUpdate: 'TodoUpdate',
   ToolAction: 'ToolAction',
@@ -119,6 +120,7 @@ export interface HubEventPayloads {
   SetDesktopDefault: unknown;
   SetDeviceControl: unknown;
   SwitchToConsole: unknown;
+  TaskDiagnostics: unknown;
   TerminalOutput: TerminalOutputPayload;
   TodoUpdate: TodoUpdatePayload;
   ToolAction: ToolActionEvent;

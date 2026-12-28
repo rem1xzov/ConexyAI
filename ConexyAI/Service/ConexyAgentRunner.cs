@@ -422,6 +422,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
     public TurnResult? LastOutcome { get; private set; }
 
     private readonly int _maxIterations;
+    private readonly long _maxRunTokens;
 
     // Сколько раз аудитор может вернуть работу на доработку.
     // AUDIT_HANG: снижено с 3 до 1 (2026-10-10): каждый круг — ещё один молчаливый вызов модели после
@@ -988,7 +989,12 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
 
     private const string CriticSystemPrompt =
         "You are a ruthless tech lead and security auditor. Review the task and the workspace changes produced by another agent. " +
-        "Hunt for race conditions, memory leaks, SQL/DI vulnerabilities, broken edge cases, and violations of the stated requirements.\n\n" +
+        "Check each explicit requirement independently against the implementation. Reject missing behavior even when visible tests pass. " +
+        "Check equal operands and aliasing, preservation of arbitrary property names on output, and priority across old and newly eligible items. Before approval simulate repeated keys, ties and boundary inputs. Check the required cardinality (one result per key or per record) and accumulation. " +
+        "For mutable state trace insertion, lookup, identity comparisons and completion against the actual stored value, including stale operations. " +
+        "For retries and idempotent operations, simulate the identical request twice after state changes. Check whether changed preconditions incorrectly block an already completed operation. " +
+        "Reject only concrete defects within the stated input domain. Give a minimal valid failing example and expected behavior. " +
+        "Do not invent extra requirements or request speculative hardening. For workflow requirements such as running tests or leaving files intact, rely on the harness.\n" +
         "Respond with strict JSON only (no prose, no markdown fences):\n" +
         "{\"verdict\":\"APPROVED\"}\n" +
         "or\n" +
@@ -1504,6 +1510,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
     // Набор инструментов текущего прогона. Член, а не константа, потому что зависит от окружения
     // (есть ли Chromium) и от режима — см. ResolveToolsAsync.
     private List<object> _tools = new();
+    private bool _verifyBeforeRewrite;
 
     public ConexyAgentRunner(
         IConexyWorkspaceService workspaceService,
@@ -1616,6 +1623,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         var configured = agentOptions.Value.MaxIterations;
         // LOOP_GUARD: запасной вариант совпадает с дефолтом в конфигурации (25), чтобы отсутствие
         // настройки не давало молча другой предел.
+        _maxRunTokens = agentOptions.Value.MaxRunTokens > 0 ? agentOptions.Value.MaxRunTokens : 1_000_000;
         _maxIterations = configured <= 0 ? 50 : configured;
 
         var auditSeconds = agentOptions.Value.AuditTimeoutSeconds;
@@ -1685,6 +1693,9 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         // which is what twice drifted away from the chat path.
         _extendedTools = null;
         var focused = FocusedCode(job);
+        var probes = new ProbeBudget();
+        var probeRepairOffered = false;
+        var summarizeVerified = false;
         var messages = await _conversation.BuildRequestAsync(context with
         {
             SystemPrompt = focused ? ReduceCodePrompt(context.SystemPrompt) : context.SystemPrompt,
@@ -1841,7 +1852,11 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         // завершается»: гейт сборки держал прогон на любом упавшем terminal_exec, а гейт аудитора
         // (`changedFiles.Count > 0`) срабатывал на КАЖДОМ последующем финальном ходе. С
         // MaxIterations = 500 такой цикл выглядел как «навсегда генерирует», хотя ответ уже был готов.
+        using var diagnostics = new ConexyAI.Shared.DiagnosticFiles(job.Prompt);
         var auditReworks = 0;
+        string? coverageNote = null;
+        string? deliverableNote = null;
+        var deviceSources = new Dictionary<string, string>();
 
         // SELF_CORRECTION: добавлено 2026-09-24 — вместо старого флага lastCommandFailed (он видел
         // только legacy terminal_exec, которого модели больше не предлагают, и «краснел» от любой
@@ -2064,13 +2079,19 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         var restartSafe = _restart != null && _hooks == null && job.RestartSummary == null && AgentRestartStore.Eligible(job);
         var runStart = messages.Count;
 
-        // STEP_BUDGET: пока есть реальный прогресс — шаги продлеваются без жёсткого потолка.
-        // Раньше MaxStepExtensions=6 мог оборвать длинную задачу (игра/миграция) в середине.
-        // Cost ceiling остаётся за токен-брейкером, loop guard и бюджетом ошибок инструментов.
-        const int MaxStepExtensions = 1_000_000;
         var stepLimit = _maxIterations;
-        var stepExtensions = 0;
-        var productiveSteps = 0;
+        long rawTokens = 0;
+        string? safetyStop = null;
+        if (_profile.AuditsCode)
+            messages.Add(new ChatMessage("system",
+                "Check each explicit requirement against the code, including combinations. " +
+                "Before writing, mentally execute the smallest counterexamples: same source and destination, repeated keys, new and existing items competing for priority, numeric limits. " +
+                "When a total is requested per key, aggregate duplicates before sorting. Arbitrary JS keys require Map or safe own properties on both input and output. " +
+                "Trace state changes end-to-end including identity of stored objects and what is removed or replaced after completion. " +
+                "Use the requested test command once after edits. If the user specifies the final check, do not add disposable scripts. " +
+                "If no verification was specified, combine uncovered cases into one short check. If it fails, trace the failing input through the source before retrying. " +
+                "Verify async completion. Never repeat a stalled probe under new names."));
+
         // SCREEN_BUDGET: наблюдения экрана — не прогресс; ограничены на прогон и подряд.
         var computerObservations = 0;
         var consecutiveObservations = 0;
@@ -2081,6 +2102,11 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         var taskPaths = PromptPaths.Extract(_job.Prompt);
         for (var step = 1; step <= stepLimit; step++)
         {
+            if ((step > 1 && step == stepLimit) || rawTokens + TokenMeter.Estimate(messages) + 2048 >= _maxRunTokens)
+            {
+                safetyStop = step > 1 && step == stepLimit ? "Достигнут лимит шагов." : "Достигнут бюджет токенов запуска.";
+                break;
+            }
             completedSteps = step;
             ct.ThrowIfCancellationRequested();
             if (ComputerSession.Find(job.TaskId, job.UserId) is { } sessionGate)
@@ -2141,19 +2167,6 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                     "посмотри, кто застрял, и либо дождись отчётов, либо останови бесполезных; правки — только после завершения команды."));
             }
 
-            // STEP_BUDGET: на границе лимита решаем, давать ли ещё шагов.
-            if (step == stepLimit && !tokenBudgetExceeded && stepExtensions < MaxStepExtensions && productiveSteps >= 8)
-            {
-                var bonus = Math.Max(25, _maxIterations / 2);
-                stepExtensions++;
-                stepLimit += bonus;
-                productiveSteps = 0;
-                _logger.LogInformation(
-                    "Agent step budget: extending by {Bonus} to {Limit} after real progress. task={TaskId}",
-                    bonus, stepLimit, taskId);
-                await group.SendAsync(HubEvents.OnLog, $"[Budget] Работа идёт — продлеваю лимит шагов до {stepLimit}.", ct);
-            }
-
             // LOOP_GUARD: новый ход — новый бюджет интернет-обращений. Ограничиваем «взрыв» поисков
             // внутри одного ответа, но НЕ поиск за задачу: пользователь может искать сколько угодно
             // шагов подряд, и на каждом счётчик снова полон.
@@ -2200,8 +2213,11 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
             // Do not leak a prospective "all good" answer (or persist it on cancellation) while
             // verification disproves it. Tool events, thinking, and the next green turn still stream.
             var saved = restartSafe && _restart!.Save(job, memory.Summary());
-            var llmTurn = await RunModelTurnAsync(taskId, messages, ct, disableTools: finalAnswerForced,
+            _verifyBeforeRewrite = loopGuard.VerifyBeforeRewrite;
+            var verifiedTurn = summarizeVerified;
+            var llmTurn = await RunModelTurnAsync(taskId, messages, ct, disableTools: finalAnswerForced || verifiedTurn,
                 withholdAnswer: buildHealth.IsRed);
+            summarizeVerified = false;
             // HARNESS_ALIASES: модель говорит именами harness (read/write/edit) — переводим в внутренние
             // до всех стражей, диспетчера и UI.
             if (saved) _restart!.Invalidate(taskId);
@@ -2214,6 +2230,8 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
             // чтобы токен-брейкер ниже сравнивал её с остатком того же (взвешенного) бюджета.
             // SUBSCRIPTION_TIERS: внутренние токены агента идут в бюджет тарифа.
             // COWORK_BUDGET: Cowork тратит свой пул, Coder — агентский.
+            var usage = Math.Max(llmTurn.TotalTokens, llmTurn.Usage.Total);
+            rawTokens += usage > 0 ? usage : TokenMeter.Estimate(messages) + ExtractTextContent(llmTurn.Message).Length / 3;
             var billedTokens = await _subscriptionService.RecordAgentTokensAsync(job.UserId, job.ModelType, llmTurn.Usage, ct);
 
             // TEXT_GUARD: ответ без вызовов инструментов — либо настоящий итог, либо модель «рисует» вызов
@@ -2221,6 +2239,14 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
             // историю: каждый следующий шаг пересылал его заново, и один ответ на 26 КБ выжигал миллионы
             // токенов без единого действия (реальный прогон: 7.2M токенов, ноль созданных файлов).
             var answerText = ExtractTextContent(responseMessage);
+            var syntheticSummary = verifiedTurn && ContainsToolMarkup(answerText);
+            if (syntheticSummary)
+            {
+                // A printed tool call is neither a result nor an instruction to reopen tools.
+                // Keep the factual verification status and let the normal auditor inspect the source.
+                answerText = "Изменения внесены. Запрошенная проверка прошла. Дополнительный вызов инструмента не выполнялся.";
+                responseMessage = responseMessage with { Content = answerText, ToolCalls = null };
+            }
             var noToolCalls = responseMessage.ToolCalls is null || responseMessage.ToolCalls.Count == 0;
             // TURN_ANSWER: каждый непустой текст модели — потенциальный ответ пользователю (в том числе
             // реплика рядом с вызовами инструментов). Запоминаем последний: если финальный ход окажется
@@ -2337,7 +2363,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                 // единственный гейт завершения, который работает и после принудительного итога: там
                 // инструменты снова открываются, иначе модели нечем исправить найденный сбой.
                 var completionEvidence = completionGuard.Inspect();
-                if (completionEvidence.Count > 0 && step < stepLimit)
+                if (completionEvidence.Count > 0 && step < stepLimit && !probes.Exhausted)
                 {
                     var signature = string.Join("|", completionEvidence.Select(item => item.Key));
                     var repeatedEvidence = string.Equals(signature, completionSignature, StringComparison.Ordinal);
@@ -2621,7 +2647,19 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
 
                 // Maker-Checker only applies to real code changes. A pure dialog reply
                 // must be returned verbatim instead of being swallowed by the auditor.
-                if (_auditEnabled && _profile.AuditsCode && changedFiles.Count > 0 && auditReworks < MaxAuditReworks)
+                if (_profile.AuditsCode && !job.UseDevice && changedFiles.Count > 0)
+                {
+                    var missingFiles = RequirementCoverage.MissingFiles(job.Prompt, _workspaceService.GetTaskWorkspacePathIfExists(chatId));
+                    deliverableNote = missingFiles.Length == 0 ? null : "Отсутствуют запрошенные файлы: " + string.Join(", ", missingFiles);
+                    if (deliverableNote != null && auditReworks < MaxAuditReworks && !tokenBudgetExceeded && step + 1 < stepLimit)
+                    {
+                        auditReworks++;
+                        if (probes.Exhausted) { probes.Reset(); finalAnswerForced = false; }
+                        messages.Add(new ChatMessage("system", deliverableNote + ". Сверь с запросом, исправь пропуски и проверь результат."));
+                        continue;
+                    }
+                }
+                if (_auditEnabled && _profile.AuditsCode && changedFiles.Count > 0 && !tokenBudgetExceeded && step < stepLimit)
                 {
                     // AGENT_TERMINATION: аудитор — это отдельный большой запрос к модели, который
                     // идёт ПОСЛЕ того, как ответ уже улетел в чат токенами. Без этой строки пауза
@@ -2631,23 +2669,25 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                     await SendAgentStatusAsync(taskId, "thinking", "Проверяю изменения (аудитор)…", ct: ct);
                     await group.SendAsync(HubEvents.OnLog, "[Auditor] Reviewing the workspace changes…", ct);
 
-                    var audit = await ReviewWorkspaceAsync(chatId, job.Prompt, changedFiles, ct);
-                    if (!audit.Approved)
+                    var audit = await ReviewWorkspaceAsync(chatId, job.Prompt, changedFiles, deviceSources, ct);
+                    coverageNote = audit.SkipReason != null ? coverageNote : !audit.Approved ? "Не подтверждены требования: " + Truncate(string.Join("; ", audit.Issues), 500) : null;
+                    if (!audit.Approved && auditReworks < MaxAuditReworks && step + 1 < stepLimit)
                     {
                         auditReworks++;
+                        if (probes.Exhausted) { probes.Reset(); finalAnswerForced = false; }
                         _logger.LogInformation(
                             "Agent auditor: REJECT {Attempt}/{Max} with {Issues} issue(s); sending back for rework. task={TaskId}",
                             auditReworks, MaxAuditReworks, audit.Issues.Count, taskId);
                         await group.SendAsync(HubEvents.OnLog, $"[Auditor] REJECT — {audit.Issues.Count} issue(s) found. Sending back for rework.", ct);
                         messages.Add(new ChatMessage("system",
-                            "[Auditor REJECT] The reviewer found the following problems. Fix every item, then re-run verification:\n- " +
+                            "[Auditor REJECT] Check the following findings against the actual contract, ignore speculative inputs outside it. Preserve all working behavior, particularly retry ordering and state transitions. After fixes re-run verification:\n- " +
                             string.Join("\n- ", audit.Issues)));
                         continue;
                     }
 
                     await group.SendAsync(
                         HubEvents.OnLog,
-                        audit.SkipReason is null
+                        !audit.Approved ? "[Auditor] Remaining issues after bounded review." : audit.SkipReason is null
                             ? "[Auditor] APPROVED — applying changes."
                             : $"[Auditor] Skipped ({audit.SkipReason}) — finalizing without review.",
                         ct);
@@ -2681,7 +2721,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                             : verificationNote is not null && !buildHealth.IsGreen ? string.Empty : "Готово. Задача выполнена.";
                 // Текст модели уже ушёл в чат токенами во время стрима — повторно его не досылаем,
                 // иначе он задвоится в ленте. Досылается только синтетическая заглушка.
-                var answerAlreadyStreamed = !string.IsNullOrWhiteSpace(finalText)
+                var answerAlreadyStreamed = !syntheticSummary && !string.IsNullOrWhiteSpace(finalText)
                                             || !string.IsNullOrWhiteSpace(turnAnswer)
                                             || !string.IsNullOrWhiteSpace(lastAssistantText);
 
@@ -2731,7 +2771,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                 // уже показанный текст, а не заменяет его, и каждая приписка встречается ровно один раз.
                 var turnNotes = new[]
                 {
-                    verificationNote, answerIntegrityNote, naturalTokenNote, planIncompleteNote,
+                    deliverableNote, coverageNote, verificationNote, answerIntegrityNote, naturalTokenNote, planIncompleteNote,
                     incompleteWorkNote, unverifiedClaimNote, runNotCheckedNote, noEditNote, completionNote,
                 };
 
@@ -2780,6 +2820,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
             var batchImages = new List<ChatMessage>();
             // REPEAT_REMINDER: подсказки этого батча — уходят модели после всех tool-результатов.
             var repeatHints = new List<string>();
+            var requestedTestPassed = false;
             // TOOL_ADVICE + DIAGNOSTIC_NUDGE: советы из ошибок и объяснение «почему проверка не сходится».
             var adviceHints = new List<string>();
             batchDedup.Reset();
@@ -2938,6 +2979,9 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                 // улетало из RunLoopAsync в воркер: задача падала в Failed на полуслове, вместо того
                 // чтобы отдать модели обычную ошибку инструмента. Теперь через этот try/catch идёт
                 // ЛЮБОЙ инструмент, и ни один из них не может прервать прогон исключением.
+                var capture = !job.UseDevice && toolAllowed && refusal == null
+                    ? diagnostics.Before(_workspaceService.GetTaskWorkspacePathIfExists(chatId), toolName, toolCall.Function.Arguments)
+                    : null;
                 try
                 {
                     result = refusal is not null
@@ -2987,6 +3031,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                         true);
                 }
 
+                if (!result.IsError) capture?.Invoke();
                 // LOOP_GUARD: запоминаем результат ТОЛЬКО реально выполненного вызова — по нему и
                 // видно, что повтор ничего не меняет. Отказ в счёт не идёт, иначе он бы сам себя
                 // подтверждал и цикл держался бы вечно.
@@ -2994,6 +3039,18 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                 {
                     if (!result.IsError)
                     {
+                        if (job.UseDevice && AgentLoopGuard.IsEditTool(toolName))
+                        {
+                            var targets = new HashSet<string>();
+                            RecordToolEffect(toolCall, targets, []);
+                            foreach (var target in targets) deviceSources.Remove(target);
+                            if (toolName == "file_write" && targets.Count == 1 && deviceSources.Count < AuditMaxFiles)
+                            {
+                                using var payload = JsonDocument.Parse(toolCall.Function.Arguments);
+                                if (GetString(payload.RootElement, "content") is { } content)
+                                    deviceSources[targets.Single()] = Truncate(content, AuditMaxCharsPerFile);
+                            }
+                        }
                         if (toolName is "file_read" or "read_document_file" or "file_read_bytes")
                         {
                             using var args = JsonDocument.Parse(toolCall.Function.Arguments);
@@ -3010,6 +3067,13 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                     // READ_PROGRESS: проверять надо ДО Record — он сам добавляет объект в _targets.
                     var newReadTarget = isReadCall && loopGuard.IsNewReadTarget(toolName, toolCall.Function.Arguments);
                     loopGuard.Record(toolName, toolCall.Function.Arguments, result.Output, result.IsError);
+                    if (focused && probes.Observe(toolName, toolCall.Function.Arguments, result.Output, result.IsError,
+                            buildHealth.IsGreen && !buildHealth.NoTestsFound && changedFiles.Count > 0))
+                        repeatHints.Add("Diagnostic budget reached. Summarize the observed results now. Report any failing optional check honestly.");
+                    if (loopGuard.RewriteWarning)
+                        repeatHints.Add("The file is saved. Verify it now before making any more edits.");
+                    if (loopGuard.DiagnosticWarning)
+                        repeatHints.Add("Repeated diagnostic with renamed output. Stop retrying. Check the probe's termination and assertions or summarize existing evidence.");
                     // A real, unmasked failing check already has its own evidence, recovery budget
                     // and verdict in BuildHealth. Keep unrelated tool failures and repeat detection.
                     var managedFailure = result.IsError && result.CommandExecuted &&
@@ -3056,10 +3120,6 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                     // STEP_BUDGET: прогресс — это действие, а не чтение (правка, команда, запуск).
                     // COMPUTER_USE: клик засчитывается только если экран реально изменился — иначе это топтание.
                     // SCREEN_BUDGET: наблюдения (снимок/пауза) прогрессом НЕ считаются никогда.
-                    if (!isReadCall && !result.IsError
-                        && !IsComputerObservationTool(toolName)
-                        && (!IsComputerTool(toolName) || _computerGuard.LastActionChanged))
-                        productiveSteps++;
                     if (isReadCall)
                     {
                         // READ_PROGRESS: чтение НОВОГО файла/страницы — это не топтание на месте.
@@ -3129,6 +3189,20 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                     }
                 }
 
+                // Only a successful, unmasked test requested as the last action can
+                // skip discretionary tools. Edits invalidate the check, including in a batch.
+                if (AgentLoopGuard.IsEditTool(toolName)) requestedTestPassed = false;
+                if (toolAllowed && result.CommandExecuted && (toolName is "run_tests" or "get_diagnostics" ||
+                    AgentLoopGuard.IsShellTool(toolName) && VerificationCommands.Classify(ReadCommandArgument(toolCall)) != null))
+                    loopGuard.VerificationExecuted();
+                if (focused && toolAllowed && result.CommandExecuted && !result.IsError &&
+                    toolName is "bash" or "terminal_exec" or "run_tests")
+                {
+                    var verifiedCommand = toolName == "run_tests"
+                        ? ReadVerificationOutcome(toolName, result.Output)?.Command : ReadCommandArgument(toolCall);
+                    requestedTestPassed = ProbeBudget.RequestedFinalTest(job.Prompt, verifiedCommand);
+                }
+
                 if (toolName == "todo_write" && toolAllowed && !result.IsError)
                 {
                     planWritten = true;
@@ -3178,6 +3252,36 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
 
             // REPEAT_REMINDER: подсказки по повтору того же действия — после всех tool-результатов,
             // чтобы не разрывать пары assistant(tool_calls) → tool(result).
+            if (requestedTestPassed && _auditEnabled && !planWritten && changedFiles.Count > 0 &&
+                buildHealth.IsGreen && !buildHealth.NoTestsFound && completionGuard.Inspect().Count == 0)
+            {
+                // One tool-free answer turn. Normal completion gates and independent review
+                // can still reopen tools for missing deliverables or concrete defects.
+                summarizeVerified = true;
+                messages.Add(new ChatMessage("system", "The requested final test passed. Finish now with a plain text summary of the changes and that check. No tool calls, XML, scripts or additional tests. Do not claim unrun checks."));
+            }
+            if (probes.Exhausted && !buildHealth.IsRed && probes.Failed && !probeRepairOffered)
+            {
+                probeRepairOffered = true;
+                messages.Add(new ChatMessage("system",
+                    "The optional probe failed repeatedly. Do not retry it. Inspect the implementation against the failing example now. " +
+                    "Correct the source if wrong, then run the project tests. If the probe itself is wrong, explain the mismatch and finish."));
+            }
+            else if (probes.Exhausted && !buildHealth.IsRed)
+            {
+                finalAnswerForced = true;
+                messages.Add(new ChatMessage("system", PromptFragments.FinalStepWrapUp));
+            }
+            if (loopGuard.RewriteStop)
+            {
+                safetyStop = "Остановлены повторные правки одного файла без проверки.";
+                break;
+            }
+            if (loopGuard.DiagnosticStop)
+            {
+                safetyStop = "Остановлена повторяющаяся проверка без прогресса.";
+                break;
+            }
             foreach (var repeatHint in repeatHints)
                 messages.Add(new ChatMessage("system", repeatHint));
 
@@ -3362,16 +3466,25 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         // Change Summary (ТОЛЬКО изменённые файлы), иначе пользователь видел «агент сломался» и ни diff'а.
         string BudgetNote() => buildHealth.IsRed ? "Лимит токенов тарифа исчерпан."
             : TokenLimitNote(remainingTokens, runTokens, poolResetsAt);
-        var budgetStopped = !tokenBudgetExceeded && (toolBudgetExhausted || completedSteps >= stepLimit);
+        var budgetStopped = safetyStop != null || (!tokenBudgetExceeded && (toolBudgetExhausted || completedSteps >= stepLimit));
         string? budgetWrapText = null;
-        if (budgetStopped && !buildHealth.IsRed && !ct.IsCancellationRequested)
+        if (budgetStopped && rawTokens + 4096 <= _maxRunTokens && completedSteps < _maxIterations && !tokenBudgetExceeded && !buildHealth.IsRed && !ct.IsCancellationRequested)
         {
             try
             {
                 await group.SendAsync(HubEvents.OnLog,
                     "[Budget] Лимит автономных шагов исчерпан — прошу финальный итог без инструментов.", ct);
                 messages.Add(new ChatMessage("system", PromptFragments.FinalStepWrapUp));
+                AgentContextCompressor.Compress(messages);
+                if (rawTokens + TokenMeter.Estimate(messages) + 2048 >= _maxRunTokens)
+                    messages = new List<ChatMessage>
+                    {
+                        new("system", "Give a partial report only. Do not claim unverified success."),
+                        new("user", Truncate(job.Prompt, 1500)),
+                        new("system", "Changed paths: " + Truncate(string.Join(", ", changedFiles), 1500))
+                    };
                 var wrapTurn = await RunModelTurnAsync(taskId, messages, ct, disableTools: true);
+                await _subscriptionService.RecordAgentTokensAsync(job.UserId, job.ModelType, wrapTurn.Usage, ct);
                 budgetWrapText = StripToolMarkup(ExtractTextContent(wrapTurn.Message)).Trim();
                 if (budgetWrapText.Length == 0)
                     budgetWrapText = null;
@@ -3392,6 +3505,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         // как turnAnswer — последний осмысленный текстовый финал. Порядок: финальный ход без инструментов
         // (budgetWrapText) → сохранённый черновик → последний текст модели → сырой поток.
         var accumulated = budgetWrapText
+                          ?? (safetyStop != null ? "Выполнение задачи не подтверждено." : null)
                           ?? (!string.IsNullOrWhiteSpace(turnAnswer)
                               ? turnAnswer
                               : !string.IsNullOrWhiteSpace(lastAssistantText)
@@ -3412,7 +3526,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         // COMPLETION_GUARD: прогон оборван пределом шагов или бюджетом ошибок, а улики остались —
         // приписка не даёт выдать это за подтверждённый результат.
         var stopCompletionNote = AgentCompletionGuard.BuildNote(completionGuard.Inspect());
-        var note = JoinNotes(tokenLimitNote, stillFailing, stopIntegrityNote, stopCompletionNote);
+        var note = JoinNotes(deliverableNote, coverageNote, safetyStop, tokenLimitNote, stillFailing, stopIntegrityNote, stopCompletionNote);
         if (note is not null)
         {
             await StreamNoteAsync(group, accumulated, note, ct);
@@ -5157,7 +5271,8 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         var yieldedAnyDelta = false;
 
         var disallowTools = disableTools || route is { SupportsToolCalls: false };
-        var turnTools = disallowTools ? new List<object>() : _tools;
+        var turnTools = disallowTools ? new List<object>() : !_verifyBeforeRewrite ? _tools :
+            _tools.Where(schema => AgentToolCatalog.InternalNameFor(ToolName(schema)) != "file_write").ToList();
         var stream = _llmClient
             .StreamChatAsync(messages, _job.ModelType, _job.ReasoningEffort, turnTools, taskId: _job.TaskId, ct: ct, route: route)
             .GetAsyncEnumerator(ct);
@@ -6102,6 +6217,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         Guid chatId,
         string taskPrompt,
         IReadOnlyCollection<string> changedFiles,
+        IReadOnlyDictionary<string,string> deviceSources,
         CancellationToken ct)
     {
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
@@ -6116,6 +6232,9 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
             builder.AppendLine();
             builder.AppendLine("## Workspace changes");
 
+            var items = RequirementCoverage.Items(taskPrompt)
+                .Where(x => !Regex.IsMatch(x, @"^(?:не меняй тесты|проверь через|run (?:the )?tests|do not modify tests)", RegexOptions.IgnoreCase)).ToArray();
+            var sources = new Dictionary<string,string>();
             var reviewedFiles = 0;
             foreach (var file in changedFiles.Take(AuditMaxFiles))
             {
@@ -6125,19 +6244,23 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                     continue;
                 }
 
-                var read = await _workspaceService.ReadFileAsync(chatId, file, auditCts.Token);
-                if (!read.Success || string.IsNullOrWhiteSpace(read.Content))
+                // Never read a same-named server path for a device project.
+                string? content;
+                if (_job.UseDevice)
+                    deviceSources.TryGetValue(file, out content);
+                else
                 {
-                    // Deleted or emptied since it was written — nothing to review.
-                    continue;
+                    var read = await _workspaceService.ReadFileAsync(chatId, file, auditCts.Token);
+                    content = read.Success ? read.Content : null;
                 }
-
-                var snippet = Truncate(read.Content, AuditMaxCharsPerFile);
+                if (string.IsNullOrWhiteSpace(content)) continue;
+                var snippet = Truncate(content, AuditMaxCharsPerFile);
                 if (reviewedFiles > 0 && builder.Length + snippet.Length > AuditMaxPromptChars)
                 {
                     break;
                 }
 
+                sources[file] = snippet;
                 builder.AppendLine($"### {file}");
                 builder.AppendLine(snippet);
                 reviewedFiles++;
@@ -6145,7 +6268,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
 
             if (reviewedFiles == 0)
             {
-                return AuditVerdict.ApprovedVerdict;
+                return AuditVerdict.Skipped("no readable changed sources");
             }
 
             _logger.LogInformation(
@@ -6154,10 +6277,14 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
 
             var messages = new List<ChatMessage>
             {
-                new("system", CriticSystemPrompt),
+                new("system", CriticSystemPrompt + (items.Length > 1 ?
+                    " For APPROVED also include coverage, a JSON array with one object per numbered requirement. " +
+                    "Each object must contain id (integer starting at 1), file (exact path), quote (exact supporting source substring, at least four characters). Reject unsupported requirements." : "")),
                 new("user", builder.ToString())
             };
 
+            if (items.Length > 1)
+                messages.Add(new("user", "Requirements:\n" + string.Join("\n", items.Select((item,i) => $"{i+1}. {item}"))));
             var response = await _llmClient.SendChatAsync(ConexyModelType.ConexyV1Pro, messages, new List<object>(), _job.ReasoningEffort, _job.TaskId, auditCts.Token);
             // SUBSCRIPTION_TIERS: добавлено 2026-09-17 — critic tokens count toward the agent budget.
             // COWORK_BUDGET: аудитор есть только у Coder (Cowork документы не ревьюит код), поэтому
@@ -6165,7 +6292,21 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
             // PRICED_BILLING: не-стриминговый путь тоже отдаёт разбивку (LlmChatResult.Usage).
             await _subscriptionService.RecordAgentTokensAsync(_job.UserId, _job.ModelType,
                 response.Usage ?? new LlmTokenUsage(UncachedInput: response.TotalTokens), ct);
-            var verdict = ParseAuditVerdict(response.Message.Text ?? string.Empty);
+            var reply = response.Message.Text ?? "";
+            var verdict = ParseAuditVerdict(reply);
+            foreach (var (path, code) in sources)
+            {
+                if (Path.GetExtension(path) is not (".js" or ".ts" or ".mjs" or ".cjs")) continue;
+                if (RequirementCoverage.MapIdentityIssue(code) is { } issue)
+                    return new AuditVerdict(false, verdict.Issues.Append(path + ": " + issue).ToArray());
+            }
+            if (verdict.Approved && items.Length > 1)
+            {
+                var start = reply.IndexOf('{');
+                var end = reply.LastIndexOf('}');
+                var missing = RequirementCoverage.Missing(items, sources, start >= 0 && end > start ? reply[start..(end+1)] : "");
+                if (missing.Length > 0) return new AuditVerdict(false, missing);
+            }
 
             _logger.LogInformation(
                 "Agent auditor: verdict={Verdict} issues={Issues} elapsedMs={Elapsed} task={TaskId}",

@@ -493,7 +493,23 @@ public class ConexyBackgroundWorker : BackgroundService
                 if (isAgent)
                 {
                     // conexy-coder / conexy-cowork -> autonomous agent pipeline (tools; Maker-Checker for code).
-                    result = await runner.RunLoopAsync(job, context, taskToken);
+                    var connection = job.UseDevice && job.RemoteApprovals
+                        ? scope.ServiceProvider.GetService<Device.IDeviceToolBridge>()?.ActiveConnectionId(job.UserId) : null;
+                    async Task DiagnosticsAsync(string? names)
+                    {
+                        if (connection == null) return;
+                        try
+                        {
+                            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                            await _hubContext.Clients.Client(connection).SendAsync(HubEvents.TaskDiagnostics,
+                                job.TaskId, names, timeout.Token);
+                        }
+                        catch (Exception ex) { _logger.LogDebug(ex, "Desktop diagnostic lifecycle unavailable"); }
+                    }
+                    if (connection != null)
+                        await DiagnosticsAsync(ConexyAI.Shared.DiagnosticFiles.ProtectedNames(job.Prompt));
+                    try { result = await runner.RunLoopAsync(job, context, taskToken); }
+                    finally { await DiagnosticsAsync(null); }
 
                     // WEB_DEVICE: добавлено 2026-10-18 — итоговый diff с ПК: в веб (OnDeviceDiff до OnCompleted) и в историю.
                     // PRESENTATION_SPLIT: в сохранённый ответ попадает только КОРОТКАЯ сводка (заголовок +

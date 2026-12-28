@@ -161,6 +161,15 @@ public sealed class AgentSession : IAsyncDisposable
             _callProjects[callId] = projectId;
             return Task.CompletedTask;
         });
+        var remoteFiles = new ConexyAI.Shared.RemoteDiagnostics();
+        hub.On<Guid, string?>(HubEvents.TaskDiagnostics, remoteFiles.Update);
+        Task ReleaseDiagnostics(Exception? error)
+        {
+            remoteFiles.Disconnect();
+            return Task.CompletedTask;
+        }
+        hub.Reconnecting += ReleaseDiagnostics;
+        hub.Closed += ReleaseDiagnostics;
         hub.On<Guid>(HubEvents.ToolRemote, callId =>
         {
             _callRemote[callId] = true;
@@ -184,7 +193,7 @@ public sealed class AgentSession : IAsyncDisposable
             var connectionId = hub.ConnectionId;
             _ = Task.Run(async () =>
             {
-                try { await OnExecuteToolAsync(callId, taskId, tool, args, call.Token, connectionId); }
+                try { await OnExecuteToolAsync(callId, taskId, tool, args, call.Token, connectionId, remoteFiles.Find(taskId)); }
                 finally
                 {
                     activeCalls.TryRemove(callId, out _);
@@ -484,6 +493,7 @@ public sealed class AgentSession : IAsyncDisposable
         LastTaskId = null;
         try
         {
+            _diagnostics = new(prompt);
             _tools!.Checkpoints.BeginTurn(prompt);
             // LOOP_GUARD: новый ход — новый счётчик чтений.
             _tools.ResetReadGuard();
@@ -517,6 +527,7 @@ public sealed class AgentSession : IAsyncDisposable
         {
             _inTurn = false;
             _turnCts.Cancel();
+            Interlocked.Exchange(ref _diagnostics, null)?.Dispose();
             _tools?.Checkpoints.FinishTurn();
             // AGENT_CURSOR: ход закончился — стрелки этого сеанса больше не нужны, иначе они висят
             // до TTL (а при падении — до перезапуска). Чистим ленту только если в ней что-то было:
@@ -953,7 +964,9 @@ public sealed class AgentSession : IAsyncDisposable
         catch (AggregateException) { } // The token is still cancelled even if a callback failed.
     }
 
-    private async Task OnExecuteToolAsync(Guid callId, Guid taskId, string tool, string argumentsJson, CancellationToken callToken, string? connectionId)
+    private ConexyAI.Shared.DiagnosticFiles? _diagnostics;
+
+    private async Task OnExecuteToolAsync(Guid callId, Guid taskId, string tool, string argumentsJson, CancellationToken callToken, string? connectionId, ConexyAI.Shared.DiagnosticFiles? taskFiles)
     {
         if (callToken.IsCancellationRequested)
         {
@@ -1072,7 +1085,9 @@ public sealed class AgentSession : IAsyncDisposable
                     runner = _device.RunnerFor(tree);
                     ToolCallContext.Current = new ToolCallInfo(taskId, remote, tree) { Agent = agent };
                 }
+                var capture = (remote ? taskFiles : _diagnostics)?.Before(runner.Root, tool, argumentsJson);
                 result = await runner.RunAsync(tool, argumentsJson, linked.Token);
+                if (!result.IsError) capture?.Invoke();
                 if (tree != null && !result.IsError && tool is "file_write" or "str_replace_editor" or "apply_patch" or "bash")
                     result = result with { Output = result.Output + $"\nРабота в отдельном Git worktree {tree}. Сообщи ведущему путь и список файлов для import_worker_file после завершения. Основная копия не обновлена." };
                 // The runner may translate cancellation to a regular error; that does not prove a mutation had no effect.

@@ -1,0 +1,49 @@
+﻿stage,who,id,round,functional,code,pass,tests,fail,seconds,tokens,input,cached,output,calls,model,errors,precise,steps,answer,dir
+до,Conexy,dag,1,false,0,false,6,порядок запуска,18.4479136,87482,84577,80256,2905,13,deepseek-flash,,true,,,r0g0\dag\Conexy-6d776337
+до,OpenCode,dag,1,true,0,true,7,,12.116205000000003,45105,44140,37888,965,7,deepseek-flash,,true,,,r0g0\dag\OpenCode-c1f421e9
+до,Conexy,cache,1,true,0,true,8,,21.4083758,91609,88333,84480,3276,14,deepseek-flash,,true,,,r0g1\cache\Conexy-c7f88ef1
+до,OpenCode,cache,1,true,0,true,8,,15.008168899999998,55252,54030,47360,1222,8,deepseek-flash,,true,,,r0g1\cache\OpenCode-2865e766
+до,Conexy,stock,1,false,0,false,5,имя __proto__,15.358900100000001,76415,73943,69888,2472,12,deepseek-flash,,true,,,r0g2\stock\Conexy-a54d54b9
+до,OpenCode,stock,1,true,0,true,6,,11.9635557,45131,44201,38016,930,7,deepseek-flash,,true,,,r0g2\stock\OpenCode-24705435
+до,OpenCode,csv,1,true,0,true,7,,12.520821,47408,45809,39424,1599,7,deepseek-flash,,true,,,r0g3\csv\OpenCode-e7f7435b
+до,Conexy,csv,1,false,0,false,6,сортировка или центы,12.652391000000003,39852,38012,34944,1840,7,deepseek-flash,,true,,,r0g3\csv\Conexy-61a77b4a
+до,Conexy,dag,2,true,0,true,7,,12.935977799999993,38952,36948,34688,2004,7,deepseek-flash,,true,,,r1g0\dag\Conexy-ac1fd923
+до,OpenCode,dag,2,false,0,false,4,порядок запуска / одновременные завершения / повтор зависимости или мутация,12.554237599999993,45190,44195,37888,995,7,deepseek-flash,,true,,,r1g0\dag\OpenCode-1a01636f
+до,Conexy,cache,2,true,0,true,8,,8.563349300000002,29795,29000,27264,795,6,deepseek-flash,,true,,,r1g1\cache\Conexy-ec2c8d84
+до,OpenCode,cache,2,true,0,true,8,,10.058205700000006,37902,37038,31104,864,6,deepseek-flash,,true,,,r1g1\cache\OpenCode-bf7d99e5
+до,OpenCode,stock,2,true,0,true,6,,13.748809900000008,45037,44152,37888,885,7,deepseek-flash,,true,,,r1g2\stock\OpenCode-d333de6e
+до,Conexy,stock,2,true,0,true,6,,29.78684699999998,160491,156626,151168,3865,22,deepseek-flash,,true,,,r1g2\stock\Conexy-6811c160
+до,Conexy,csv,2,false,0,false,6,сортировка или центы,105.9130308,428937,378218,205824,50719,11,deepseek-flash,,true,,,r1g3\csv\Conexy-65d36971
+до,OpenCode,csv,2,false,0,false,6,BOM и кавычки,14.423896799999987,47916,46182,39805,1734,7,deepseek-flash,,true,,,r1g3\csv\OpenCode-7266332e
+до,Conexy,dag,3,true,0,true,7,,9.599453899999993,31153,29767,27904,1386,6,deepseek-flash,,true,,,r2g0\dag\Conexy-c3e427e7
+до,OpenCode,dag,3,true,0,true,7,,12.262218500000003,47517,46158,39808,1359,7,deepseek-flash,,true,,,r2g0\dag\OpenCode-af6c3af4
+до,OpenCode,cache,3,true,0,true,8,,11.739319300000004,45097,44262,38016,835,7,deepseek-flash,,true,,,r2g1\cache\OpenCode-464ac058
+до,Conexy,cache,3,true,0,false,8,таймаут 10 мин,600.4462795,15339674,15291404,15202304,48270,427,deepseek-flash,,true,,,r2g1\cache\Conexy-d8310376
+до,Conexy,stock,3,true,0,true,6,,12.762152699999977,44904,42913,40448,1991,8,deepseek-flash,,true,,,r2g2\stock\Conexy-adb2d625
+до,OpenCode,stock,3,true,0,true,6,,11.260182499999996,45426,44543,38400,883,7,deepseek-flash,,true,,,r2g2\stock\OpenCode-0f0b28d6
+до,Conexy,csv,3,false,0,false,4,BOM и кавычки / переносы и пробелы / сортировка или центы,12.781396200000017,46915,44900,41984,2015,8,deepseek-flash,,true,,,r2g3\csv\Conexy-93861461
+до,OpenCode,csv,3,false,0,false,6,BOM и кавычки,15.221298500000005,66501,64555,57981,1946,9,deepseek-flash,,true,,,r2g3\csv\OpenCode-e155cb0b
+после,Conexy,dag,1,True,0,True,7,,14.5007913,53624,51532,47488,2092,10,deepseek-flash,[],True,9,True,.tmp-build\hard-after\r0g0\dag\Conexy-9cab8e94
+после,OpenCode,dag,1,True,0,True,7,,26.3309947,45656,44604,38400,1052,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r0g0\dag\OpenCode-4aa15d4d
+после,Conexy,cache,1,True,0,True,8,,20.5079725,83021,79519,74240,3502,13,deepseek-flash,[],True,12,True,.tmp-build\hard-after\r0g1\cache\Conexy-18201352
+после,OpenCode,cache,1,True,0,True,8,,25.9352987,45087,44253,38016,834,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r0g1\cache\OpenCode-a73378b9
+после,Conexy,stock,1,True,0,True,6,,51.5320862,257561,247171,236928,10390,25,deepseek-flash,[],True,23,True,.tmp-build\hard-after\r0g2\stock\Conexy-89d83ee6
+после,OpenCode,stock,1,True,0,True,6,,34.7504676,45489,44566,38144,923,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r0g2\stock\OpenCode-5d3fe6b9
+после,OpenCode,csv,1,True,0,True,7,,21.7955887,47924,46224,39933,1700,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r0g3\csv\OpenCode-d16e1630
+после,Conexy,csv,1,True,0,True,7,,62.64295570000001,398389,388833,373376,9556,35,deepseek-flash,[],True,33,True,.tmp-build\hard-after\r0g3\csv\Conexy-2be5a194
+после,Conexy,dag,2,True,0,True,7,,12.5806555,33846,31944,28928,1902,7,deepseek-flash,[],True,6,True,.tmp-build\hard-after\r1g0\dag\Conexy-787554d7
+после,OpenCode,dag,2,True,0,True,7,,38.948658599999995,45404,44416,38144,988,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r1g0\dag\OpenCode-e8198a81
+после,Conexy,cache,2,True,0,True,8,,24.9544559,63478,59333,55808,4145,11,deepseek-flash,[],True,10,True,.tmp-build\hard-after\r1g1\cache\Conexy-08a54ee9
+после,OpenCode,cache,2,False,0,False,5,"not ok 2 - case 1, not ok 3 - case 2, not ok 5 - case 4",41.1239952,45381,44556,38144,825,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r1g1\cache\OpenCode-478b6243
+после,OpenCode,stock,2,True,0,True,6,,39.2790573,45557,44691,38400,866,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r1g2\stock\OpenCode-be6e6011
+после,Conexy,stock,2,True,0,True,6,,110.7284054,983837,952272,937728,31565,45,deepseek-flash,[],True,44,True,.tmp-build\hard-after\r1g2\stock\Conexy-efb0a5fc
+после,Conexy,csv,2,True,0,True,7,,117.8736319,342896,292253,170752,50643,12,deepseek-flash,[],True,12,True,.tmp-build\hard-after\r1g3\csv\Conexy-ae639fb8
+после,OpenCode,csv,2,True,0,True,7,,20.23130540000001,47593,46014,39677,1579,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r1g3\csv\OpenCode-73bcd52c
+после,Conexy,dag,3,True,0,True,7,,16.4881504,33049,31325,28416,1724,7,deepseek-flash,[],True,6,True,.tmp-build\hard-after\r2g0\dag\Conexy-6685b096
+после,OpenCode,dag,3,True,0,True,7,,31.699633099999993,45465,44468,38272,997,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r2g0\dag\OpenCode-b9c7d438
+после,OpenCode,cache,3,True,0,True,8,,32.76308720000001,55909,54633,48000,1276,8,deepseek-flash,[],True,,,.tmp-build\hard-after\r2g1\cache\OpenCode-981bca1a
+после,Conexy,cache,3,True,0,True,8,,15.624190800000012,54859,52346,49280,2513,10,deepseek-flash,[],True,9,True,.tmp-build\hard-after\r2g1\cache\Conexy-78102d57
+после,Conexy,stock,3,True,0,True,6,,97.95621270000004,988423,966349,949120,22074,54,deepseek-flash,[],True,54,True,.tmp-build\hard-after\r2g2\stock\Conexy-adc3e69f
+после,OpenCode,stock,3,True,0,True,6,,22.138519099999975,45607,44608,38400,999,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r2g2\stock\OpenCode-aad16650
+после,Conexy,csv,3,True,0,True,7,,110.63189409999998,987895,953913,937472,33982,39,deepseek-flash,[],True,39,True,.tmp-build\hard-after\r2g3\csv\Conexy-fb7535c1
+после,OpenCode,csv,3,True,0,True,7,,23.3428664,47482,45980,39677,1502,7,deepseek-flash,[],True,,,.tmp-build\hard-after\r2g3\csv\OpenCode-b6f5f6bf

@@ -50,3 +50,8 @@ frontend/android/keystore.properties
 
 # transient build dir used by the agent (TEMP redirected inside the repo)
 .tmp-build/
+
+# Local harness workspaces and Python caches
+/bench-tmp/
+__pycache__/
+*.pyc

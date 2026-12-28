@@ -34,7 +34,7 @@ if (args is ["harness"])
         t.Name.StartsWith("user constraints:") || t.Name.StartsWith("tools:") || t.Name.StartsWith("completion guard:") ||
         t.Name.StartsWith("verify gate:") || t.Name.StartsWith("agent self-correction:") ||
         t.Name.StartsWith("agent definition-of-done:") || t.Name.StartsWith("agent integrity:") ||
-        t.Name.StartsWith("agent incomplete-work:") || t.Name.StartsWith("agent plan:") || t.Name.StartsWith("loop guard:") || t.Name.StartsWith("auto compact:") || t.Name.StartsWith("context compressor:") || t.Name.StartsWith("budget units:")))
+        t.Name.StartsWith("agent incomplete-work:") || t.Name.StartsWith("agent plan:") || t.Name.StartsWith("shell repeat:") || t.Name.StartsWith("loop guard:") || t.Name.StartsWith("auto compact:") || t.Name.StartsWith("context compressor:") || t.Name.StartsWith("budget units:")))
     {
         if (test.SkipReason?.Invoke() is not null) continue;
         try { await test.Body(); Console.WriteLine($"PASS  {test.Name}"); }

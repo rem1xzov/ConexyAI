@@ -160,7 +160,7 @@ internal static class AgentEval
         var report = BuildReport(results, ai, opts);
         await File.WriteAllTextAsync(Path.Combine(outDir, "report.md"), report);
         Console.WriteLine("\n" + report);
-        return 0;
+        return results.Any(r => r.Error != null || !r.Functional) ? 1 : 0;
     }
 
     // ------------------------------------------------------------------ ad-hoc run on a real project
@@ -256,7 +256,7 @@ internal static class AgentEval
             {
                 MaxIterations = 60,
                 AuditTimeoutSeconds = 45,
-                AuditEnabled = false,
+                AuditEnabled = !opts.NoAudit,
                 MaxSelfCorrectionAttempts = 5,
             }),
             webPageFetcher: null!,
@@ -292,6 +292,8 @@ internal static class AgentEval
 
         var after = SnapshotSources(dir);
         var changes = Diff(before, after);
+        if (error != null && string.IsNullOrWhiteSpace(answer))
+            answer = $"Прогон прерван ({error}). Изменено файлов: {changes.Count}. Результат не подтверждён.";
         var totalTokens = llm.Cached + llm.Uncached + llm.Output + llm.TotalOnly;
 
         Console.WriteLine($"\n=== Результат за {stopwatch.Elapsed.TotalSeconds:0} с ===");
@@ -340,7 +342,7 @@ internal static class AgentEval
             $"\n\n## Финальный ответ\n\n{answer}\n");
 
         Console.WriteLine($"\nОтчёт: {Path.Combine(outDir, "report.md")}");
-        return 0;
+        return error is null && !string.IsNullOrWhiteSpace(answer) ? 0 : 1;
     }
 
     // Копия проекта для прогона: артефакты сборки и .git не нужны — агент должен работать с исходниками.

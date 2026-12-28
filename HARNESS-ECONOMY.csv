@@ -1,0 +1,145 @@
+﻿suite,version,agent,task,attempt,success,passed,checks,tokens,cached,output,calls,seconds,exit,errors,failed,note,budget,final,unchanged,folder
+hard,base,Conexy,dag,1,True,7,7,53624,47488,2092,10,14.5,0,,,,False,True,True,.tmp-build\hard-after\r0g0\dag\Conexy-9cab8e94
+hard,base,OpenCode,dag,1,True,7,7,45656,38400,1052,7,26.33,0,,,,False,,True,.tmp-build\hard-after\r0g0\dag\OpenCode-4aa15d4d
+hard,base,Conexy,cache,1,True,8,8,83021,74240,3502,13,20.51,0,,,,False,True,True,.tmp-build\hard-after\r0g1\cache\Conexy-18201352
+hard,base,OpenCode,cache,1,True,8,8,45087,38016,834,7,25.94,0,,,,False,,True,.tmp-build\hard-after\r0g1\cache\OpenCode-a73378b9
+hard,base,Conexy,stock,1,True,6,6,257561,236928,10390,25,51.53,0,,,,False,True,True,.tmp-build\hard-after\r0g2\stock\Conexy-89d83ee6
+hard,base,OpenCode,stock,1,True,6,6,45489,38144,923,7,34.75,0,,,,False,,True,.tmp-build\hard-after\r0g2\stock\OpenCode-5d3fe6b9
+hard,base,OpenCode,csv,1,True,7,7,47924,39933,1700,7,21.8,0,,,,False,,True,.tmp-build\hard-after\r0g3\csv\OpenCode-d16e1630
+hard,base,Conexy,csv,1,True,7,7,398389,373376,9556,35,62.64,0,,,,False,True,True,.tmp-build\hard-after\r0g3\csv\Conexy-2be5a194
+hard,base,Conexy,dag,2,True,7,7,33846,28928,1902,7,12.58,0,,,,False,True,True,.tmp-build\hard-after\r1g0\dag\Conexy-787554d7
+hard,base,OpenCode,dag,2,True,7,7,45404,38144,988,7,38.95,0,,,,False,,True,.tmp-build\hard-after\r1g0\dag\OpenCode-e8198a81
+hard,base,Conexy,cache,2,True,8,8,63478,55808,4145,11,24.95,0,,,,False,True,True,.tmp-build\hard-after\r1g1\cache\Conexy-08a54ee9
+hard,base,OpenCode,cache,2,False,5,8,45381,38144,825,7,41.12,0,,not ok 2 - case 1 / not ok 3 - case 2 / not ok 5 - case 4,,False,,True,.tmp-build\hard-after\r1g1\cache\OpenCode-478b6243
+hard,base,OpenCode,stock,2,True,6,6,45557,38400,866,7,39.28,0,,,,False,,True,.tmp-build\hard-after\r1g2\stock\OpenCode-be6e6011
+hard,base,Conexy,stock,2,True,6,6,983837,937728,31565,45,110.73,0,,,,True,True,True,.tmp-build\hard-after\r1g2\stock\Conexy-efb0a5fc
+hard,base,Conexy,csv,2,True,7,7,342896,170752,50643,12,117.87,0,,,,False,True,True,.tmp-build\hard-after\r1g3\csv\Conexy-ae639fb8
+hard,base,OpenCode,csv,2,True,7,7,47593,39677,1579,7,20.23,0,,,,False,,True,.tmp-build\hard-after\r1g3\csv\OpenCode-73bcd52c
+hard,base,Conexy,dag,3,True,7,7,33049,28416,1724,7,16.49,0,,,,False,True,True,.tmp-build\hard-after\r2g0\dag\Conexy-6685b096
+hard,base,OpenCode,dag,3,True,7,7,45465,38272,997,7,31.7,0,,,,False,,True,.tmp-build\hard-after\r2g0\dag\OpenCode-b9c7d438
+hard,base,OpenCode,cache,3,True,8,8,55909,48000,1276,8,32.76,0,,,,False,,True,.tmp-build\hard-after\r2g1\cache\OpenCode-981bca1a
+hard,base,Conexy,cache,3,True,8,8,54859,49280,2513,10,15.62,0,,,,False,True,True,.tmp-build\hard-after\r2g1\cache\Conexy-78102d57
+hard,base,Conexy,stock,3,True,6,6,988423,949120,22074,54,97.96,0,,,,True,True,True,.tmp-build\hard-after\r2g2\stock\Conexy-adc3e69f
+hard,base,OpenCode,stock,3,True,6,6,45607,38400,999,7,22.14,0,,,,False,,True,.tmp-build\hard-after\r2g2\stock\OpenCode-aad16650
+hard,base,Conexy,csv,3,True,7,7,987895,937472,33982,39,110.63,0,,,,True,True,True,.tmp-build\hard-after\r2g3\csv\Conexy-fb7535c1
+hard,base,OpenCode,csv,3,True,7,7,47482,39677,1502,7,23.34,0,,,,False,,True,.tmp-build\hard-after\r2g3\csv\OpenCode-b6f5f6bf
+hard,v1,Conexy,dag,1,True,7,7,33386,28544,1700,7,11.36,0,,,,False,True,True,.tmp-build\hard-opt\r0g0\dag\Conexy-7c4c28f1
+hard,control,OpenCode,dag,1,False,4,7,44935,37888,879,7,25.25,0,,not ok 1 - case 0 / not ok 2 - case 1 / not ok 3 - case 2,,False,,True,.tmp-build\hard-opt\r0g0\dag\OpenCode-1258065f
+hard,v1,Conexy,cache,1,False,6,8,49598,37248,4096,9,18.4,0,,not ok 2 - case 1 / not ok 3 - case 2,,False,True,True,.tmp-build\hard-opt\r0g1\cache\Conexy-0d9f67ba
+hard,control,OpenCode,cache,1,True,8,8,45400,38144,916,7,25.68,0,,,,False,,True,.tmp-build\hard-opt\r0g1\cache\OpenCode-ecf7691f
+hard,v1,Conexy,stock,1,True,6,6,120046,93696,13679,16,48.56,0,,,,False,True,True,.tmp-build\hard-opt\r0g2\stock\Conexy-b4951172
+hard,control,OpenCode,stock,1,True,6,6,45734,38400,1018,7,25.34,0,,,,False,,True,.tmp-build\hard-opt\r0g2\stock\OpenCode-b4778eb5
+hard,control,OpenCode,csv,1,True,7,7,47724,39677,1634,7,22.6,0,,,,False,,True,.tmp-build\hard-opt\r0g3\csv\OpenCode-b4c52ab0
+hard,v1,Conexy,csv,1,False,6,7,61222,52224,3063,11,19.93,0,,not ok 3 - case 2,,False,True,True,.tmp-build\hard-opt\r0g3\csv\Conexy-aac082d8
+hard,v1,Conexy,dag,2,True,7,7,33179,28928,1657,7,11.11,0,,,,False,True,True,.tmp-build\hard-opt\r1g0\dag\Conexy-ab27e530
+hard,control,OpenCode,dag,2,True,7,7,47915,40192,1402,7,27.23,0,,,,False,,True,.tmp-build\hard-opt\r1g0\dag\OpenCode-d8ce28ee
+hard,v1,Conexy,cache,2,True,8,8,33922,29184,2164,7,13.07,0,,,,False,True,True,.tmp-build\hard-opt\r1g1\cache\Conexy-2e523f6f
+hard,control,OpenCode,cache,2,True,8,8,45181,38144,843,7,30.3,0,,,,False,,True,.tmp-build\hard-opt\r1g1\cache\OpenCode-8586aed2
+hard,control,OpenCode,stock,2,True,6,6,45587,38400,969,7,33.73,0,,,,False,,True,.tmp-build\hard-opt\r1g2\stock\OpenCode-94b48104
+hard,v1,Conexy,stock,2,True,6,6,145336,119040,8077,18,37.51,0,,,,False,True,True,.tmp-build\hard-opt\r1g2\stock\Conexy-62a8ba4b
+hard,v1,Conexy,csv,2,True,7,7,856174,829056,10131,60,77.97,0,,,,False,True,True,.tmp-build\hard-opt\r1g3\csv\Conexy-696b0cf2
+hard,control,OpenCode,csv,2,True,7,7,77007,68093,2150,10,28.0,0,,,,False,,True,.tmp-build\hard-opt\r1g3\csv\OpenCode-6f6a86d3
+hard,v1,Conexy,dag,3,True,7,7,33346,29056,1690,7,11.67,0,,,,False,True,True,.tmp-build\hard-opt\r2g0\dag\Conexy-41803ade
+hard,control,OpenCode,dag,3,True,7,7,47921,40192,1404,7,32.78,0,,,,False,,True,.tmp-build\hard-opt\r2g0\dag\OpenCode-238607c4
+hard,control,OpenCode,cache,3,True,8,8,37946,30848,919,6,29.44,0,,,,False,,True,.tmp-build\hard-opt\r2g1\cache\OpenCode-9db318bf
+hard,v1,Conexy,cache,3,True,8,8,49736,38400,4309,9,19.11,0,,,,False,True,True,.tmp-build\hard-opt\r2g1\cache\Conexy-2be41126
+hard,v1,Conexy,stock,3,True,6,6,117833,99840,6438,16,30.84,0,,,,False,True,True,.tmp-build\hard-opt\r2g2\stock\Conexy-3d54dce8
+hard,control,OpenCode,stock,3,True,6,6,45732,38400,1021,7,22.44,0,,,,False,,True,.tmp-build\hard-opt\r2g2\stock\OpenCode-bfc444e6
+hard,v1,Conexy,csv,3,False,6,7,163183,145024,7632,19,38.56,0,,not ok 3 - case 2,,False,True,True,.tmp-build\hard-opt\r2g3\csv\Conexy-8ff82539
+hard,control,OpenCode,csv,3,False,6,7,47707,39805,1625,7,24.27,0,,not ok 1 - case 0,,False,,True,.tmp-build\hard-opt\r2g3\csv\OpenCode-875cb672
+hard,v2,Conexy,dag,1,False,6,7,42505,35840,2519,8,15.39,0,,not ok 1 - case 0,,False,True,True,.tmp-build\hard-final\r0g0\dag\Conexy-597e0ab2
+hard,v2,Conexy,cache,1,True,8,8,61620,49792,3705,11,24.5,0,['TypeError'],,,False,True,True,.tmp-build\hard-final\r0g1\cache\Conexy-c6900bbd
+hard,v2,Conexy,stock,1,True,6,6,331291,275584,24905,24,78.7,0,,,,False,True,True,.tmp-build\hard-final\r0g2\stock\Conexy-5c9dce03
+hard,v2,Conexy,csv,1,False,6,7,321906,157568,50682,11,105.66,0,,not ok 3 - case 2,,False,True,True,.tmp-build\hard-final\r0g3\csv\Conexy-caa31aca
+hard,v2,Conexy,dag,2,True,7,7,33413,29056,1616,7,11.9,0,,,,False,True,True,.tmp-build\hard-final\r1g0\dag\Conexy-7ba88a35
+hard,v2,Conexy,cache,2,True,8,8,33652,29312,1949,7,11.6,0,,,,False,True,True,.tmp-build\hard-final\r1g1\cache\Conexy-6c6ce218
+hard,v2,Conexy,stock,2,True,6,6,51373,44672,3238,9,16.72,0,,,,False,True,True,.tmp-build\hard-final\r1g2\stock\Conexy-e88ee1d6
+hard,v2,Conexy,csv,2,True,7,7,936967,606976,93175,19,197.31,0,,,,True,True,True,.tmp-build\hard-final\r1g3\csv\Conexy-9bd8a143
+hard,v2,Conexy,dag,3,True,7,7,33232,29056,1530,7,10.18,0,,,,False,True,True,.tmp-build\hard-final\r2g0\dag\Conexy-3a515d87
+hard,v2,Conexy,cache,3,True,8,8,41452,36224,2638,8,14.58,0,,,,False,True,True,.tmp-build\hard-final\r2g1\cache\Conexy-26c5acb5
+hard,v2,Conexy,stock,3,True,6,6,242186,205056,15451,19,48.52,0,,,,False,True,True,.tmp-build\hard-final\r2g2\stock\Conexy-64ecd380
+hard,v2,Conexy,csv,3,True,7,7,74765,66176,2950,12,18.14,0,,,,False,True,True,.tmp-build\hard-final\r2g3\csv\Conexy-4dbba486
+hard,v3,Conexy,dag,1,True,7,7,44808,36864,2442,9,14.31,0,,,,False,True,True,.tmp-build\verified\r0g0\dag\Conexy-2d9c8d65
+hard,v3,Conexy,cache,1,True,8,8,46217,38272,3495,9,16.73,0,,,,False,True,True,.tmp-build\verified\r0g1\cache\Conexy-52f28f1e
+hard,v3,Conexy,stock,1,False,5,6,59915,41088,10736,10,31.22,0,,not ok 3 - case 2,,False,True,True,.tmp-build\verified\r0g2\stock\Conexy-306d9c8d
+hard,v3,Conexy,csv,1,False,6,7,208119,176640,13436,26,51.8,0,,not ok 3 - case 2,,False,True,True,.tmp-build\verified\r0g3\csv\Conexy-fc9448c6
+hard,v3,Conexy,dag,2,True,7,7,36909,30976,1996,8,12.6,0,,,,False,True,True,.tmp-build\verified\r1g0\dag\Conexy-73913149
+hard,v3,Conexy,cache,2,True,8,8,61239,52352,3547,11,19.33,0,,,,False,True,True,.tmp-build\verified\r1g1\cache\Conexy-becb2470
+hard,v3,Conexy,stock,2,True,6,6,142414,111872,15349,18,50.59,0,,,,False,True,True,.tmp-build\verified\r1g2\stock\Conexy-fb02eaa6
+hard,v3,Conexy,csv,2,False,6,7,440383,210688,58789,12,126.82,0,,not ok 3 - case 2,,False,True,True,.tmp-build\verified\r1g3\csv\Conexy-33d48603
+hard,v3,Conexy,dag,3,True,7,7,37136,30720,2056,8,12.72,0,,,,False,True,True,.tmp-build\verified\r2g0\dag\Conexy-0d97ddad
+hard,v3,Conexy,cache,3,True,8,8,37544,30976,2662,8,14.85,0,,,,False,True,True,.tmp-build\verified\r2g1\cache\Conexy-3e90f286
+hard,v3,Conexy,stock,3,False,5,6,116824,97152,5967,18,31.92,0,,not ok 5 - case 4,,False,True,True,.tmp-build\verified\r2g2\stock\Conexy-00867f4d
+hard,v3,Conexy,csv,3,False,6,7,199494,151424,14449,21,50.24,0,,not ok 3 - case 2,,False,True,True,.tmp-build\verified\r2g3\csv\Conexy-693fc084
+hard,v4,Conexy,dag,1,True,7,7,30996,20224,1401,7,10.34,0,,,,False,True,True,.tmp-build\release-hard\r0g0\dag\Conexy-8ad61fe1
+hard,v4,Conexy,cache,1,True,8,8,24071,14080,1129,6,8.03,0,,,,False,True,True,.tmp-build\release-hard\r0g1\cache\Conexy-1dfc855a
+hard,v4,Conexy,stock,1,True,6,6,57587,42624,2109,12,19.27,0,,,,False,True,True,.tmp-build\release-hard\r0g2\stock\Conexy-3ff3e389
+hard,v4,Conexy,csv,1,True,7,7,28637,15232,2056,6,11.98,0,,,,False,True,True,.tmp-build\release-hard\r0g3\csv\Conexy-5805e234
+hard,v4,Conexy,dag,2,True,7,7,24471,19072,1143,6,9.55,0,,,,False,True,True,.tmp-build\release-hard\r1g0\dag\Conexy-7aecc9d8
+hard,v4,Conexy,cache,2,True,8,8,24052,19200,1094,6,9.46,0,,,,False,True,True,.tmp-build\release-hard\r1g1\cache\Conexy-7e3920a1
+hard,v4,Conexy,stock,2,False,5,6,50230,40448,2043,11,15.9,0,,not ok 2 - case 1,,False,True,True,.tmp-build\release-hard\r1g2\stock\Conexy-9a6d0d3a
+hard,v4,Conexy,csv,2,True,7,7,27470,19584,1903,6,9.87,0,,,,False,True,True,.tmp-build\release-hard\r1g3\csv\Conexy-23ff0d23
+hard,v4,Conexy,dag,3,True,7,7,24761,19328,1208,6,9.51,0,,,,False,True,True,.tmp-build\release-hard\r2g0\dag\Conexy-49cc8a72
+hard,v4,Conexy,cache,3,False,5,8,24110,19456,1104,6,9.27,0,,not ok 2 - case 1 / not ok 3 - case 2 / not ok 5 - case 4,,False,True,True,.tmp-build\release-hard\r2g1\cache\Conexy-26023492
+hard,v4,Conexy,stock,3,True,6,6,24486,19584,1160,6,8.55,0,,,,False,True,True,.tmp-build\release-hard\r2g2\stock\Conexy-1da5c221
+hard,v4,Conexy,csv,3,True,7,7,27342,19584,1918,6,11.37,0,,,,False,True,True,.tmp-build\release-hard\r2g3\csv\Conexy-3a6a863f
+hard,v5,Conexy,dag,1,True,7,7,24644,19200,1171,6,9.38,0,,,,False,True,True,.tmp-build\quality-hard\r0g0\dag\Conexy-bb7f5074
+hard,v5,Conexy,cache,1,True,8,8,35698,29952,1280,8,10.92,0,,,,False,True,True,.tmp-build\quality-hard\r0g1\cache\Conexy-87d6bfb1
+hard,v5,Conexy,stock,1,True,6,6,53729,41472,2679,11,19.09,0,,,,False,True,True,.tmp-build\quality-hard\r0g2\stock\Conexy-394e980c
+hard,v5,Conexy,csv,1,True,7,7,53514,45568,2783,9,18.19,0,,,,False,True,True,.tmp-build\quality-hard\r0g3\csv\Conexy-f7cacae8
+hard,v5,Conexy,dag,2,True,7,7,24226,19200,1070,6,8.3,0,,,,False,True,True,.tmp-build\quality-hard\r1g0\dag\Conexy-7820e9df
+hard,v5,Conexy,cache,2,True,8,8,24152,19584,1096,6,9.55,0,,,,False,True,True,.tmp-build\quality-hard\r1g1\cache\Conexy-d1484804
+hard,v5,Conexy,stock,2,True,6,6,76958,56576,10706,13,48.23,0,,,,False,True,True,.tmp-build\quality-hard\r1g2\stock\Conexy-56a3f205
+hard,v5,Conexy,csv,2,True,7,7,82627,63360,4214,13,25.28,0,,,,False,True,True,.tmp-build\quality-hard\r1g3\csv\Conexy-e388fea1
+hard,v5,Conexy,dag,3,True,7,7,31827,24832,1759,7,11.11,0,,,,False,True,True,.tmp-build\quality-hard\r2g0\dag\Conexy-a5408672
+hard,v5,Conexy,cache,3,True,8,8,55290,46464,1835,12,16.46,0,,,,False,True,True,.tmp-build\quality-hard\r2g1\cache\Conexy-775f1164
+hard,v5,Conexy,stock,3,True,6,6,72034,54784,10103,13,39.34,0,,,,False,True,True,.tmp-build\quality-hard\r2g2\stock\Conexy-454a24fd
+hard,v5,Conexy,csv,3,True,7,7,28007,19968,1903,6,10.86,0,,,,False,True,True,.tmp-build\quality-hard\r2g3\csv\Conexy-19e4b5e3
+extra,v2,Conexy,graph,1,False,0,6,979690,929536,21049,41,90.59,0,,no completed TAP report,,True,True,True,.tmp-build\extreme\r0g0\graph\Conexy-9f87283b
+extra,control,OpenCode,graph,1,True,6,6,46782,39040,1442,7,30.77,0,,,,False,,True,.tmp-build\extreme\r0g0\graph\OpenCode-91a297a0
+extra,v2,Conexy,mesh,1,True,6,6,121721,98688,7570,15,32.2,0,,,,False,True,True,.tmp-build\extreme\r0g1\mesh\Conexy-6b44e50b
+extra,control,OpenCode,mesh,1,True,6,6,47041,39168,1176,7,29.13,0,,,,False,,True,.tmp-build\extreme\r0g1\mesh\OpenCode-84a47363
+extra,v2,Conexy,codec,1,True,6,6,43540,36608,2744,8,14.73,0,,,,False,True,True,.tmp-build\extreme\r0g2\codec\Conexy-f80f00a3
+extra,control,OpenCode,codec,1,True,6,6,58174,49536,1814,8,28.81,0,,,,False,,True,.tmp-build\extreme\r0g2\codec\OpenCode-ba13e713
+extra,control,OpenCode,route,1,True,6,6,2525769,2438400,70146,61,280.17,0,,,,False,,True,.tmp-build\extreme\r0g3\route\OpenCode-b3910348
+extra,v2,Conexy,route,1,False,0,6,152895,123904,7982,18,41.08,0,,no completed TAP report,,False,True,True,.tmp-build\extreme\r0g3\route\Conexy-f9b86c6f
+extra,v2,Conexy,graph,2,True,6,6,161546,147840,5521,11,25.9,0,,,,False,True,True,.tmp-build\extreme\r1g0\graph\Conexy-8b941464
+extra,control,OpenCode,graph,2,True,6,6,47228,39424,1488,7,23.8,0,,,,False,,True,.tmp-build\extreme\r1g0\graph\OpenCode-8193d63e
+extra,v2,Conexy,mesh,2,True,6,6,74016,42496,3829,9,18.77,0,,,,False,True,True,.tmp-build\extreme\r1g1\mesh\Conexy-1e159b50
+extra,control,OpenCode,mesh,2,True,6,6,65312,56960,1496,9,49.57,0,,,,False,,True,.tmp-build\extreme\r1g1\mesh\OpenCode-a7d718bd
+extra,control,OpenCode,codec,2,False,3,6,46924,39424,1174,7,27.06,0,,not ok 1 - case 0 / not ok 4 - case 3 / not ok 5 - case 4,,False,,True,.tmp-build\extreme\r1g2\codec\OpenCode-ac343e68
+extra,v2,Conexy,codec,2,False,5,6,43868,37888,2891,8,15.84,0,,not ok 4 - case 3,,False,True,True,.tmp-build\extreme\r1g2\codec\Conexy-7edbd483
+extra,v2,Conexy,route,2,True,6,6,265402,204800,18843,20,65.69,0,,,,False,True,True,.tmp-build\extreme\r1g3\route\Conexy-2e9d89dd
+extra,control,OpenCode,route,2,False,0,6,75157,66432,1783,10,610.12,,,no completed TAP report,,False,,True,.tmp-build\extreme\r1g3\route\OpenCode-358c339d
+extra,v3,Conexy,graph,1,True,6,6,122931,112384,4275,9,22.3,0,,,,False,True,True,.tmp-build\extreme-final\r0g0\graph\Conexy-1fc27aa6
+extra,v3,Conexy,mesh,1,True,6,6,49789,39552,4257,9,19.09,0,,,,False,True,True,.tmp-build\extreme-final\r0g1\mesh\Conexy-94b15ae7
+extra,v3,Conexy,codec,1,False,5,6,56145,45440,4126,10,20.23,0,,not ok 4 - case 3,,False,True,True,.tmp-build\extreme-final\r0g2\codec\Conexy-6bcd989a
+extra,v3,Conexy,route,1,True,6,6,1006054,959232,26913,46,96.53,0,,,,True,True,True,.tmp-build\extreme-final\r0g3\route\Conexy-d8ccac48
+extra,v3,Conexy,graph,2,False,0,6,1014417,972416,19856,37,80.97,0,,no completed TAP report,,True,True,True,.tmp-build\extreme-final\r1g0\graph\Conexy-ebdf63d2
+extra,v3,Conexy,mesh,2,True,6,6,48379,39296,3474,9,17.6,0,,,,False,True,True,.tmp-build\extreme-final\r1g1\mesh\Conexy-82104a70
+extra,v3,Conexy,codec,2,False,3,6,214989,183040,9634,25,45.54,0,,not ok 1 - case 0 / not ok 4 - case 3 / not ok 5 - case 4,,False,True,True,.tmp-build\extreme-final\r1g2\codec\Conexy-012c062d
+extra,v3,Conexy,route,2,True,6,6,224730,180352,14800,21,75.61,0,,,,False,True,True,.tmp-build\extreme-final\r1g3\route\Conexy-a7703de7
+extra,v3b,Conexy,graph,1,True,6,6,167841,157056,4559,12,25.01,0,,,,False,True,True,.tmp-build\release-extra\r0g0\graph\Conexy-f262ac9a
+extra,v3b,Conexy,mesh,1,True,6,6,55165,45568,3459,10,18.02,0,,,,False,True,True,.tmp-build\release-extra\r0g1\mesh\Conexy-a81596b0
+extra,v3b,Conexy,codec,1,True,6,6,77650,59520,6630,12,28.64,0,,,,False,True,True,.tmp-build\release-extra\r0g2\codec\Conexy-ccec4380
+extra,v3b,Conexy,route,1,False,5,6,985536,900352,61916,32,185.75,0,,not ok 2 - case 1,,True,True,True,.tmp-build\release-extra\r0g3\route\Conexy-796aff23
+extra,v3b,Conexy,graph,2,True,6,6,189632,177408,5079,13,28.43,0,,,,False,True,True,.tmp-build\release-extra\r1g0\graph\Conexy-e3798fdf
+extra,v3b,Conexy,mesh,2,True,6,6,87870,68480,6845,13,29.1,0,,,,False,True,True,.tmp-build\release-extra\r1g1\mesh\Conexy-d8d937fd
+extra,v3b,Conexy,codec,2,True,6,6,113518,91008,8174,16,43.07,0,,,,False,True,True,.tmp-build\release-extra\r1g2\codec\Conexy-2ee084d0
+extra,v3b,Conexy,route,2,False,0,6,176560,141696,10220,19,46.79,0,,no completed TAP report,,False,True,True,.tmp-build\release-extra\r1g3\route\Conexy-977f9094
+extra,v3c,Conexy,graph,1,True,6,6,104122,94848,3732,8,20.62,0,,,,False,True,True,.tmp-build\quality-extra\r0g0\graph\Conexy-5a7aaf61
+extra,v3c,Conexy,mesh,1,True,6,6,84060,67840,5463,14,29.98,0,,,,False,True,True,.tmp-build\quality-extra\r0g1\mesh\Conexy-252ae61d
+extra,v3c,Conexy,codec,1,False,5,6,231238,193152,11749,23,55.22,0,,not ok 4 - case 3,,False,True,True,.tmp-build\quality-extra\r0g2\codec\Conexy-fd5053c1
+extra,v3c,Conexy,route,1,True,6,6,220390,184320,11025,22,142.09,0,,,,False,True,True,.tmp-build\quality-extra\r0g3\route\Conexy-f64c33b4
+extra,v3c,Conexy,graph,2,False,0,6,984207,955136,13713,42,79.82,0,,no completed TAP report,,True,True,True,.tmp-build\quality-extra\r1g0\graph\Conexy-e0aa4929
+extra,v3c,Conexy,mesh,2,True,6,6,48063,39296,3144,9,16.19,0,,,,False,True,True,.tmp-build\quality-extra\r1g1\mesh\Conexy-987c0142
+extra,v3c,Conexy,codec,2,True,6,6,50319,39808,3769,9,18.11,0,,,,False,True,True,.tmp-build\quality-extra\r1g2\codec\Conexy-d79d1089
+extra,v3c,Conexy,route,2,False,1,6,1011924,968192,13112,53,86.69,0,,not ok 2 - case 1 / not ok 3 - case 2 / not ok 4 - case 3 / not ok 5 - case 4 / not ok 6 - case 0,,True,True,True,.tmp-build\quality-extra\r1g3\route\Conexy-bcbe4f0c
+extra,v5,Conexy,graph,1,True,6,6,71091,52992,3869,12,20.92,0,,,,False,True,True,.tmp-build\confirmed-extra\r0g0\graph\Conexy-95cc4204
+extra,v5,Conexy,mesh,1,True,6,6,33049,24704,1612,7,11.06,0,,,,False,True,True,.tmp-build\confirmed-extra\r0g1\mesh\Conexy-15b0d00b
+extra,v5,Conexy,codec,1,True,6,6,26033,18816,1429,6,9.4,0,,,,False,True,True,.tmp-build\confirmed-extra\r0g2\codec\Conexy-0c3af825
+extra,v5,Conexy,route,1,True,6,6,1004831,918912,53767,37,155.64,0,,,,True,True,True,.tmp-build\confirmed-extra\r0g3\route\Conexy-d30fe82c
+extra,v5,Conexy,graph,2,False,4,6,64321,51200,2737,12,20.26,0,,not ok 1 - case 0 / not ok 4 - case 3,,False,True,True,.tmp-build\confirmed-extra\r1g0\graph\Conexy-2b434e03
+extra,v5,Conexy,mesh,2,True,6,6,32961,26112,1578,7,10.99,0,,,,False,True,True,.tmp-build\confirmed-extra\r1g1\mesh\Conexy-b66f8cfe
+extra,v5,Conexy,codec,2,True,6,6,32453,25856,1624,7,10.69,0,,,,False,True,True,.tmp-build\confirmed-extra\r1g2\codec\Conexy-93236749
+extra,v5,Conexy,route,2,True,6,6,70082,55296,4337,12,25.08,0,,,,False,True,True,.tmp-build\confirmed-extra\r1g3\route\Conexy-305c79d2

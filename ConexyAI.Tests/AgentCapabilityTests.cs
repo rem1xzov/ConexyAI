@@ -48,6 +48,8 @@ internal static class AgentCapabilityTests
         TestRegistry.Add("agent web: the guard, fetcher and vision service resolve from DI", WebServicesResolveFromDiAsync);
         TestRegistry.Add("agent chats: search_user_chats stays inside the user's own other chats", ChatSearchIsScopedAsync);
         TestRegistry.Add("agent chats: search_user_chats on PostgreSQL (ILIKE, Cyrillic case, literal wildcards)", ChatSearchOnPostgresAsync, PostgresSkipReason);
+        TestRegistry.Add("harness: renamed diagnostics end with a report", DiagnosticReportAsync);
+        TestRegistry.Add("harness: raw cached usage stops a run without extra requests", CachedBudgetAsync);
         TestRegistry.Add("agent self-correction: build/test commands are recognised, masked exit codes are read from the output", VerificationCommandsAsync);
         TestRegistry.Add("agent self-correction: a red build is sent back, then the run ends honestly", SelfCorrectionBudgetAsync);
         TestRegistry.Add("agent self-correction: the step cap publishes the same failed check without extra model calls", RedAtStepCapAsync);
@@ -720,6 +722,36 @@ internal static class AgentCapabilityTests
         {
             DeleteDir(root);
         }
+    }
+
+    private static async Task DiagnosticReportAsync()
+    {
+        var root = CreateTempRoot();
+        try
+        {
+            var bash = new ScriptedBashService(_ => new BashToolResult { Success = true, ExitCode = 0, Output = "start\nlater" });
+            var turns = Enumerable.Range(1, 8).Select(n => Turn(Call($"c{n}", "bash",
+                System.Text.Json.JsonSerializer.Serialize(new { command = $"node tmp_check2.js > o{n}.txt", description = "Check" }))));
+            var llm = new ScriptLlm(turns.Append(Text("Partial results")).ToArray());
+            var (runner, job, context) = CreateRunner(root, llm, new RecordingHubContext(), bash: bash);
+            var result = await runner.RunLoopAsync(job, context, Guard());
+            Assert(bash.Commands.Count == 4 && llm.Requests.Count == 9 && result.Contains("Partial results"),
+                $"commands={bash.Commands.Count}, turns={llm.Requests.Count}, result={result}");
+        }
+        finally { DeleteDir(root); }
+    }
+
+    private static async Task CachedBudgetAsync()
+    {
+        var root = CreateTempRoot();
+        try
+        {
+            var llm = new ScriptLlm(Turn(Call("c", "workspace_list_files", "{}"))) { CachedTokens = 1_000_000 };
+            var (runner, job, context) = CreateRunner(root, llm, new RecordingHubContext());
+            var result = await runner.RunLoopAsync(job, context, Guard());
+            Assert(llm.Requests.Count == 1 && result.Contains("бюджет токенов запуска"), result);
+        }
+        finally { DeleteDir(root); }
     }
 
     private static async Task RedAtStepCapAsync()
@@ -1936,6 +1968,8 @@ internal static class AgentCapabilityTests
     {
         private readonly List<(List<LlmToolCall>? Calls, string? Text)> _turns;
 
+        public int CachedTokens { get; init; }
+
         public ScriptLlm(params (List<LlmToolCall>? Calls, string? Text)[] turns)
         {
             _turns = turns.ToList();
@@ -1983,7 +2017,7 @@ internal static class AgentCapabilityTests
             var turn = _turns[Math.Min(Requests.Count - 1, _turns.Count - 1)];
             var finish = Requests.Count - 1 < FinishReasons.Count ? FinishReasons[Requests.Count - 1] : null;
             if (turn.Calls is not null)
-                yield return new StreamDelta(ToolCalls: turn.Calls, FinishReason: finish);
+                yield return new StreamDelta(ToolCalls: turn.Calls, FinishReason: finish, Usage: CachedTokens > 0 ? new LlmTokenUsage(CachedInput: CachedTokens) : null);
             else
                 yield return new StreamDelta(Content: turn.Text, FinishReason: finish);
         }

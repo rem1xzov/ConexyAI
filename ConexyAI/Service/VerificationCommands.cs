@@ -63,6 +63,7 @@ public static class VerificationCommands
         new(new Regex(@"^msbuild\b", Options), (_, _) => "dotnet:build"),
         new(new Regex(@"^(?:npm|pnpm|yarn|bun)\s+(?:run(?:-script)?\s+)?([a-z0-9][\w:.\-]*)", Options), (m, _) => JsScript(m.Groups[1].Value)),
         new(new Regex(@"^(?:tsc|vue-tsc|svelte-check)\b", Options), (_, _) => "js:typecheck"),
+        new(new Regex(@"^node(?:\.exe)?\s+--test(?:\s|$)", Options), (_, _) => "js:test"),
         new(new Regex(@"^(?:vitest|jest|mocha|ava|karma|cypress\s+run|playwright\s+test)\b", Options), (_, _) => "js:test"),
         new(new Regex(@"^(?:eslint|stylelint|oxlint|biome\s+(?:check|lint|ci)|prettier\s+(?:--check|-c))\b", Options), (_, _) => "js:lint"),
         new(new Regex(@"^(?:(?:vite|next|nuxt|nuxi|astro|remix|ng|react-scripts|vue-cli-service)\s+build|webpack|rollup|parcel\s+build)\b", Options), (_, _) => "js:build"),

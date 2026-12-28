@@ -77,6 +77,8 @@ public static class HubEvents
     public const string SetDeviceControl = "SetDeviceControl";
     /// <summary>server-to-client event; payload: anonymous {}; clients: desktop; scopeId: no.</summary>
     public const string SwitchToConsole = "SwitchToConsole";
+    /// <summary>server-to-client event; payload: (Guid taskId, string? protectedNames); clients: desktop; scopeId: no.</summary>
+    public const string TaskDiagnostics = "TaskDiagnostics";
     /// <summary>server-to-client event; payload: TerminalOutputEvent; clients: web; scopeId: yes.</summary>
     public const string TerminalOutput = "TerminalOutput";
     /// <summary>server-to-client event; payload: TodoUpdateEvent; clients: web; scopeId: yes.</summary>

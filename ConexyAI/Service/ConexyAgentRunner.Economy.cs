@@ -33,7 +33,7 @@ public partial class ConexyAgentRunner
         j.ModelType == ConexyModelType.ConexyCoder && !j.UseDevice && !j.UsePhone && !j.Orchestra &&
         j.GoalId == null && !j.PodDelegation && j.Attachments is not { Count: > 0 } &&
         j.McpServers is not { Count: > 0 } && j.GitHubRepo == null &&
-        !Regex.IsMatch(j.Prompt, @"https?://|github|сайт|браузер|презентац|документ|игр[ауые]|дизайн|frontend|web.?app|\bui\b|скриншот|\.pdf|\.docx|\.xlsx|\.pptx|деплой", RegexOptions.IgnoreCase) &&
+        !Regex.IsMatch(j.Prompt, @"https?://|github|сайт|браузер|презентац|документ|\bигр[ауые]|дизайн|frontend|web.?app|\bui\b|скриншот|\.pdf|\.docx|\.xlsx|\.pptx|деплой", RegexOptions.IgnoreCase) &&
         Regex.IsMatch(j.Prompt, @"\.(?:[cm]?js|tsx?|jsx|cs|py|rb|go|rs|java|cpp|php|kt|sql)\b|\b(?:cli|api|код|рефакторинг|тесты|функци[яию]|метод|баг|bug|refactor|backend|unit tests?)\b", RegexOptions.IgnoreCase);
 
     internal static string ReduceCodePrompt(string system)
