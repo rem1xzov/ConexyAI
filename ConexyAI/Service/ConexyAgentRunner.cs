@@ -1975,6 +1975,8 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         // LOOP_GUARD: защита от зацикливания живёт ровно один прогон — на следующий запуск состояние
         // не переносится (петля — свойство конкретной задачи).
         var loopGuard = new AgentLoopGuard();
+        var repairGuard = new RepairRecovery();
+        string? RecoveryRoot() => job.UseDevice ? null : _workspaceService.GetTaskWorkspacePathIfExists(chatId);
         // SCREEN_LOOP: состояние петли снимков тоже не переносится между прогонами — иначе «защёлка»
         // прошлого хода отклоняла бы первый же снимок новой задачи.
         _computerGuard.Reset();
@@ -2077,6 +2079,9 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
             messages.Add(new ChatMessage("system", "Продолжи после рестарта. Сверь файлы и проверки. Не повторяй выполненные операции."));
         }
         var restartSafe = _restart != null && _hooks == null && job.RestartSummary == null && AgentRestartStore.Eligible(job);
+        var boundary = focused && _auditEnabled && BoundaryCheck.Applies(job.Prompt) ? new BoundaryCheck() : null;
+        if (boundary != null && BoundaryCheck.Review(job.Prompt) is { } review)
+            messages.Add(new ChatMessage("system", review));
         var runStart = messages.Count;
 
         var stepLimit = _maxIterations;
@@ -2244,7 +2249,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
             {
                 // A printed tool call is neither a result nor an instruction to reopen tools.
                 // Keep the factual verification status and let the normal auditor inspect the source.
-                answerText = "Изменения внесены. Запрошенная проверка прошла. Дополнительный вызов инструмента не выполнялся.";
+                answerText = boundary?.Note != null ? "Внесены изменения. Сведения о проверках приведены ниже." : "Изменения внесены. Запрошенная проверка прошла. Дополнительный вызов инструмента не выполнялся.";
                 responseMessage = responseMessage with { Content = answerText, ToolCalls = null };
             }
             var noToolCalls = responseMessage.ToolCalls is null || responseMessage.ToolCalls.Count == 0;
@@ -2772,7 +2777,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                 var turnNotes = new[]
                 {
                     deliverableNote, coverageNote, verificationNote, answerIntegrityNote, naturalTokenNote, planIncompleteNote,
-                    incompleteWorkNote, unverifiedClaimNote, runNotCheckedNote, noEditNote, completionNote,
+                    incompleteWorkNote, unverifiedClaimNote, runNotCheckedNote, noEditNote, completionNote, boundary?.Note,
                 };
 
                 await SendAgentStatusAsync(taskId, "idle", buildHealth.IsRed ? "Проверка не пройдена" : "Готово", ct: ct);
@@ -2903,8 +2908,21 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                 }
                 // TOOL_PIPELINE: гейты идут в фиксированном порядке и только отказывают: план/команда/чтение
                 // проверяются до выполнения, затем общий конвейер (страж цикла + страж экрана).
-                var refusal = planRefusal ?? teamRefusal ?? readRefusal
+                var refusal = (repairGuard.Exhausted || repairGuard.Diagnose && AgentLoopGuard.IsEditTool(toolName) && !isReadCall
+                    ? "Repair paused. Inspect the current source before editing." : null) ?? planRefusal ?? teamRefusal ?? readRefusal
                     ?? (toolAllowed ? toolGates.Refuse(toolName, toolCall.Function.Arguments) : null);
+
+                if (refusal == null && toolAllowed && toolName is "bash" or "terminal_exec" &&
+                    boundary is { Active: true } or { Closed: true })
+                {
+                    if (boundary.Active && toolCall.Function.Arguments.Length > 1600)
+                    {
+                        boundary.RejectOversize();
+                        refusal = "Optional diagnostic too long. Use a single small assertion or finish.";
+                    }
+                    else if (boundary.Refuse(ReadCommandArgument(toolCall)))
+                        refusal = "No repeat on unchanged code or after two checks. Summarize unresolved issues.";
+                }
 
                 // SCOPE_GUARD: операционный запрос («запусти/покажи») не разрешает правки файлов —
                 // именно из-за этого запуск проекта превращался в рефакторинг проекта.
@@ -2979,6 +2997,13 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                 // улетало из RunLoopAsync в воркер: задача падала в Failed на полуслове, вместо того
                 // чтобы отдать модели обычную ошибку инструмента. Теперь через этот try/catch идёт
                 // ЛЮБОЙ инструмент, и ни один из них не может прервать прогон исключением.
+                var repairEdit = toolAllowed && refusal == null && !isReadCall && AgentLoopGuard.IsEditTool(toolName);
+                if (repairEdit)
+                {
+                    var paths = new HashSet<string>();
+                    RecordToolEffect(toolCall, paths, []);
+                    repairGuard.BeforeEdit(RecoveryRoot(), paths.Count == 1 ? paths.Single() : null);
+                }
                 var capture = !job.UseDevice && toolAllowed && refusal == null
                     ? diagnostics.Before(_workspaceService.GetTaskWorkspacePathIfExists(chatId), toolName, toolCall.Function.Arguments)
                     : null;
@@ -3039,6 +3064,16 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                 {
                     if (!result.IsError)
                     {
+                        if (repairEdit)
+                        {
+                            if (repairGuard.Edited() is { } cycleHint)
+                            {
+                                repeatHints.Add(cycleHint);
+                                loopGuard.ResetForRepair();
+                            }
+                            boundary?.Edited();
+                        }
+                        if (isReadCall && toolName is "file_read" or "str_replace_editor") repairGuard.Inspected();
                         if (job.UseDevice && AgentLoopGuard.IsEditTool(toolName))
                         {
                             var targets = new HashSet<string>();
@@ -3151,11 +3186,35 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                 // SPILL/PRUNE: большой вывод целиком в контекст не идёт — превью + файл (см. ToolResultSpill).
                 var toolContent = ToolResultSpill.Apply(
                     toolName, result.Output, _workspaceService.GetTaskWorkspacePathIfExists(chatId), taskId);
+                if (boundary?.Active == true && toolName is "bash" or "terminal_exec" && toolContent.Length > 1200)
+                    toolContent = toolContent[..700] + "\n…\n" + toolContent[^450..];
                 messages.Add(new ChatMessage(
                     Role: "tool",
                     Content: memory.Record(toolName, toolCall.Function.Arguments, toolContent, result.IsError, messages, step),
                     ToolCallId: toolCall.Id
                 ));
+
+                if (toolAllowed && result.CommandExecuted)
+                {
+                    if (buildHealth.IsGreen && toolName is "bash" or "terminal_exec")
+                        boundary?.Observe(ReadCommandArgument(toolCall), !result.IsError, result.Output);
+                    var check = toolName switch
+                    {
+                        "run_tests" or "get_diagnostics" => ReadVerificationOutcome(toolName, result.Output),
+                        "bash" or "terminal_exec" when ReadCommandArgument(toolCall) is { } cmd &&
+                            VerificationCommands.Classify(cmd) is { ExitCodeMasked: false }
+                            => (Command: cmd, Succeeded: !result.IsError),
+                        _ => null
+                    };
+                    if (check is { } actual &&
+                        repairGuard.Check(RecoveryRoot(), actual.Command, actual.Succeeded, result.Output, rawTokens) is { } repairHint)
+                    {
+                        readBack.Clear();
+                        loopGuard.ResetForRepair();
+                        repeatHints.Add(repairHint);
+                        await group.SendAsync(HubEvents.OnLog, "[Repair] " + repairHint, ct);
+                    }
+                }
 
                 // SELF_CORRECTION: only a command that actually ran can turn the build red or green
                 // (a refused, unconfirmed or sandbox-less command says nothing about the code).
@@ -3247,12 +3306,30 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
 
             // L9: images of this batch, after every tool result of the assistant turn.
             messages.AddRange(batchImages);
+            if (repairGuard.Exhausted) break;
+            if (boundary?.StopRepeating == true)
+            {
+                safetyStop = "Остановлены повторные запросы исчерпанной дополнительной проверки.";
+                break;
+            }
             // SCREEN_HISTORY: держим в истории только последние снимки — иначе data-URL PNG копятся.
             _screenshotHistory.Prune(messages, batchImages, job.Prompt);
 
             // REPEAT_REMINDER: подсказки по повтору того же действия — после всех tool-результатов,
             // чтобы не разрывать пары assistant(tool_calls) → tool(result).
-            if (requestedTestPassed && _auditEnabled && !planWritten && changedFiles.Count > 0 &&
+            if (boundary != null && buildHealth.IsGreen && boundary.FinishBatch())
+            {
+                summarizeVerified = true;
+                messages.Add(new ChatMessage("system",
+                    "Diagnostic budget complete. Summarize actual results now. State any unresolved mismatch and any edits not retested."));
+            }
+            else if (boundary != null && (requestedTestPassed || boundary.Active) && changedFiles.Count > 0 && buildHealth.IsGreen &&
+                !buildHealth.NoTestsFound && !probes.Exhausted && step < stepLimit &&
+                boundary.Offer(rawTokens) is { } boundaryHint)
+            {
+                messages.Add(new ChatMessage("system", boundaryHint));
+            }
+            else if (requestedTestPassed && boundary?.Note == null && _auditEnabled && !planWritten && changedFiles.Count > 0 &&
                 buildHealth.IsGreen && !buildHealth.NoTestsFound && completionGuard.Inspect().Count == 0)
             {
                 // One tool-free answer turn. Normal completion gates and independent review
@@ -3451,7 +3528,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
 
         _logger.LogWarning(
             "Agent loop stopped early: reason={Reason} step={Step}/{Max} consecutiveToolFailures={Consecutive} totalToolFailures={Total} selfCorrections={Corrections} red={Red} auditReworks={Reworks} changedFiles={Files}",
-            tokenBudgetExceeded ? "token_limit_exceeded" : toolBudgetExhausted ? "tool-failure-budget" : "iteration-cap",
+            boundary?.StopRepeating == true ? "probe-repeat" : repairGuard.Exhausted ? "repair-limit" : tokenBudgetExceeded ? "token_limit_exceeded" : toolBudgetExhausted ? "tool-failure-budget" : "iteration-cap",
             completedSteps, stepLimit, consecutiveToolFailures, totalToolFailures, selfCorrections, buildHealth.IsRed, auditReworks, changedFiles.Count);
 
         // A project must not treat a failed series of tool calls as a completed deliverable.
@@ -3521,12 +3598,14 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         }
         // TOKEN_SOFT_LIMIT: изменено 2026-10-06 — прогон больше НЕ обрывается на лимите, поэтому
         // приписка сообщает, что задача всё же доведена до конца.
-        var tokenLimitNote = tokenBudgetExceeded ? BudgetNote() : null;
+        var tokenLimitNote = repairGuard.Exhausted
+            ? "Automatic repairs stopped after repeated failed checks. The final state is not verified."
+            : tokenBudgetExceeded ? BudgetNote() : null;
         var stopIntegrityNote = BuildToolIntegrityNote(executedToolCounts, toolFailureCounts, accumulated, _localGitCalls, _localGitFailures);
         // COMPLETION_GUARD: прогон оборван пределом шагов или бюджетом ошибок, а улики остались —
         // приписка не даёт выдать это за подтверждённый результат.
         var stopCompletionNote = AgentCompletionGuard.BuildNote(completionGuard.Inspect());
-        var note = JoinNotes(deliverableNote, coverageNote, safetyStop, tokenLimitNote, stillFailing, stopIntegrityNote, stopCompletionNote);
+        var note = JoinNotes(deliverableNote, coverageNote, safetyStop, tokenLimitNote, stillFailing, stopIntegrityNote, stopCompletionNote, boundary?.Note);
         if (note is not null)
         {
             await StreamNoteAsync(group, accumulated, note, ct);
@@ -3534,11 +3613,11 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
 
         // AGENT_HOOKS: прогон завершился аварийно (бюджет ошибок инструментов) или перерасходовал
         // лимит токенов — даём хуку on_error шанс, затем after_task (оба best-effort).
-        if (_hooks is not null && (toolBudgetExhausted || tokenBudgetExceeded))
+        if (_hooks is not null && (repairGuard.Exhausted || toolBudgetExhausted || tokenBudgetExceeded))
         {
             var values = HookValues(chatId, "on_error");
             values["tool"] = "agent";
-            values["error"] = tokenBudgetExceeded ? "token_limit_exceeded" : "tool_failure_budget";
+            values["error"] = repairGuard.Exhausted ? "repair-limit" : tokenBudgetExceeded ? "token_limit_exceeded" : "tool_failure_budget";
             await RunHooksAsync(taskId, chatId, "on_error", values, null, ct);
         }
         await RunHooksAsync(taskId, chatId, "after_task", HookValues(chatId, "after_task"), null, ct);
