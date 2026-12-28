@@ -1,0 +1,22 @@
+const fs=require('fs'),http=require('http'),{chromium}=require('playwright-core');
+let s=http.createServer((r,w)=>{let f='../frontend/dist'+(r.url=='/'?'/index.html':r.url.split('?')[0]);if(!fs.existsSync(f)){w.writeHead(404);return w.end()}w.setHeader('content-type',f.endsWith('.js')?'text/javascript':f.endsWith('.css')?'text/css':f.endsWith('.svg')?'image/svg+xml':'text/html');w.end(fs.readFileSync(f))}).listen(39517,'127.0.0.1');
+;(async()=>{let b=await chromium.launch({channel:'chrome'}),p=await b.newPage({locale:'ru-RU',colorScheme:'dark',viewport:{width:414,height:736},deviceScaleFactor:2.61,isMobile:true,hasTouch:true});
+await p.route('**/*',r=>{let u=new URL(r.request().url()),a=u.pathname;if(u.hostname!='127.0.0.1')return r.abort();if(!a.startsWith('/api/'))return r.continue();if(a.endsWith("/usage"))return r.fulfill({status:404});return r.fulfill({json:a.endsWith('/session')?{token:'demo',expiresAtUtc:'2032-01-01T00:00:00Z'}:a.endsWith('/me')?{email:'demo@example.org',displayName:'Conexy',tier:'Pro',isAdmin:false}:[]})});
+p.setDefaultTimeout(2000);await p.routeWebSocket(/.*/,ws=>ws.onMessage(m=>{if(String(m).includes("protocol"))ws.send("{}\x1e")}));await p.goto('http://127.0.0.1:39517');let pause=t=>p.waitForTimeout(t);await pause(1400);await p.addStyleTag({content:".conn-banner{display:none!important}"});
+const {createCanvas,loadImage}=require('@napi-rs/canvas'),ff=require('ffmpeg-static'),{spawn}=require('child_process');
+let a=createCanvas(1080,1920),c=a.getContext('2d'),proc,id,frames;
+async function start(n){id=n;frames=0;proc=spawn(ff,('-loglevel error -y -f rawvideo -pix_fmt rgba -s 1080x1920 -r 12 -i pipe:0 -f s16le -ar 48000 -ac 1 -i beat.raw -t 12 -af afade=t=out:st=11:d=1,volume=0.45 -c:v libx264 -threads 5 -preset veryfast -crf 16 -pix_fmt yuv420p -c:a aac -movflags +faststart Conexy-'+n+'.mp4').split(' '),{stdio:['pipe','inherit','inherit']})}
+async function take(label,num,point){
+let img=await loadImage(await p.screenshot({type:'png'}));
+c.fillStyle='#19191c';c.fillRect(0,0,1080,1920);
+c.fillStyle='white';c.font='bold 54px Arial';c.fillText(label,74,175,920);
+c.drawImage(img,126,244,828,1472);
+c.font='bold 43px Arial';c.fillStyle='#eba7bc';c.fillText('conexyai.ru',126,1790);
+for(let f=0;f<num;f++){c.save();if(point&&f>=num-4){c.strokeStyle='#ffabc6';c.lineWidth=5;c.beginPath();c.arc(126+2*point[0],244+2*point[1],26+5*(f-num+4),0,7);c.stroke()}
+if(!proc.stdin.write(a.data()))await new Promise(r=>proc.stdin.once('drain',r));c.restore();frames++}
+}
+async function finish(){console.log(id,frames);let done=new Promise(r=>proc.on('close',r));proc.stdin.end();await done}
+async function tap(x,y){await p.touchscreen.tap(x,y);await pause(380)}
+async function write(msg,label){await tap(95,650);for(let part of msg.match(/.{1,4}/gu)){await p.keyboard.insertText(part);await take(label,2)}await take(label,144-frames)}
+await start(2);await take('Как приложить код к вопросу?',28,[45,695]);await tap(45,695);await take('Выбираю «Импортировать код»',35,[145,631]);let fc=p.waitForEvent('filechooser');await tap(145,631);let chooser=await fc;console.log(await chooser.element().getAttribute('accept'));await chooser.setFiles({name:'price.js',mimeType:'text/javascript',buffer:Buffer.from('function total(items) {\n  return items.reduce((sum, item) => sum + item.price, 0);\n}')});await pause(720);console.log((await p.locator('body').innerText()).slice(-400));await p.screenshot({path:'file.png',scale:'css'});await take('Прикрепляю price.js',23);await write('Что вернёт total для пустого массива?','Задаю вопрос по функции total');await finish();await b.close();s.close()})().catch(e=>{console.error(e);process.exit(1)})
+

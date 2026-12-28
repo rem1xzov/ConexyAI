@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F3EBDD">
+<title>ИГЛА — виниловый магазин</title>
+<style>
+  :root{
+    --cream:#F3EBDD;
+    --cream-2:#E9DFCC;
+    --ink:#17130F;
+    --ink-soft:#5B5247;
+    --orange:#F26A1B;
+    --orange-deep:#D9530C;
+    --line:rgba(23,19,15,.14);
+    --radius:22px;
+    --pad:20px;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--cream);
+    color:var(--ink);
+    font-family:"Helvetica Neue",Helvetica,Arial,"Segoe UI",system-ui,sans-serif;
+    font-size:16px;
+    line-height:1.35;
+    -webkit-font-smoothing:antialiased;
+    overflow-x:hidden;
+  }
+  body::before{
+    content:"";
+    position:fixed;inset:0;pointer-events:none;z-index:0;
+    background:
+      radial-gradient(120% 60% at 50% 0%, rgba(255,255,255,.55), transparent 60%),
+      radial-gradient(90% 50% at 50% 100%, rgba(23,19,15,.06), transparent 70%);
+  }
+  .wrap{position:relative;z-index:1;max-width:520px;margin:0 auto;padding:0 var(--pad) 120px}
+
+  /* ---------- HEADER ---------- */
+  header{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:18px 0 10px;
+  }
+  .logo{
+    font-weight:900;font-size:30px;letter-spacing:-.04em;line-height:1;
+    display:flex;align-items:center;gap:8px;
+  }
+  .logo .dot{
+    width:12px;height:12px;border-radius:50%;background:var(--orange);
+    box-shadow:0 0 0 3px rgba(242,106,27,.22);
+  }
+  .cart-btn{
+    position:relative;border:2px solid var(--ink);background:transparent;
+    color:var(--ink);font:inherit;font-weight:800;font-size:13px;
+    padding:9px 14px;border-radius:999px;cursor:pointer;
+    display:flex;align-items:center;gap:8px;
+    transition:background .18s,color .18s,transform .12s;
+  }
+  .cart-btn:active{transform:scale(.96)}
+  .cart-btn.has-items{background:var(--ink);color:var(--cream)}
+  .cart-count{
+    min-width:20px;height:20px;padding:0 5px;border-radius:999px;
+    background:var(--orange);color:#fff;font-size:12px;font-weight:900;
+    display:grid;place-items:center;line-height:1;
+  }
+
+  /* ---------- HERO / TURNTABLE ---------- */
+  .hero{padding:6px 0 4px;text-align:center}
+  .kicker{
+    font-size:11px;font-weight:800;letter-spacing:.22em;text-transform:uppercase;
+    color:var(--ink-soft);margin:0 0 4px;
+  }
+  h1{
+    font-size:clamp(38px,13vw,58px);line-height:.92;letter-spacing:-.045em;
+    font-weight:900;margin:0 0 14px;text-transform:uppercase;
+  }
+  h1 em{font-style:normal;color:var(--orange)}
+
+  .stage{
+    position:relative;width:min(86vw,360px);aspect-ratio:1;margin:0 auto 6px;
+    display:grid;place-items:center;
+  }
+  .stage::after{ /* soft floor shadow */
+    content:"";position:absolute;left:8%;right:8%;bottom:-2%;height:14%;
+    background:radial-gradient(50% 50% at 50% 50%, rgba(23,19,15,.28), transparent 70%);
+    filter:blur(6px);z-index:0;
+  }
+  .platter{
+    position:relative;width:100%;height:100%;border-radius:50%;
+    background:
+      radial-gradient(circle at 50% 50%, #2a2622 0 30%, #14110e 31% 100%);
+    box-shadow:
+      0 18px 40px rgba(23,19,15,.35),
+      inset 0 0 0 6px #0d0b09,
+      inset 0 0 0 8px #2b2622;
+    z-index:1;
+  }
+  .vinyl{
+    position:absolute;inset:5%;border-radius:50%;
+    background:
+      repeating-radial-gradient(circle at 50% 50%,
+        #0b0a09 0 1.2px,
+        #1c1916 1.2px 2.4px,
+        #0b0a09 2.4px 3.6px);
+    box-shadow:inset 0 0 30px rgba(0,0,0,.9);
+    animation:spin 6s linear infinite;
+    animation-play-state:paused;
+    will-change:transform;
+  }
+  .vinyl.playing{animation-play-state:running}
+  .vinyl::before{ /* sheen */
+    content:"";position:absolute;inset:0;border-radius:50%;
+    background:
+      conic-gradient(from 20deg,
+        rgba(255,255,255,0) 0deg,
+        rgba(255,255,255,.16) 28deg,
+        rgba(255,255,255,0) 60deg,
+        rgba(255,255,255,0) 180deg,
+        rgba(255,255,255,.12) 208deg,
+        rgba(255,255,255,0) 240deg);
+    mix-blend-mode:screen;
+  }
+  .vinyl::after{ /* groove highlight ring */
+    content:"";position:absolute;inset:14%;border-radius:50%;
+    border:1px solid rgba(255,255,255,.06);
+  }
+  .label{
+    position:absolute;inset:31%;border-radius:50%;
+    background:radial-gradient(circle at 50% 40%, #ff8a3d, var(--orange) 55%, var(--orange-deep));
+    box-shadow:inset 0 0 0 2px rgba(0,0,0,.18), 0 0 0 3px #0b0a09;
+    display:grid;place-items:center;text-align:center;
+    color:#fff;overflow:hidden;
+  }
+  .label .lbl-top{
+    position:absolute;top:14%;left:0;right:0;
+    font-size:9px;font-weight:900;letter-spacing:.18em;text-transform:uppercase;
+    opacity:.92;
+  }
+  .label .lbl-title{
+    font-size:clamp(11px,3.4vw,15px);font-weight:900;letter-spacing:-.02em;
+    line-height:1;padding:0 12%;text-transform:uppercase;
+  }
+  .label .lbl-artist{
+    position:absolute;bottom:14%;left:0;right:0;
+    font-size:8px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
+    opacity:.9;
+  }
+  .spindle{
+    position:absolute;top:50%;left:50%;width:7%;height:7%;transform:translate(-50%,-50%);
+    border-radius:50%;background:radial-gradient(circle at 40% 35%, #fff, #cfc7bb 60%, #8a8175);
+    box-shadow:0 1px 2px rgba(0,0,0,.5);z-index:3;
+  }
+  .tonearm{
+    position:absolute;top:2%;right:2%;width:34%;height:34%;z-index:4;pointer-events:none;
+    transform-origin:88% 12%;
+    transition:transform .5s cubic-bezier(.2,.8,.2,1);
+  }
+  .tonearm.playing{transform:rotate(14deg)}
+  .tonearm svg{width:100%;height:100%;display:block;filter:drop-shadow(0 3px 4px rgba(0,0,0,.35))}
+
+  /* ---------- NOW PLAYING ---------- */
+  .now{
+    display:flex;align-items:baseline;justify-content:space-between;gap:12px;
+    margin:14px 2px 2px;text-align:left;
+  }
+  .now .np-title{font-weight:900;font-size:20px;letter-spacing:-.02em;line-height:1.05}
+  .now .np-artist{font-size:12px;font-weight:700;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.1em;margin-top:3px}
+  .price-tag{
+    font-weight:900;font-size:26px;letter-spacing:-.03em;white-space:nowrap;
+    transition:transform .2s,color .2s;
+  }
+  .price-tag.bump{transform:scale(1.12);color:var(--orange)}
+
+  /* ---------- ALBUM LIST ---------- */
+  .section-title{
+    display:flex;align-items:center;gap:10px;margin:26px 0 12px;
+    font-size:12px;font-weight:900;letter-spacing:.2em;text-transform:uppercase;color:var(--ink-soft);
+  }
+  .section-title::after{content:"";flex:1;height:2px;background:var(--line)}
+
+  .albums{display:flex;flex-direction:column;gap:10px}
+  .album{
+    display:flex;align-items:center;gap:14px;width:100%;text-align:left;
+    background:var(--cream-2);border:2px solid transparent;border-radius:var(--radius);
+    padding:12px;cursor:pointer;font:inherit;color:inherit;
+    transition:border-color .18s,background .18s,transform .12s;
+  }
+  .album:active{transform:scale(.985)}
+  .album[aria-pressed="true"]{
+    background:#fff;border-color:var(--ink);
+    box-shadow:0 8px 22px rgba(23,19,15,.12);
+  }
+  .album .thumb{
+    width:58px;height:58px;border-radius:14px;flex:0 0 auto;position:relative;overflow:hidden;
+    box-shadow:inset 0 0 0 1px rgba(0,0,0,.15);
+  }
+  .album .thumb::after{
+    content:"";position:absolute;inset:0;
+    background:radial-gradient(circle at 30% 25%, rgba(255,255,255,.35), transparent 55%);
+  }
+  .album .meta{flex:1;min-width:0}
+  .album .a-title{font-weight:900;font-size:17px;letter-spacing:-.02em;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .album .a-artist{font-size:12px;font-weight:700;color:var(--ink-soft);text-transform:uppercase;letter-spacing:.08em;margin-top:3px}
+  .album .a-price{font-weight:900;font-size:17px;letter-spacing:-.02em;white-space:nowrap}
+  .album .a-check{
+    width:22px;height:22px;border-radius:50%;border:2px solid var(--ink);flex:0 0 auto;
+    display:grid;place-items:center;transition:background .18s,border-color .18s;
+  }
+  .album[aria-pressed="true"] .a-check{background:var(--orange);border-color:var(--orange)}
+  .album .a-check svg{width:12px;height:12px;opacity:0;transition:opacity .18s}
+  .album[aria-pressed="true"] .a-check svg{opacity:1}
+
+  /* ---------- CART ---------- */
+  .cart-panel{
+    margin-top:26px;background:var(--ink);color:var(--cream);border-radius:26px;
+    padding:18px 18px 20px;box-shadow:0 14px 34px rgba(23,19,15,.28);
+  }
+  .cart-panel h2{
+    margin:0 0 4px;font-size:13px;font-weight:900;letter-spacing:.2em;text-transform:uppercase;
+    color:rgba(243,235,221,.7);
+  }
+  .cart-empty{
+    padding:16px 0 6px;font-size:14px;color:rgba(243,235,221,.65);
+  }
+  .cart-lines{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-direction:column;gap:10px}
+  .cart-line{
+    display:flex;align-items:center;gap:12px;
+    padding-bottom:10px;border-bottom:1px solid rgba(243,235,221,.14);
+  }
+  .cart-line .c-name{flex:1;min-width:0}
+  .cart-line .c-title{font-weight:800;font-size:15px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cart-line .c-sub{font-size:11px;color:rgba(243,235,221,.6);text-transform:uppercase;letter-spacing:.08em;margin-top:2px}
+  .qty{display:flex;align-items:center;gap:2px;background:rgba(243,235,221,.1);border-radius:999px;padding:3px}
+  .qty button{
+    width:28px;height:28px;border-radius:50%;border:0;background:transparent;color:var(--cream);
+    font-size:18px;font-weight:900;line-height:1;cursor:pointer;display:grid;place-items:center;
+    transition:background .15s;
+  }
+  .qty button:active{background:rgba(243,235,221,.2)}
+  .qty .q-val{min-width:22px;text-align:center;font-weight:900;font-size:14px}
+  .cart-line .c-sum{font-weight:900;font-size:15px;min-width:64px;text-align:right;white-space:nowrap}
+  .cart-total{
+    display:flex;align-items:baseline;justify-content:space-between;
+    margin-top:14px;padding-top:4px;
+  }
+  .cart-total .t-label{font-size:12px;font-weight:900;letter-spacing:.18em;text-transform:uppercase;color:rgba(243,235,221,.7)}
+  .cart-total .t-value{font-size:30px;font-weight:900;letter-spacing:-.03em;color:var(--orange)}
+  .checkout{
+    margin-top:14px;width:100%;border:0;border-radius:16px;padding:16px;
+    background:var(--orange);color:#fff;font:inherit;font-weight:900;font-size:16px;
+    letter-spacing:.02em;cursor:pointer;transition:background .18s,transform .12s;
+  }
+  .checkout:active{transform:scale(.98)}
+  .checkout:disabled{background:rgba(243,235,221,.16);color:rgba(243,235,221,.5);cursor:not-allowed}
+  .cart-note{margin:10px 0 0;font-size:11px;color:rgba(243,235,221,.55);text-align:center}
+
+  footer{
+    margin-top:26px;text-align:center;font-size:11px;letter-spacing:.14em;
+    text-transform:uppercase;color:var(--ink-soft);font-weight:700;
+  }
+
+  /* toast */
+  .toast{
+    position:fixed;left:50%;bottom:22px;transform:translate(-50%,140%);
+    background:var(--ink);color:var(--cream);padding:12px 18px;border-radius:999px;
+    font-weight:800;font-size:13px;z-index:50;box-shadow:0 10px 30px rgba(0,0,0,.3);
+    transition:transform .3s cubic-bezier(.2,.8,.2,1);white-space:nowrap;
+  }
+  .toast.show{transform:translate(-50%,0)}
+
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){
+    .vinyl{animation-duration:14s}
+    .tonearm{transition:none}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo"><span class="dot"></span>ИГЛА</div>
+    <button class="cart-btn" id="cartBtn" aria-label="Корзина">
+      Корзина <span class="cart-count" id="cartCount">0</span>
+    </button>
+  </header>
+
+  <section class="hero">
+    <p class="kicker">Винил · Москва</p>
+    <h1>Звук,<br>который <em>крутится</em></h1>
+
+    <div class="stage">
+      <div class="platter">
+        <div class="vinyl" id="vinyl">
+          <div class="label">
+            <span class="lbl-top">ИГЛА</span>
+            <span class="lbl-title" id="lblTitle">—</span>
+            <span class="lbl-artist" id="lblArtist">—</span>
+          </div>
+          <div class="spindle"></div>
+        </div>
+        <div class="tonearm" id="tonearm" aria-hidden="true">
+          <svg viewBox="0 0 100 100">
+            <circle cx="88" cy="12" r="9" fill="#2b2622"/>
+            <circle cx="88" cy="12" r="4" fill="#8a8175"/>
+            <rect x="84" y="12" width="6" height="62" rx="3" fill="#d9d2c6" transform="rotate(18 87 12)"/>
+            <rect x="70" y="70" width="16" height="10" rx="3" fill="#17130F" transform="rotate(18 78 75)"/>
+          </svg>
+        </div>
+      </div>
+    </div>
+
+    <div class="now">
+      <div>
+        <div class="np-title" id="npTitle">—</div>
+        <div class="np-artist" id="npArtist">—</div>
+      </div>
+      <div class="price-tag" id="npPrice">—</div>
+    </div>
+  </section>
+
+  <div class="section-title">Выбери пластинку</div>
+  <div class="albums" id="albums" role="group" aria-label="Альбомы"></div>
+
+  <section class="cart-panel" id="cartPanel" aria-live="polite">
+    <h2>Корзина</h2>
+    <div class="cart-empty" id="cartEmpty">Пока пусто — выбери пластинку выше.</div>
+    <ul class="cart-lines" id="cartLines"></ul>
+    <div class="cart-total">
+      <span class="t-label">Итого</span>
+      <span class="t-value" id="cartTotal">0 ₽</span>
+    </div>
+    <button class="checkout" id="checkout" disabled>Оформить заказ</button>
+    <p class="cart-note">Доставка по Москве — бесплатно от 3 000 ₽</p>
+  </section>
+
+  <footer>© ИГЛА · виниловый магазин</footer>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  var ALBUMS = [
+    { id:"a1", title:"Тихий Дождь", artist:"Северный Ветер", price:2490, color:"#2F6F6B", color2:"#1E4B48" },
+    { id:"a2", title:"Оранжевый Закат", artist:"Лена Ким", price:3190, color:"#C24A1E", color2:"#7A2C10" },
+    { id:"a3", title:"Ночной Город", artist:"Группа 47", price:2790, color:"#3B3A6B", color2:"#22213F" }
+  ];
+
+  var state = {
+    currentId: ALBUMS[0].id,
+    cart: {} // id -> qty
+  };
+
+  var $ = function(id){ return document.getElementById(id); };
+  var fmt = function(n){ return n.toLocaleString("ru-RU") + " ₽"; };
+  var byId = function(id){ for (var i=0;i<ALBUMS.length;i++){ if (ALBUMS[i].id===id) return ALBUMS[i]; } return null; };
+
+  var vinyl = $("vinyl"), tonearm = $("tonearm");
+  var lblTitle = $("lblTitle"), lblArtist = $("lblArtist");
+  var npTitle = $("npTitle"), npArtist = $("npArtist"), npPrice = $("npPrice");
+  var albumsEl = $("albums");
+  var cartCount = $("cartCount"), cartBtn = $("cartBtn");
+  var cartLines = $("cartLines"), cartEmpty = $("cartEmpty"), cartTotal = $("cartTotal"), checkout = $("checkout");
+  var toastEl = $("toast");
+  var toastTimer = null;
+
+  function toast(msg){
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ toastEl.classList.remove("show"); }, 1600);
+  }
+
+  function renderAlbums(){
+    albumsEl.innerHTML = "";
+    ALBUMS.forEach(function(a){
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "album";
+      btn.setAttribute("aria-pressed", a.id === state.currentId ? "true" : "false");
+      btn.dataset.id = a.id;
+
+      var thumb = document.createElement("span");
+      thumb.className = "thumb";
+      thumb.style.background = "linear-gradient(135deg," + a.color + "," + a.color2 + ")";
+
+      var meta = document.createElement("span");
+      meta.className = "meta";
+      var t = document.createElement("span"); t.className = "a-title"; t.textContent = a.title;
+      var ar = document.createElement("span"); ar.className = "a-artist"; ar.textContent = a.artist;
+      meta.appendChild(t); meta.appendChild(ar);
+
+      var price = document.createElement("span");
+      price.className = "a-price"; price.textContent = fmt(a.price);
+
+      var check = document.createElement("span");
+      check.className = "a-check";
+      check.innerHTML = '<svg viewBox="0 0 12 12"><path d="M2 6.2l2.6 2.6L10 3.4" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+      btn.appendChild(thumb); btn.appendChild(meta); btn.appendChild(price); btn.appendChild(check);
+      btn.addEventListener("click", function(){ selectAlbum(a.id); });
+      albumsEl.appendChild(btn);
+    });
+  }
+
+  function selectAlbum(id){
+    var a = byId(id);
+    if (!a) return;
+    state.currentId = id;
+
+    // update pressed state
+    var nodes = albumsEl.querySelectorAll(".album");
+    for (var i=0;i<nodes.length;i++){
+      nodes[i].setAttribute("aria-pressed", nodes[i].dataset.id === id ? "true" : "false");
+    }
+
+    // update label + now playing
+    lblTitle.textContent = a.title;
+    lblArtist.textContent = a.artist;
+    npTitle.textContent = a.title;
+    npArtist.textContent = a.artist;
+    npPrice.textContent = fmt(a.price);
+    npPrice.classList.remove("bump");
+    void npPrice.offsetWidth;
+    npPrice.classList.add("bump");
+
+    // spin
+    vinyl.classList.add("playing");
+    tonearm.classList.add("playing");
+  }
+
+  function addToCart(id){
+    var a = byId(id);
+    if (!a) return;
+    state.cart[id] = (state.cart[id] || 0) + 1;
+    renderCart();
+    toast("Добавлено: " + a.title);
+  }
+
+  function changeQty(id, delta){
+    if (!state.cart[id]) return;
+    state.cart[id] += delta;
+    if (state.cart[id] <= 0) delete state.cart[id];
+    renderCart();
+  }
+
+  function renderCart(){
+    var ids = Object.keys(state.cart);
+    var total = 0, count = 0;
+
+    cartLines.innerHTML = "";
+    ids.forEach(function(id){
+      var a = byId(id);
+      if (!a) return;
+      var qty = state.cart[id];
+      total += a.price * qty;
+      count += qty;
+
+      var li = document.createElement("li");
+      li.className = "cart-line";
+
+      var name = document.createElement("div");
+      name.className = "c-name";
+      var ct = document.createElement("div"); ct.className = "c-title"; ct.textContent = a.title;
+      var cs = document.createElement("div"); cs.className = "c-sub"; cs.textContent = a.artist + " · " + fmt(a.price);
+      name.appendChild(ct); name.appendChild(cs);
+
+      var qtyBox = document.createElement("div");
+      qtyBox.className = "qty";
+      var minus = document.createElement("button");
+      minus.type = "button"; minus.textContent = "−"; minus.setAttribute("aria-label", "Уменьшить");
+      minus.addEventListener("click", function(){ changeQty(id, -1); });
+      var val = document.createElement("span"); val.className = "q-val"; val.textContent = qty;
+      var plus = document.createElement("button");
+      plus.type = "button"; plus.textContent = "+"; plus.setAttribute("aria-label", "Увеличить");
+      plus.addEventListener("click", function(){ changeQty(id, 1); });
+      qtyBox.appendChild(minus); qtyBox.appendChild(val); qtyBox.appendChild(plus);
+
+      var sum = document.createElement("div");
+      sum.className = "c-sum"; sum.textContent = fmt(a.price * qty);
+
+      li.appendChild(name); li.appendChild(qtyBox); li.appendChild(sum);
+      cartLines.appendChild(li);
+    });
+
+    cartEmpty.style.display = ids.length ? "none" : "block";
+    cartTotal.textContent = fmt(total);
+    cartCount.textContent = count;
+    cartBtn.classList.toggle("has-items", count > 0);
+    checkout.disabled = count === 0;
+  }
+
+  // add-to-cart button inside now-playing area
+  var addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.textContent = "В корзину";
+  addBtn.style.cssText = "margin:14px 2px 0;width:100%;border:0;border-radius:16px;padding:15px;background:var(--ink);color:var(--cream);font:inherit;font-weight:900;font-size:16px;cursor:pointer;transition:transform .12s,background .18s;";
+  addBtn.addEventListener("click", function(){ addToCart(state.currentId); });
+  addBtn.addEventListener("pointerdown", function(){ addBtn.style.transform = "scale(.98)"; });
+  addBtn.addEventListener("pointerup", function(){ addBtn.style.transform = ""; });
+  addBtn.addEventListener("pointerleave", function(){ addBtn.style.transform = ""; });
+  document.querySelector(".now").parentNode.insertBefore(addBtn, document.querySelector(".now").nextSibling);
+
+  cartBtn.addEventListener("click", function(){
+    $("cartPanel").scrollIntoView({ behavior:"smooth", block:"start" });
+  });
+
+  checkout.addEventListener("click", function(){
+    if (checkout.disabled) return;
+    toast("Заказ оформлен — спасибо!");
+    state.cart = {};
+    renderCart();
+  });
+
+  // init
+  renderAlbums();
+  selectAlbum(state.currentId);
+  renderCart();
+})();
+</script>
+</body>
+</html>

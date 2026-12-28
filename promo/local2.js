@@ -1,0 +1,4 @@
+const fs=require('fs'),http=require('http'),{chromium}=require('playwright-core');
+let s=http.createServer((r,w)=>{let f='../frontend/dist'+(r.url=='/'?'/index.html':r.url.split('?')[0]);if(!fs.existsSync(f)){w.writeHead(404);return w.end()}w.setHeader('content-type',f.endsWith('.js')?'text/javascript':f.endsWith('.css')?'text/css':f.endsWith('.svg')?'image/svg+xml':'text/html');w.end(fs.readFileSync(f))}).listen(39514,'127.0.0.1');
+(async()=>{let b=await chromium.launch({channel:'chrome'}),p=await b.newPage({locale:'ru-RU',colorScheme:'dark'});await p.setViewportSize({width:390,height:824});await p.goto('http://127.0.0.1:39514');for(let [width,height] of [[390,824],[1200,720]]){await p.setViewportSize({width,height});await p.waitForTimeout(1000);console.log((await p.locator('body').innerText()).slice(0,300));await p.screenshot({path:width+'.png'})}await b.close();s.close()})()
+

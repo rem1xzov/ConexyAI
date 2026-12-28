@@ -1,0 +1,697 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WAVEFORM 01</title>
+<style>
+  :root{
+    --bg:#0a0a0c;
+    --panel:#141417;
+    --panel2:#1b1b20;
+    --line:#2a2a31;
+    --txt:#f2f2f4;
+    --dim:#8a8a95;
+    --cyan:#22d3ee;
+    --violet:#8b5cf6;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:#000;overflow:hidden}
+  body{
+    display:flex;align-items:center;justify-content:center;
+    font-family:"Helvetica Neue",Arial,"Segoe UI",sans-serif;
+    color:var(--txt);
+    -webkit-font-smoothing:antialiased;
+    user-select:none;
+  }
+  .stage{
+    width:900px;height:900px;
+    transform-origin:center center;
+    position:relative;
+  }
+  .chassis{
+    position:absolute;inset:0;
+    background:
+      radial-gradient(120% 80% at 50% 0%, #1e1e23 0%, #121215 45%, #0b0b0d 100%);
+    border-radius:18px;
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.06),
+      inset 0 -2px 6px rgba(0,0,0,.8),
+      0 30px 80px rgba(0,0,0,.9);
+    padding:26px 30px 22px;
+    display:flex;flex-direction:column;
+    overflow:hidden;
+  }
+  .chassis::before{
+    content:"";position:absolute;inset:0;pointer-events:none;
+    background-image:radial-gradient(rgba(255,255,255,.025) 1px, transparent 1px);
+    background-size:3px 3px;opacity:.5;border-radius:18px;
+  }
+  .screw{
+    position:absolute;width:14px;height:14px;border-radius:50%;
+    background:radial-gradient(circle at 35% 30%, #6a6a72, #2a2a30 60%, #101014);
+    box-shadow:inset 0 1px 1px rgba(255,255,255,.25), 0 1px 2px rgba(0,0,0,.8);
+  }
+  .screw::after{
+    content:"";position:absolute;left:50%;top:50%;width:9px;height:2px;
+    background:#0c0c0f;transform:translate(-50%,-50%) rotate(35deg);border-radius:1px;
+  }
+  .screw.tl{left:12px;top:12px}
+  .screw.tr{right:12px;top:12px}
+  .screw.bl{left:12px;bottom:12px}
+  .screw.br{right:12px;bottom:12px}
+
+  .head{
+    display:flex;align-items:baseline;justify-content:space-between;
+    padding:2px 6px 12px;position:relative;z-index:2;
+  }
+  .brand{
+    font-weight:900;font-size:30px;letter-spacing:.14em;line-height:1;
+  }
+  .brand span{color:var(--cyan)}
+  .sub{font-size:11px;letter-spacing:.34em;color:var(--dim);font-weight:700}
+
+  .oled{
+    position:relative;z-index:2;
+    height:430px;border-radius:14px;
+    background:#000;
+    border:1px solid #26262c;
+    box-shadow:
+      inset 0 0 0 1px rgba(255,255,255,.03),
+      inset 0 0 60px rgba(34,211,238,.06),
+      0 0 0 6px #0d0d10,
+      0 0 0 7px #1c1c22;
+    overflow:hidden;
+  }
+  .oled canvas{display:block;width:100%;height:100%}
+  .oled .glare{
+    position:absolute;inset:0;pointer-events:none;
+    background:linear-gradient(115deg, rgba(255,255,255,.05) 0%, transparent 22%, transparent 78%, rgba(255,255,255,.03) 100%);
+  }
+  .hud{
+    position:absolute;left:0;right:0;top:0;padding:14px 18px;
+    display:flex;justify-content:space-between;align-items:flex-start;
+    pointer-events:none;font-weight:800;
+  }
+  .hud .note{font-size:44px;letter-spacing:.02em;line-height:1;
+    text-shadow:0 0 18px rgba(34,211,238,.7),0 0 40px rgba(139,92,246,.5)}
+  .hud .note small{font-size:14px;color:var(--dim);letter-spacing:.2em;display:block;margin-top:4px;font-weight:700}
+  .hud .right{text-align:right;font-size:11px;letter-spacing:.24em;color:#9fb4c9}
+  .hud .right b{display:block;font-size:15px;color:#e6f6ff;letter-spacing:.12em;margin-bottom:4px}
+  .hud .preset{color:var(--cyan)}
+
+  .controls{
+    position:relative;z-index:2;
+    display:flex;align-items:center;justify-content:space-between;
+    padding:20px 8px 14px;gap:10px;
+  }
+  .knob-wrap{display:flex;flex-direction:column;align-items:center;gap:8px;width:96px}
+  .knob{
+    width:74px;height:74px;border-radius:50%;position:relative;cursor:ns-resize;
+    background:
+      radial-gradient(circle at 38% 30%, #f4f4f7 0%, #c9c9d2 30%, #8d8d98 62%, #4a4a54 100%);
+    box-shadow:
+      0 6px 14px rgba(0,0,0,.7),
+      inset 0 2px 3px rgba(255,255,255,.7),
+      inset 0 -4px 8px rgba(0,0,0,.45);
+    touch-action:none;
+  }
+  .knob::before{
+    content:"";position:absolute;inset:9px;border-radius:50%;
+    background:radial-gradient(circle at 40% 32%, #e9e9ee, #a9a9b3 55%, #6c6c76 100%);
+    box-shadow:inset 0 1px 2px rgba(255,255,255,.6), inset 0 -2px 4px rgba(0,0,0,.4);
+  }
+  .knob .ind{
+    position:absolute;left:50%;top:6px;width:3px;height:22px;border-radius:2px;
+    background:#111;transform-origin:50% 31px;transform:translateX(-50%) rotate(0deg);
+    box-shadow:0 0 4px rgba(0,0,0,.6);
+  }
+  .knob .cap{
+    position:absolute;left:50%;top:50%;width:26px;height:26px;border-radius:50%;
+    transform:translate(-50%,-50%);
+    background:radial-gradient(circle at 40% 35%, #d7d7de, #8a8a94 70%, #5a5a63);
+    box-shadow:inset 0 1px 1px rgba(255,255,255,.6), 0 1px 2px rgba(0,0,0,.5);
+  }
+  .knob-label{font-size:10px;letter-spacing:.22em;color:var(--dim);font-weight:800}
+  .knob-val{font-size:11px;color:var(--cyan);font-weight:800;letter-spacing:.08em;min-height:13px}
+
+  .presets{
+    position:relative;z-index:2;
+    display:flex;gap:8px;padding:0 8px 14px;flex-wrap:wrap;
+  }
+  .preset-btn{
+    flex:1;min-width:0;
+    background:linear-gradient(#1e1e24,#141418);
+    border:1px solid #2c2c34;border-radius:8px;
+    color:#cfd3da;font-weight:800;font-size:11px;letter-spacing:.14em;
+    padding:9px 6px;cursor:pointer;text-transform:uppercase;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.05), 0 2px 4px rgba(0,0,0,.5);
+    transition:.15s;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .preset-btn:hover{border-color:#3d3d48;color:#fff}
+  .preset-btn.active{
+    border-color:var(--cyan);color:#fff;
+    box-shadow:0 0 14px rgba(34,211,238,.35), inset 0 0 10px rgba(34,211,238,.12);
+  }
+
+  .keyboard{
+    position:relative;z-index:2;
+    flex:1;min-height:0;
+    display:flex;
+    border-radius:8px;overflow:hidden;
+    background:#0c0c0e;
+    box-shadow:inset 0 4px 10px rgba(0,0,0,.8), 0 0 0 1px #26262c;
+    padding:6px 6px 8px;
+    gap:0;
+  }
+  .keys{position:relative;display:flex;width:100%;height:100%}
+  .wkey{
+    position:relative;flex:1 1 0;
+    background:linear-gradient(#fbfbfd 0%, #e9e9ee 70%, #cfcfd6 100%);
+    border-radius:0 0 6px 6px;
+    margin:0 1px;
+    box-shadow:inset 0 -6px 8px rgba(0,0,0,.18), 0 2px 3px rgba(0,0,0,.5);
+    cursor:pointer;transition:background .05s, transform .05s;
+    display:flex;align-items:flex-end;justify-content:center;padding-bottom:8px;
+    font-size:9px;color:#9a9aa4;font-weight:800;letter-spacing:.05em;
+  }
+  .wkey.active{
+    background:linear-gradient(#dff8ff 0%, #a9ecff 60%, #7fd8f5 100%);
+    box-shadow:inset 0 -6px 10px rgba(34,211,238,.4), 0 0 16px rgba(34,211,238,.6);
+    transform:translateY(1px);
+  }
+  .bkey{
+    position:absolute;top:0;height:62%;
+    background:linear-gradient(#2a2a30 0%, #101014 60%, #050507 100%);
+    border-radius:0 0 5px 5px;
+    box-shadow:inset 0 -4px 6px rgba(0,0,0,.7), 0 3px 5px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.08);
+    cursor:pointer;z-index:3;transition:background .05s, transform .05s;
+  }
+  .bkey.active{
+    background:linear-gradient(#3a5a6a 0%, #1d3a48 60%, #0c1c24 100%);
+    box-shadow:inset 0 -4px 8px rgba(34,211,238,.5), 0 0 14px rgba(34,211,238,.6);
+    transform:translateY(1px);
+  }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <div class="chassis">
+    <div class="screw tl"></div><div class="screw tr"></div>
+    <div class="screw bl"></div><div class="screw br"></div>
+
+    <div class="head">
+      <div class="brand">WAVE<span>FORM</span> 01</div>
+      <div class="sub">POLYPHONIC SYNTHESIZER</div>
+    </div>
+
+    <div class="oled">
+      <canvas id="oled"></canvas>
+      <div class="glare"></div>
+      <div class="hud">
+        <div class="note" id="hudNote">—<small id="hudFreq">READY</small></div>
+        <div class="right">
+          <b id="hudPreset">INIT</b>
+          <span class="preset">WAVEFORM 01</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="controls" id="controls"></div>
+
+    <div class="presets" id="presets"></div>
+
+    <div class="keyboard">
+      <div class="keys" id="keys"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ---------- responsive square scaling ---------- */
+  const stage = document.getElementById('stage');
+  function fit(){
+    const s = Math.min(window.innerWidth, window.innerHeight) / 900;
+    stage.style.transform = 'scale(' + s + ')';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  /* ---------- WebAudio ---------- */
+  let AC = null;
+  let master = null;
+  let analyser = null;
+  let analyserData = null;
+  const voices = new Map();
+
+  function ensureAudio(){
+    if(AC) return;
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    AC = new Ctx();
+    master = AC.createGain();
+    master.gain.value = 0.0;
+    analyser = AC.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.75;
+    analyserData = new Uint8Array(analyser.frequencyBinCount);
+    master.connect(analyser);
+    analyser.connect(AC.destination);
+    master.gain.setValueAtTime(0.0001, AC.currentTime);
+    master.gain.exponentialRampToValueAtTime(0.9, AC.currentTime + 0.4);
+  }
+
+  /* ---------- synth params ---------- */
+  const params = {
+    cutoff: 0.62,
+    attack: 0.08,
+    release: 0.35,
+    detune: 0.25,
+    wave: 0.5
+  };
+
+  function cutoffHz(){ return 200 * Math.pow(2, params.cutoff * 6.2); }
+  function attackSec(){ return 0.005 + params.attack * 0.6; }
+  function releaseSec(){ return 0.05 + params.release * 1.6; }
+  function detuneCents(){ return params.detune * 30; }
+
+  function pickWave(){
+    if(params.wave < 0.33) return 'sine';
+    if(params.wave < 0.66) return 'sawtooth';
+    return 'square';
+  }
+
+  function noteFreq(midi){ return 440 * Math.pow(2, (midi - 69) / 12); }
+
+  function startVoice(midi){
+    ensureAudio();
+    if(AC.state === 'suspended') AC.resume();
+    if(voices.has(midi)) return;
+    const t = AC.currentTime;
+    const f = noteFreq(midi);
+    const g = AC.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.28, t + attackSec());
+
+    const filt = AC.createBiquadFilter();
+    filt.type = 'lowpass';
+    filt.frequency.setValueAtTime(cutoffHz(), t);
+    filt.Q.value = 6;
+
+    const oscs = [];
+    const wave = pickWave();
+    const det = detuneCents();
+    for(let i = 0; i < 2; i++){
+      const o = AC.createOscillator();
+      o.type = wave;
+      o.frequency.setValueAtTime(f, t);
+      o.detune.setValueAtTime(i === 0 ? -det : det, t);
+      o.connect(filt);
+      o.start(t);
+      oscs.push(o);
+    }
+    const sub = AC.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(f / 2, t);
+    const subGain = AC.createGain();
+    subGain.gain.value = 0.35;
+    sub.connect(subGain); subGain.connect(filt);
+    sub.start(t);
+    oscs.push(sub);
+
+    filt.connect(g);
+    g.connect(master);
+
+    voices.set(midi, {oscs, gain:g, filter:filt});
+    triggerBurst(midi);
+  }
+
+  function stopVoice(midi){
+    const v = voices.get(midi);
+    if(!v || !AC) return;
+    const t = AC.currentTime;
+    const rel = releaseSec();
+    v.gain.gain.cancelScheduledValues(t);
+    v.gain.gain.setValueAtTime(Math.max(v.gain.gain.value, 0.0001), t);
+    v.gain.gain.exponentialRampToValueAtTime(0.0001, t + rel);
+    v.oscs.forEach(o => { try{ o.stop(t + rel + 0.02); }catch(e){} });
+    setTimeout(() => {
+      try{ v.gain.disconnect(); v.filter.disconnect(); }catch(e){}
+    }, (rel + 0.1) * 1000);
+    voices.delete(midi);
+  }
+
+  /* ---------- note names ---------- */
+  const NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+  function noteName(midi){ return NAMES[midi % 12] + (Math.floor(midi / 12) - 1); }
+
+  /* ---------- keyboard layout ---------- */
+  const START_MIDI = 48;
+  const WHITE_SEMITONES = [0,2,4,5,7,9,11];
+  const BLACK_AFTER = {0:1, 2:3, 5:6, 7:8, 9:10};
+
+  const keysEl = document.getElementById('keys');
+  const whiteKeys = [];
+  const blackKeys = [];
+
+  function buildKeyboard(){
+    keysEl.innerHTML = '';
+    const whiteCount = 15;
+    for(let i = 0; i < whiteCount; i++){
+      const oct = Math.floor(i / 7);
+      const idx = i % 7;
+      const midi = START_MIDI + oct * 12 + WHITE_SEMITONES[idx];
+      const el = document.createElement('div');
+      el.className = 'wkey';
+      el.dataset.midi = midi;
+      el.textContent = (idx === 0) ? noteName(midi) : '';
+      keysEl.appendChild(el);
+      whiteKeys.push({midi, el});
+    }
+    for(let i = 0; i < whiteCount - 1; i++){
+      const idx = i % 7;
+      if(BLACK_AFTER[idx] !== undefined){
+        const oct = Math.floor(i / 7);
+        const midi = START_MIDI + oct * 12 + BLACK_AFTER[idx];
+        const el = document.createElement('div');
+        el.className = 'bkey';
+        el.dataset.midi = midi;
+        const leftPct = ((i + 1) / whiteCount) * 100;
+        el.style.left = 'calc(' + leftPct + '% - 14px)';
+        el.style.width = '28px';
+        keysEl.appendChild(el);
+        blackKeys.push({midi, el});
+      }
+    }
+  }
+
+  function setKeyActive(midi, on){
+    const all = whiteKeys.concat(blackKeys);
+    for(const k of all){
+      if(k.midi === midi){
+        k.el.classList.toggle('active', on);
+      }
+    }
+  }
+
+  /* ---------- pointer handling ---------- */
+  let pointerDown = false;
+  function midiFromTarget(t){
+    if(!t || !t.closest) return null;
+    const el = t.closest('.wkey, .bkey');
+    if(!el) return null;
+    return parseInt(el.dataset.midi, 10);
+  }
+  keysEl.addEventListener('pointerdown', (e) => {
+    const m = midiFromTarget(e.target);
+    if(m === null) return;
+    pointerDown = true;
+    keysEl.setPointerCapture(e.pointerId);
+    pressNote(m);
+  });
+  keysEl.addEventListener('pointermove', (e) => {
+    if(!pointerDown) return;
+    const m = midiFromTarget(document.elementFromPoint(e.clientX, e.clientY));
+    if(m !== null && !activeNotes.has(m)) pressNote(m);
+  });
+  function releaseAllPointer(){
+    pointerDown = false;
+    for(const m of Array.from(activeNotes)) releaseNote(m);
+  }
+  keysEl.addEventListener('pointerup', releaseAllPointer);
+  keysEl.addEventListener('pointercancel', releaseAllPointer);
+
+  /* ---------- active notes ---------- */
+  const activeNotes = new Set();
+  function pressNote(midi){
+    if(activeNotes.has(midi)) return;
+    activeNotes.add(midi);
+    setKeyActive(midi, true);
+    startVoice(midi);
+    updateHud(midi);
+  }
+  function releaseNote(midi){
+    if(!activeNotes.has(midi)) return;
+    activeNotes.delete(midi);
+    setKeyActive(midi, false);
+    stopVoice(midi);
+  }
+
+  /* ---------- HUD ---------- */
+  const hudNote = document.getElementById('hudNote');
+  const hudFreq = document.getElementById('hudFreq');
+  const hudPreset = document.getElementById('hudPreset');
+  function updateHud(midi){
+    const name = noteName(midi);
+    const freq = noteFreq(midi);
+    hudNote.firstChild.nodeValue = name;
+    hudFreq.textContent = freq.toFixed(1) + ' Hz';
+  }
+
+  /* ---------- computer keyboard ---------- */
+  const KEYMAP = {
+    'a':48,'w':49,'s':50,'e':51,'d':52,'f':53,'t':54,'g':55,'y':56,'h':57,'u':58,'j':59,'k':60,
+    'o':61,'l':62,'p':63,';':64,"'":65
+  };
+  window.addEventListener('keydown', (e) => {
+    if(e.repeat) return;
+    const k = e.key.toLowerCase();
+    if(KEYMAP[k] !== undefined){
+      e.preventDefault();
+      pressNote(KEYMAP[k]);
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    const k = e.key.toLowerCase();
+    if(KEYMAP[k] !== undefined){
+      releaseNote(KEYMAP[k]);
+    }
+  });
+
+  /* ---------- knobs ---------- */
+  const KNOBS = [
+    {id:'cutoff', label:'CUTOFF', val:params.cutoff},
+    {id:'attack', label:'ATTACK', val:params.attack},
+    {id:'release', label:'RELEASE', val:params.release},
+    {id:'detune', label:'DETUNE', val:params.detune},
+    {id:'wave', label:'WAVE', val:params.wave}
+  ];
+  const controlsEl = document.getElementById('controls');
+  const knobEls = {};
+
+  function fmtVal(id, v){
+    if(id === 'cutoff') return Math.round(cutoffHz()) + 'Hz';
+    if(id === 'attack') return Math.round(attackSec()*1000) + 'ms';
+    if(id === 'release') return Math.round(releaseSec()*1000) + 'ms';
+    if(id === 'detune') return Math.round(detuneCents()) + 'ct';
+    if(id === 'wave') return pickWave().slice(0,3).toUpperCase();
+    return v.toFixed(2);
+  }
+
+  function buildKnobs(){
+    controlsEl.innerHTML = '';
+    KNOBS.forEach(k => {
+      const wrap = document.createElement('div');
+      wrap.className = 'knob-wrap';
+      const knob = document.createElement('div');
+      knob.className = 'knob';
+      const ind = document.createElement('div');
+      ind.className = 'ind';
+      const cap = document.createElement('div');
+      cap.className = 'cap';
+      knob.appendChild(ind); knob.appendChild(cap);
+      const label = document.createElement('div');
+      label.className = 'knob-label';
+      label.textContent = k.label;
+      const val = document.createElement('div');
+      val.className = 'knob-val';
+      wrap.appendChild(knob); wrap.appendChild(label); wrap.appendChild(val);
+      controlsEl.appendChild(wrap);
+
+      knobEls[k.id] = {knob, ind, val, value:k.val};
+
+      let dragging = false, startY = 0, startVal = 0;
+      knob.addEventListener('pointerdown', (e) => {
+        dragging = true; startY = e.clientY; startVal = knobEls[k.id].value;
+        knob.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      });
+      knob.addEventListener('pointermove', (e) => {
+        if(!dragging) return;
+        const dy = startY - e.clientY;
+        let nv = startVal + dy / 160;
+        nv = Math.max(0, Math.min(1, nv));
+        knobEls[k.id].value = nv;
+        params[k.id] = nv;
+        renderKnob(k.id);
+      });
+      const end = () => { dragging = false; };
+      knob.addEventListener('pointerup', end);
+      knob.addEventListener('pointercancel', end);
+      knob.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        let nv = knobEls[k.id].value + (e.deltaY < 0 ? 0.04 : -0.04);
+        nv = Math.max(0, Math.min(1, nv));
+        knobEls[k.id].value = nv;
+        params[k.id] = nv;
+        renderKnob(k.id);
+      }, {passive:false});
+
+      renderKnob(k.id);
+    });
+  }
+
+  function renderKnob(id){
+    const k = knobEls[id];
+    const v = k.value;
+    const deg = -135 + v * 270;
+    k.ind.style.transform = 'translateX(-50%) rotate(' + deg + 'deg)';
+    k.val.textContent = fmtVal(id, v);
+  }
+
+  /* ---------- presets ---------- */
+  const PRESETS = [
+    {name:'INIT',   cutoff:0.62, attack:0.08, release:0.35, detune:0.25, wave:0.5},
+    {name:'PAD',    cutoff:0.45, attack:0.55, release:0.75, detune:0.55, wave:0.2},
+    {name:'LEAD',   cutoff:0.80, attack:0.02, release:0.20, detune:0.15, wave:0.85},
+    {name:'BASS',   cutoff:0.30, attack:0.01, release:0.15, detune:0.05, wave:0.9},
+    {name:'PLUCK',  cutoff:0.70, attack:0.01, release:0.10, detune:0.30, wave:0.6},
+    {name:'GLASS',  cutoff:0.90, attack:0.05, release:0.60, detune:0.40, wave:0.1}
+  ];
+  const presetsEl = document.getElementById('presets');
+  function buildPresets(){
+    presetsEl.innerHTML = '';
+    PRESETS.forEach((p, i) => {
+      const b = document.createElement('button');
+      b.className = 'preset-btn' + (i === 0 ? ' active' : '');
+      b.textContent = p.name;
+      b.addEventListener('click', () => applyPreset(i));
+      presetsEl.appendChild(b);
+    });
+  }
+  function applyPreset(i){
+    const p = PRESETS[i];
+    ['cutoff','attack','release','detune','wave'].forEach(k => {
+      params[k] = p[k];
+      knobEls[k].value = p[k];
+      renderKnob(k);
+    });
+    hudPreset.textContent = p.name;
+    Array.from(presetsEl.children).forEach((b, idx) => b.classList.toggle('active', idx === i));
+  }
+
+  /* ---------- OLED canvas ---------- */
+  const canvas = document.getElementById('oled');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0, DPR = 1;
+
+  function resizeCanvas(){
+    const rect = canvas.getBoundingClientRect();
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = Math.max(1, Math.round(rect.width));
+    H = Math.max(1, Math.round(rect.height));
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resizeCanvas);
+
+  const LINES = 65;
+  let burst = 0;
+  let burstTarget = 0;
+  let time = 0;
+
+  function triggerBurst(midi){
+    const strength = 0.6 + ((midi - 48) / 36) * 0.6;
+    burstTarget = Math.min(1.6, burstTarget + strength);
+  }
+
+  function drawOLED(dt){
+    if(!W || !H) return;
+    time += dt;
+
+    burstTarget *= Math.pow(0.02, dt);
+    burst += (burstTarget - burst) * Math.min(1, dt * 12);
+
+    let energy = 0;
+    if(analyser){
+      analyser.getByteFrequencyData(analyserData);
+      let sum = 0;
+      for(let i = 0; i < analyserData.length; i++) sum += analyserData[i];
+      energy = sum / (analyserData.length * 255);
+    }
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+
+    const bg = ctx.createRadialGradient(W*0.5, H*0.62, 10, W*0.5, H*0.62, W*0.7);
+    bg.addColorStop(0, 'rgba(34,211,238,0.10)');
+    bg.addColorStop(0.5, 'rgba(139,92,246,0.06)');
+    bg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    const horizonY = H * 0.42;
+    const baseY = H * 0.86;
+    const amp = H * 0.16 * (1 + burst * 0.9 + energy * 0.6);
+
+    for(let i = 0; i < LINES; i++){
+      const t = i / (LINES - 1);
+      const depth = Math.pow(t, 1.6);
+      const yBase = horizonY + (baseY - horizonY) * depth;
+      const scaleX = 0.35 + 0.65 * depth;
+      const halfW = (W * 0.5) * scaleX;
+      const cx = W * 0.5;
+
+      const hueMix = t;
+      const r = Math.round(34 + (139 - 34) * hueMix);
+      const g = Math.round(211 + (92 - 211) * hueMix);
+      const b = Math.round(238 + (246 - 238) * hueMix);
+      const alpha = 0.25 + 0.75 * depth;
+
+      ctx.beginPath();
+      const steps = 120;
+      for(let s = 0; s <= steps; s++){
+        const u = s / steps;
+        const x = cx - halfW + u * halfW * 2;
+        const phase = time * (0.6 + depth * 0.8) + i * 0.35;
+        const wave =
+          Math.sin(u * 6.283 * 1.5 + phase) * 0.5 +
+          Math.sin(u * 6.283 * 3.1 - phase * 1.3 + i * 0.2) * 0.28 +
+          Math.sin(u * 6.283 * 5.7 + phase * 0.7) * 0.14;
+        const env = Math.sin(u * Math.PI);
+        const y = yBase - wave * amp * env * (0.4 + depth * 0.6);
+        if(s === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.lineWidth = 0.8 + depth * 1.4;
+      ctx.strokeStyle = 'rgba(' + r + ',' + g + ',' + b + ',' + alpha.toFixed(3) + ')';
+      ctx.shadowColor = 'rgba(' + r + ',' + g + ',' + b + ',0.9)';
+      ctx.shadowBlur = 6 + depth * 10;
+      ctx.stroke();
+    }
+    ctx.shadowBlur = 0;
+  }
+
+  /* ---------- animation loop ---------- */
+  let lastT = performance.now();
+  function loop(now){
+    const dt = Math.min(0.05, (now - lastT) / 1000);
+    lastT = now;
+    drawOLED(dt);
+    requestAnimationFrame(loop);
+  }
+
+  /* ---------- init ---------- */
+  buildKeyboard();
+  buildKnobs();
+  buildPresets();
+  resizeCanvas();
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>

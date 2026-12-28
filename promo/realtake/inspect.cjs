@@ -1,0 +1,2 @@
+const {chromium}=require('playwright-core'),fs=require('fs');
+(async()=>{let b=await chromium.launch({channel:'chrome'}),p=await b.newPage({viewport:{width:390,height:770},deviceScaleFactor:2.8,isMobile:true,hasTouch:true});await p.route('https://**/*',r=>r.abort());await p.goto(require('url').pathToFileURL(process.cwd()+'/site/index.html').href);await p.waitForTimeout(500);console.log(await p.locator('body').innerText());await p.screenshot({path:'site.png',scale:'css',fullPage:true});await b.close()})()
