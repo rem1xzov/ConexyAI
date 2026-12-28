@@ -58,7 +58,9 @@ public sealed partial record RequestScope(ScopeIntent Intent, string Objective)
 
         // NEGATION: «не запускай», «не надо открывать» — это не операционный запрос.
         var operate = Matches(OperateVerbs, lower) && !NegatedOperate.IsMatch(lower);
-        var change = Matches(ChangeVerbs, lower);
+        var change = Matches(ChangeVerbs, lower) ||
+            Regex.IsMatch(lower, @"(?:^|[.!?\n]\s*)(?:пожалуйста,?\s+)?(?:разреши|устрани|реши|resolve)\s+(?:merge\s+)?(?:конфликт\w*|conflicts?)\b") ||
+            Regex.IsMatch(lower, @"(?:^|[.!?\n]\s*)(?:опиши|задокументируй|document|describe)\s+(?:реальный\s+)?(?:api|интерфейс|эндпоинты|маршруты|методы|установку|настройку|запуск|проект|сервис|installation|setup)\b[^!?\n]{0,180}?\s+(?:в|in|into)\s+[\x60""']?[\w./-]+\.(?:md|json|ya?ml)\b");
         var explain = Matches(ExplainVerbs, lower);
 
         // CHANGE побеждает: «запусти и почини» — это работа с кодом.

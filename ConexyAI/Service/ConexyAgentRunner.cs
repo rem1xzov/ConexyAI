@@ -1844,7 +1844,10 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
 
         var changedFiles = new HashSet<string>(StringComparer.Ordinal);
         // SCOPE: рамка запроса из первой просьбы пользователя. Запрос «запусти/покажи» не разрешает править код.
-        var scope = RequestScope.From(messages.FirstOrDefault(m => m.Role == "user")?.Text);
+        var scope = RequestScope.From(string.IsNullOrWhiteSpace(job.Prompt) ? messages.LastOrDefault(m => m.Role == "user")?.Text : job.Prompt);
+        var artifacts = new ArtifactCheck(job.Prompt);
+        if (artifacts.Enabled && artifacts.Standalone && !job.UseDevice)
+            messages.Add(new ChatMessage("system", "Use the available write or edit tool for the requested files. After saving, the system reads them back and checks JSON structure. Skip optional shell probes. Report only checks performed."));
         var scopeNudged = false;
         var executedCommands = new List<string>();
         // AGENT_TERMINATION: добавлено 2026-09-23 — у обоих «не дай агенту закончить» гейтов есть
@@ -1865,11 +1868,12 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
         var buildHealth = new BuildHealth();
         var selfCorrections = 0;
         var readBack = new HashSet<string>(StringComparer.Ordinal);
-        bool NeedsVerification() => changedFiles.Count > 0 && (RequiresCodeCheck(changedFiles) || !changedFiles.IsSubsetOf(readBack));
+        bool NeedsCodeCheck() => RequiresCodeCheck(changedFiles) && !artifacts.Covers(changedFiles);
+        bool NeedsVerification() => changedFiles.Count > 0 && (NeedsCodeCheck() || !changedFiles.IsSubsetOf(readBack));
         string? VerificationNote() => _profile.AuditsCode && !buildHealth.IsRed &&
-            !RequiresCodeCheck(changedFiles) && !changedFiles.IsSubsetOf(readBack)
+            !NeedsCodeCheck() && !changedFiles.IsSubsetOf(readBack)
                 ? "---\n**Изменения не проверены.** Система не зафиксировала повторное чтение всех записанных файлов."
-                : BuildVerificationNote(changedFiles.Count, buildHealth, selfCorrections, _profile.AuditsCode && RequiresCodeCheck(changedFiles));
+                : BuildVerificationNote(changedFiles.Count, buildHealth, selfCorrections, _profile.AuditsCode && NeedsCodeCheck());
 
         // PLAN_REQUIRED: добавлено 2026-09-24
         var planWritten = false;
@@ -2249,7 +2253,7 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
             {
                 // A printed tool call is neither a result nor an instruction to reopen tools.
                 // Keep the factual verification status and let the normal auditor inspect the source.
-                answerText = boundary?.Note != null ? "Внесены изменения. Сведения о проверках приведены ниже." : "Изменения внесены. Запрошенная проверка прошла. Дополнительный вызов инструмента не выполнялся.";
+                answerText = artifacts.Covers(changedFiles) ? "Файлы записаны и перечитаны. Проверка запуска не проводилась." : boundary?.Note != null ? "Внесены изменения. Сведения о проверках приведены ниже." : "Изменения внесены. Запрошенная проверка прошла. Дополнительный вызов инструмента не выполнялся.";
                 responseMessage = responseMessage with { Content = answerText, ToolCalls = null };
             }
             var noToolCalls = responseMessage.ToolCalls is null || responseMessage.ToolCalls.Count == 0;
@@ -2924,6 +2928,15 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                         refusal = "No repeat on unchanged code or after two checks. Summarize unresolved issues.";
                 }
 
+                if (refusal == null && toolAllowed && artifacts.Enabled && !isReadCall &&
+                    (IsScopeMutation(toolName, toolCall.Function.Arguments) || toolName == "file_write_bytes"))
+                {
+                    var destinations = new HashSet<string>();
+                    RecordToolEffect(toolCall, destinations, []);
+                    if (destinations.Count == 0 ? artifacts.Forbidden("") : destinations.Any(artifacts.Forbidden))
+                        refusal = "Write only the requested documentation files using the editor. Leave source code unchanged.";
+                }
+
                 // SCOPE_GUARD: операционный запрос («запусти/покажи») не разрешает правки файлов —
                 // именно из-за этого запуск проекта превращался в рефакторинг проекта.
                 if (refusal is null && toolAllowed && !scope.MutationsAllowed
@@ -3057,6 +3070,8 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                 }
 
                 if (!result.IsError) capture?.Invoke();
+                artifacts.Observe(refusal != null || result.IsError && result.Output.StartsWith("DENIED:", StringComparison.Ordinal),
+                    repairEdit && !result.IsError);
                 // LOOP_GUARD: запоминаем результат ТОЛЬКО реально выполненного вызова — по нему и
                 // видно, что повтор ничего не меняет. Отказ в счёт не идёт, иначе он бы сам себя
                 // подтверждал и цикл держался бы вечно.
@@ -3097,6 +3112,18 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
                             var writes = new HashSet<string>();
                             RecordToolEffect(toolCall, writes, []);
                             readBack.ExceptWith(writes);
+                        }
+                    }
+                    if (repairEdit && !result.IsError && artifacts.Enabled && !job.UseDevice)
+                    {
+                        var outputs = new HashSet<string>();
+                        RecordToolEffect(toolCall, outputs, []);
+                        foreach (var output in outputs)
+                        {
+                            if (artifacts.Check(RecoveryRoot(), output) is { } problem)
+                                repeatHints.Add(problem);
+                            else if (artifacts.Covers(changedFiles))
+                                readBack.UnionWith(changedFiles);
                         }
                     }
                     // READ_PROGRESS: проверять надо ДО Record — он сам добавляет объект в _targets.
@@ -3317,7 +3344,18 @@ public partial class ConexyAgentRunner : IConexyAgentRunner
 
             // REPEAT_REMINDER: подсказки по повтору того же действия — после всех tool-результатов,
             // чтобы не разрывать пары assistant(tool_calls) → tool(result).
-            if (boundary != null && buildHealth.IsGreen && boundary.FinishBatch())
+            if (artifacts.Stop && artifacts.Enabled)
+            {
+                safetyStop = "Повторные отказы инструментов. Проверьте незавершённые действия.";
+                break;
+            }
+            if (artifacts.Standalone && artifacts.Covers(changedFiles) &&
+                !buildHealth.IsRed && completionGuard.Inspect().Count == 0)
+            {
+                summarizeVerified = true;
+                messages.Add(new ChatMessage("system", "Requested artifacts saved and read back. JSON structure checked where applicable. Summarize now. No runtime tests were implied."));
+            }
+            else if (boundary != null && buildHealth.IsGreen && boundary.FinishBatch())
             {
                 summarizeVerified = true;
                 messages.Add(new ChatMessage("system",
